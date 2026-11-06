@@ -74,6 +74,37 @@ function inspectLlmEvidence(value, pathParts = [], result = { observed: false, f
   return result;
 }
 
+// Project only the fields consumed by Runner; full artifacts stay in the persisted report.
+export function summarizeProductionResult(report) {
+  const audit = report?.artifacts?.stage4_run_report?.data?.steps?.stage4_export_audit || report?.artifacts?.stage4_export_audit;
+  const radar = report?.artifacts?.radar_audit;
+  const llm = inspectLlmEvidence(report);
+  return {
+    runId: report.runId,
+    status: report.status,
+    resume: report.resume,
+    reason: report.reason,
+    last_known_phase: report.last_known_phase,
+    skipReport: report.skipReport,
+    schedule_decision: report.schedule_decision,
+    stages: report.stages?.map(({ name, exitCode, status }) => ({ name, exitCode, status })),
+    steps: { stage5_notification: report.steps?.stage5_notification || report.stage5_notification },
+    artifacts: {
+      stage4_export_audit: audit && {
+        monthly_docx_report_generated: audit.monthly_docx_report_generated,
+        monthly_docx_report_updated: audit.monthly_docx_report_updated,
+      },
+      radar_audit: radar && {
+        currentRun: radar.currentRun,
+        data: radar.data && { zoteroWriteCount: radar.data.zoteroWriteCount, xlsxWriteCount: radar.data.xlsxWriteCount },
+      },
+    },
+    llm_validation: { real_request_sent: llm.observed, status: llm.fallback ? "fallback" : "unverified" },
+    housekeeping: report.housekeeping,
+    notification_health_observations: report.notification_health_observations,
+  };
+}
+
 export async function validateProductionResult({ options, plan, processResult, fsApi = fs } = {}) {
   if (["timed_out", "interrupted"].includes(processResult.status)) return { ok: false, status: processResult.status, reason: "production_incomplete", exitCode: processResult.status === "interrupted" ? 7 : 5 };
   if (processResult.signal) return { ok: false, reason: "canceled", exitCode: 7 };
@@ -82,6 +113,7 @@ export async function validateProductionResult({ options, plan, processResult, f
   if (!report) return { ok: false, reason: "production_result_missing", exitCode: 6 };
   const runId = String(options.mode === "local" ? report.run_id : report.runId || "").trim();
   if (!runId) return { ok: false, reason: "current_run_id_missing", exitCode: 6 };
+  if (plan.runId && runId !== plan.runId) return { ok: false, reason: "current_run_id_mismatch", runId, exitCode: 6 };
   const manifestPath = path.join(plan.runRoot, runId, "run_group.json");
   let manifest;
   try { manifest = JSON.parse(await fsApi.readFile(manifestPath, "utf8")); }

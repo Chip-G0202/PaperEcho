@@ -1,6 +1,7 @@
 // Must be first import: sets review_results_OVERRIDE_DATE from --date= CLI arg before stage modules load.
 import "../lib/date_override_bootstrap.mjs";
 import "../lib/env_file_bootstrap.mjs";
+import { writeProductionResult } from "./result_output.mjs";
 import { emitRunProgress, finishRunPhase } from '../lib/control_run_progress.mjs';
 import { installWorkflowCancellation, throwIfWorkflowCanceled } from "../lib/workflow_cancellation.mjs";
 
@@ -989,7 +990,7 @@ async function main() {
     if (cancellation.signal.aborted) report = { ...report, status: cancellation.signal.reason.status, last_known_phase: _emergencyPipelineDir ? "see_current_run_timing_diagnostics" : "startup" };
     cancellation.dispose();
   }
-  console.log(JSON.stringify(report, null, 2));
+  await writeProductionResult(report);
   process.exit(["completed", "completed_with_warnings", "completed_stage1_only", "degraded_due_to_zotero_backend_unavailable", "skipped"].includes(report.status) ? 0 : 1);
 }
 
