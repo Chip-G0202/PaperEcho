@@ -1002,3 +1002,35 @@ test('credential-only provider Save closes without posting an empty settings bat
   const modal = app.body.querySelector('.channel-dialog'); await byText(modal, '保存设置').click();
   assert.equal(app.body.querySelector('.channel-dialog'), null); assert.equal(calls.length, 0);
 });
+
+test('Crossref Settings UI saves/reloads Public and Polite configuration, tests connections and preserves existing sources', async t => {
+  const {ConfigService}=await import('../workflow/tools/lib/control_config_service.mjs');
+  const {testCrossrefConnection}=await import('../workflow/tools/stage1/retrieval_sources.mjs');
+  await fs.mkdir('tests/runs',{recursive:true});const root=await fs.mkdtemp(path.resolve('tests/runs/crossref-ui-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));await fs.mkdir(path.join(root,'config'));
+  const template=JSON.parse(await fs.readFile('config/paperecho.config.example.json'));template.schemaVersion=6;
+  template.sources={research_domain:'biomedical',domain_options:{biomedical:{primary_sources:['pubmed_pmc'],supplemental_sources:['rss']}},override_enabled_sources:['pubmed_pmc','rss','openalex'],retrieval:{crossref:{enabled:false,query:'graphene'}}};template.openalex={enabled:true,query:'graphene'};
+  await fs.writeFile(path.join(root,'config/paperecho.config.json'),JSON.stringify(template));
+  const config=new ConfigService({root,env:{}}),app=ui();let requests=0;const modes=[];
+  app.setApi(async(url,payload)=>{
+    if(url==='/api/settings')return payload?config.updateMany(payload.updates):config.list();
+    if(url==='/api/credentials')return [{id:'OPENALEX_API_KEY',configured:false,writable:true,storageClass:'unconfigured'}];
+    if(url==='/api/sources/crossref/test')return testCrossrefConnection({config:(await config.readOwner('source_selection.json')).retrieval.crossref,fetchImpl:async(_url,options)=>{requests++;modes.push(options.headers['User-Agent']);return {ok:true,status:200,headers:{get:()=>null},text:async()=>JSON.stringify({message:{items:[]}})};}});
+    throw new Error(`Unexpected Crossref fixture endpoint: ${url}`);
+  });
+  const card=()=>app.main.querySelectorAll('.settings-section').find(node=>node.textContent.includes('保存 Crossref'));
+  const action=(text)=>{const button=card().querySelectorAll('button').find(node=>node.textContent===text);assert.ok(button,text);return button;};
+  await app.settings('common','databases');assert.ok(card());assert.equal(requests,0);
+  await card().querySelectorAll('input').find(node=>node.type==='checkbox').click();
+  card().querySelectorAll('input').find(node=>node.type==='email').value='contact@example.test';
+  await action('保存 Crossref').click();
+  assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref']);
+  assert.equal((await config.list()).find(row=>row.id==='crossref.mailto').value,'contact@example.test');
+  const contactRow=card().querySelectorAll('.setting').find(node=>node.textContent.includes('联系邮箱（可选'));assert.match(contactRow.textContent,/当前：已配置/);assert.ok(!card().textContent.includes('contact@example.test'));assert.equal(requests,0);
+  await action('测试 Crossref 连接').click();assert.match(card().textContent,/Polite：Crossref 连接成功/);
+  await action('清除联系邮箱').click();assert.equal((await config.list()).find(row=>row.id==='crossref.mailto').value,'');
+  await action('测试 Crossref 连接').click();assert.match(card().textContent,/Public：Crossref 连接成功/);
+  await card().querySelectorAll('input').find(node=>node.type==='checkbox').click();await action('保存 Crossref').click();
+  assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex']);
+  assert.equal(requests,2);assert.match(modes[0],/mailto:contact@example.test/);assert.equal(modes[1],'PaperEcho/2.7');
+});

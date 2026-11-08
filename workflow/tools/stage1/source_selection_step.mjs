@@ -14,6 +14,7 @@ import { buildSearchIntent } from "./search_intent.mjs";
 import {
   buildRetrievalSufficiencySummary,
   fetchCrossrefRescue,
+  fetchCrossref,
   fetchEuropePmcRescue,
   fetchSemanticScholar,
 } from "./retrieval_sources.mjs";
@@ -97,7 +98,10 @@ function expandedPrimarySources(sourceSelection, pubmedPmcConfig) {
 export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, pipeDir = "", profile = "weekly", sourceStateRoot = "", fetchers = {}, deferCommit = false }) {
   // Load source selection config
   const sourceSelection = loadSourceSelectionConfig({ root });
-  const { rssEnabled, pubmedEnabled, openalexEnabled, semanticScholarEnabled, crossrefRescueEnabled, europePmcRescueEnabled, manualConfirmationRequired } = resolveRetrievalPlan(sourceSelection);
+  const { rssEnabled, pubmedEnabled, openalexEnabled, semanticScholarEnabled, crossrefEnabled, crossrefRescueEnabled, europePmcRescueEnabled, manualConfirmationRequired } = resolveRetrievalPlan(sourceSelection);
+
+  const crossrefMailto = sourceSelection.retrieval.crossref.mailto;
+  delete sourceSelection.retrieval.crossref.mailto; // Contact stays in its config owner, never business reports.
 
   // Build source selection report
   const sourceSelectionReport = {
@@ -112,7 +116,7 @@ export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, p
   };
 
   // Load OpenAlex config if enabled
-  const openAlexCfg = (openalexEnabled || semanticScholarEnabled) ? loadOpenAlexConfig({ root }) : null;
+  const openAlexCfg = (openalexEnabled || semanticScholarEnabled || crossrefEnabled) ? loadOpenAlexConfig({ root }) : null;
   const generalIntent = generalSearchIntent(openAlexCfg, sourceSelection, now);
   const biomedicalIntent = biomedicalSearchIntent(pubmedPmcConfig, sourceSelection);
   const domain = sourceSelection.research_domain;
@@ -147,13 +151,13 @@ export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, p
   const generalPrimary = dedupWithDiagnostics([...(openalex.items || []), ...(semanticScholar.items || [])]).items;
   const biomedicalPrimary = dedupWithDiagnostics(db.items || []).items;
   const generalCompilerDegraded = Boolean(openalex.metrics?.queryCompilerDegraded || semanticScholar.metrics?.queryCompilerDegraded);
-  const crossrefTriggered = crossrefRescueEnabled && generalDomain && generalIntent.expression && (generalPrimary.length < threshold || generalCompilerDegraded);
+  const crossrefTriggered = crossrefEnabled || crossrefRescueEnabled && generalDomain && generalIntent.expression && (generalPrimary.length < threshold || generalCompilerDegraded);
   const europePmcConfigured = sourceSelection.retrieval.europe_pmc.rescue_enabled === true;
   const europePmcTriggered = europePmcRescueEnabled && biomedicalDomain && biomedicalIntent.expression
     && (biomedicalPrimary.length < threshold || sourceSelection.retrieval.europe_pmc.include_preprints === true);
   const [crossref, europePmc] = await Promise.all([
     crossrefTriggered
-      ? Promise.resolve((fetchers.fetchCrossrefRescue || fetchCrossrefRescue)(generalIntent, { ...sourceSelection.retrieval.crossref, enabled: true }, { profile, stateRoot, now })).catch((error) => safeAdapterFailure("crossref", error))
+      ? Promise.resolve((crossrefEnabled ? fetchers.fetchCrossref || fetchCrossref : fetchers.fetchCrossrefRescue || fetchCrossrefRescue)(crossrefEnabled ? buildSearchIntent({query:sourceSelection.retrieval.crossref.query || openAlexCfg?.query || pubmedPmcConfig?.effective_query || pubmedPmcConfig?.query || '', dateRange:{from:isoDate(openAlexCfg?.filters?.from_publication_date),to:isoDate(openAlexCfg?.filters?.to_publication_date)}}) : generalIntent, { ...sourceSelection.retrieval.crossref, enabled: true, formal_source:crossrefEnabled, mailto:crossrefMailto }, { profile, stateRoot, now })).catch((error) => safeAdapterFailure("crossref", error))
       : Promise.resolve(disabledSource("crossref", crossrefRescueEnabled ? "not_triggered_sufficient_primary" : "not_enabled")),
     europePmcTriggered
       ? Promise.resolve((fetchers.fetchEuropePmcRescue || fetchEuropePmcRescue)(biomedicalIntent, { ...sourceSelection.retrieval.europe_pmc, enabled: true }, { profile, stateRoot, now })).catch((error) => safeAdapterFailure("europe_pmc", error))
@@ -259,7 +263,7 @@ export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, p
       },
       {
         name: "crossref",
-        enabled: crossrefRescueEnabled,
+        enabled: crossrefEnabled || crossrefRescueEnabled,
         triggered: crossrefTriggered,
         itemsCollectedCount: crossref.items.length,
         enteredPreDedupCollection: crossref.items.length > 0,

@@ -207,6 +207,18 @@ node skills/paperecho-update/scripts/update.mjs --check --json
 
 ## 文献数据库与 API 配置
 
+### Crossref
+
+在 **Settings → 常用设置 → 文献数据库 → Crossref · 来源 API** 启用来源，配置相关性查询、可选联系邮箱、请求/页数/结果上限和 index 窗口。来源开关会同步已有 Source Selection，保留 PubMed、OpenAlex 等其他来源；不重复触发同一 Crossref rescue 检索。旧配置未设置正式来源时沿用既有 rescue 策略；明确关闭 Crossref 后也停止其 rescue 请求。查询留空时使用现有研究检索词。Crossref 的 `query.bibliographic` 是相关性检索，不能保证复现 PubMed/布尔检索中的 AND、OR、NOT、MeSH 或文献类型约束；报告明确记录这一降级，候选仍进入现有筛选、去重、报告及 Zotero 流程。
+
+政策核验：**2026-11-08**。免费 [Public REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) 无需注册或 API Key；空邮箱允许 Public 访问。保存真实联系邮箱可标识 Polite 客户端，邮箱仅通过 `User-Agent` 发送至 Crossref，用于访问标识及官方联系，不使用账户中其他邮箱、不虚构默认邮箱。它是本地普通配置，不是 SecretService 凭据；不会放进请求 URL、业务报告、增量状态或发送给其他来源。配置文件和设置界面会包含用户主动保存的邮箱，请勿把个人配置提交至 Git。可通过“清除联系邮箱”恢复 Public，连接测试仅发一个 `works` 请求、最多一条，不启动科研或 Zotero 工作流。
+
+[2026-07-21 官方政策](https://community.crossref.org/t/refining-rest-api-limits-for-improved-stability-and-reliability/16137)区分请求类型：列表/查询 Public **1 RPS**、Polite **3 RPS**；单条 DOI Public **5 RPS**、Polite **10 RPS**。免费池并发上限见[访问说明](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication/)（Public 1、Polite 3）。PaperEcho 对 Crossref 串行请求，读取 `x-rate-limit-limit`、`x-rate-limit-interval`、`x-rate-limit-type`、`x-concurrency-limit`，以实际响应头及更保守的客户端节奏控制访问。这些额度不是永久承诺；Polite 同一邮箱可能共享限额。
+
+`works` 使用受控 cursor 分页；末页不足 `rows` 或为空时完成。cursor 停滞/循环、页数、结果数或请求预算到达上限均报告未完成，不推进成功水位；重试计入请求预算。正式来源优先固定 `from-index-date` / `until-index-date` 窗口，以既有水位及有限重叠发现被索引的新增/更新元数据。index 日期与 published、published-online、published-print、created、deposited 日期含义不同；显式研究发表日期条件另外作为 pub-date 过滤。固定窗口不是服务端快照，索引刷新仍可能迟到；重叠和跨来源可靠标识去重降低遗漏/重复风险，不进行无限历史重扫。来源保留日期精度、文献类型和版本关系，不把不同 DOI 的预印本/正式版按相似标题合并。摘要去除标记，摘要及全文的版权/授权不因元数据免费而自动开放。
+
+403 表示访问受限，停止重试并检查官方限制/联系支持；429 按 `Retry-After` 有界退避，长等待留待后续运行；超时、取消和其他来源故障独立报告。检查连接、邮箱格式及请求上限后再重试。[Metadata Plus](https://www.crossref.org/services/metadata-delivery/plus-service/) 是额外付费服务，本批不实现 Plus、不配置付费 Key、不订阅或触发收费操作。
+
 ### OpenAlex
 
 在 **Settings → 常用设置 → 文献数据库 → OpenAlex · 来源 API** 配置启用状态、查询、每页数量、请求/结果上限及可选 API Key；检索周期页维护日期窗口。保存启用状态会同步现有来源选择，保留其他来源；关闭时不发送 OpenAlex 请求，原 PubMed 行为保持不变。Key 更换、删除和连接测试均在同一来源区域完成，测试只查询一页、最多一条公开记录，不运行业务工作流。

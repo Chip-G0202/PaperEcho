@@ -1,3 +1,4 @@
+import { testCrossrefConnection } from '../stage1/retrieval_sources.mjs';
 import { testOpenAlexConnection } from '../stage1/retrieval_step.mjs';
 import { testModelConnection } from '../lib/model_transport.mjs';
 import http from 'node:http';
@@ -140,12 +141,12 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
         if (Object.keys(input).length) return send(400, { error: 'RUN_INPUT_INVALID' });
         return send(202, await services.manualRun.start());
       }
-      if (decoded === '/api/sources/openalex/test') {
+      if (decoded === '/api/sources/openalex/test' || decoded === '/api/sources/crossref/test') {
         if (url.search || Object.keys(input).length) return send(400, { error:'SOURCE_TEST_INPUT_INVALID' });
         const controller = new AbortController();
         const cancel = () => { if (!res.writableFinished) controller.abort(); };
         res.once('close', cancel); req.once('aborted', cancel);
-        try { const result = await testOpenAlexConnection({ secrets:services.secrets, fetchImpl:sourceFetchImpl, signal:controller.signal });
+        try { const result = decoded.includes('/crossref/') ? await testCrossrefConnection({config:(await services.config.readOwner('source_selection.json')).retrieval?.crossref || {},fetchImpl:sourceFetchImpl,signal:controller.signal}) : await testOpenAlexConnection({ secrets:services.secrets, fetchImpl:sourceFetchImpl, signal:controller.signal });
           if (!controller.signal.aborted && !res.destroyed) return send(200, result);
           return;
         } finally { res.off('close', cancel); req.off('aborted', cancel); }

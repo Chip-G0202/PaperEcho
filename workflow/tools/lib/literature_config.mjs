@@ -201,6 +201,7 @@ export function resolveRetrievalPlan(sourceSelection) {
     pubmedEnabled: enabled.includes("pubmed_pmc"),
     openalexEnabled: enabled.includes("openalex"),
     semanticScholarEnabled: enabled.includes("semantic_scholar"),
+    crossrefEnabled: enabled.includes("crossref"),
     crossrefRescueEnabled: sourceSelection?.retrieval?.crossref?.rescue_enabled === true,
     europePmcRescueEnabled: sourceSelection?.retrieval?.europe_pmc?.rescue_enabled === true
       && sourceSelection?.retrieval?.europe_pmc?.validated_unique_recall === true,
@@ -419,7 +420,7 @@ const VALID_DOMAINS = [
   "unknown",
 ];
 
-const VALID_SOURCES = ["rss", "pubmed_pmc", "openalex", "semantic_scholar"];
+const VALID_SOURCES = ["rss", "pubmed_pmc", "openalex", "semantic_scholar", "crossref"];
 
 export function loadSourceSelectionConfig({ root, sourceConfig } = {}) {
   const filePath = configPath(root, "source_selection.json");
@@ -479,7 +480,15 @@ export function loadSourceSelectionConfig({ root, sourceConfig } = {}) {
         max_query_characters: safePositiveInteger(config.retrieval?.semantic_scholar?.max_query_characters, 3500, warnings, "retrieval.semantic_scholar.max_query_characters"),
       },
       crossref: {
-        rescue_enabled: config.retrieval?.crossref?.rescue_enabled === true,
+        enabled: enabledSources.includes("crossref"),
+        query: typeof config.retrieval?.crossref?.query === 'string' ? config.retrieval.crossref.query : '',
+        mailto: typeof config.retrieval?.crossref?.mailto === 'string' ? config.retrieval.crossref.mailto : '',
+        per_page: config.retrieval?.crossref?.per_page ?? 50,
+        max_pages: config.retrieval?.crossref?.max_pages ?? 8,
+        max_results: config.retrieval?.crossref?.max_results ?? 1000,
+        days_back: config.retrieval?.crossref?.days_back ?? 10,
+        overlap_days: config.retrieval?.crossref?.overlap_days ?? 2,
+        rescue_enabled: config.retrieval?.crossref?.enabled !== false && config.retrieval?.crossref?.rescue_enabled === true,
         request_budget: safePositiveInteger(config.retrieval?.crossref?.request_budget, 4, warnings, "retrieval.crossref.request_budget"),
         query_budget: safePositiveInteger(config.retrieval?.crossref?.query_budget, 3, warnings, "retrieval.crossref.query_budget"),
       },

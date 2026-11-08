@@ -40,7 +40,7 @@ const settingGroups = [
   ['connections', '通知与推送', ['Zotero', 'Notifications', 'Credentials']],
 ];
 const settingViews = {
-  common: [['databases', '文献数据库', ['Sources', 'Source APIs']], ['rss', 'RSS 订阅', ['Sources', 'RSS']], ['period', '检索周期', ['General', 'Search']]],
+  common: [['databases', '文献数据库', ['Sources', 'Source APIs', 'Crossref API']], ['rss', 'RSS 订阅', ['Sources', 'RSS']], ['period', '检索周期', ['General', 'Search']]],
   review: [['ai', 'AI 功能配置', ['Models', 'Ranking / Review']]],
   runtime: [['path', '运行路径', ['Runtime']]],
   automation: [['radar', '自动化', ['Radar', 'Weekly', 'Integrity']]],
@@ -803,7 +803,7 @@ function settingControl(setting) {
   let input;
   if (setting.id === 'sources.override') {
     input = el('fieldset', undefined, 'setting-options source-options'); input.append(el('legend', setting.description));
-    const labels = { rss: '启用 RSS 期刊订阅', pubmed_pmc: 'PubMed / PMC', openalex: 'OpenAlex', semantic_scholar: 'Semantic Scholar' };
+    const labels = { rss: '启用 RSS 期刊订阅', pubmed_pmc: 'PubMed / PMC', openalex: 'OpenAlex', semantic_scholar: 'Semantic Scholar', crossref: 'Crossref' };
     const shown = setting.optionScope === 'rss' ? ['rss'] : setting.validation.values.filter((value) => value !== 'rss');
     const preserved = (setting.value || []).filter((value) => !shown.includes(value));
     for (const value of shown) { const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.value = value; checkbox.checked = (setting.value || []).includes(value); input.append(label(labels[value] || value, checkbox)); }
@@ -1011,6 +1011,17 @@ function openAlexSettingUpdates(updates, sourceEntry) {
   }
   if (selection && !enabled) return [...updates, { id:'openalex.enabled', value:selection.value.includes('openalex') }];
   return updates;
+}
+
+function crossrefSettingUpdates(updates, sourceEntry, available = true) {
+  if (!available) return updates;
+  const enabled = updates.find(row => row.id === 'crossref.enabled'), selection = updates.find(row => row.id === 'sources.override');
+  if (enabled && !selection) {
+    const sources = new Set(sourceEntry?.value || []);
+    if (enabled.value) sources.add('crossref'); else sources.delete('crossref');
+    return [...updates, {id:'sources.override',value:[...sources]}];
+  }
+  return selection && !enabled ? [...updates,{id:'crossref.enabled',value:selection.value.includes('crossref')}] : updates;
 }
 
 async function settings(group = settingsGroup, view = settingsView) {
@@ -1311,11 +1322,18 @@ async function settings(group = settingsGroup, view = settingsView) {
     return;
   }
   for (const group of active[2]) {
-    const groupTitle = group === 'Source APIs' ? 'OpenAlex · 来源 API' : group === 'Sources' && settingsView === 'rss' ? 'RSS 订阅状态' : settingGroupNames[group];
+    const groupTitle = group === 'Crossref API' ? 'Crossref · 来源 API' : group === 'Source APIs' ? 'OpenAlex · 来源 API' : group === 'Sources' && settingsView === 'rss' ? 'RSS 订阅状态' : settingGroupNames[group];
     const section = el('section', undefined, 'settings-section section'); section.append(el('h3', groupTitle, 'section-header'));
     let entries = data.filter((entry) => entry.category === group && visibleSetting(entry));
     const sourceEntry = data.find(row => row.id === 'sources.override');
-    if (group === 'Source APIs') {
+    if (group === 'Crossref API') {
+      appendSettingsControls(section, entries, 'Crossref', '保存 Crossref', ['crossref.enabled'], {mapUpdates:updates=>crossrefSettingUpdates(updates,sourceEntry),refresh:render});
+      const help=el('a','Crossref 官方 API 文档');help.href='https://www.crossref.org/documentation/retrieve-metadata/rest-api/';help.target='_blank';help.rel='noopener noreferrer';section.append(help);
+      section.append(el('p','免费且无需 Key。空邮箱使用 Public；保存真实联系邮箱后使用 Polite，仅发送给 Crossref。列表 Public/Polite 当前为 1/3 RPS，以响应头为准；403 停止，429 有界退避。相关性查询不等价布尔检索。','meta'));
+      section.append(button('清除联系邮箱',async()=>{await api('/api/settings',{updates:[{id:'crossref.mailto',value:''}]});await render();}));
+      const result=el('p','尚未测试连接。','meta');result.setAttribute('aria-live','polite');
+      section.append(button('测试 Crossref 连接',async()=>{const response=await api('/api/sources/crossref/test',{});result.textContent=`${response.accessMode==='polite'?'Polite':'Public'}：${response.message}`;}),result);
+    } else if (group === 'Source APIs') {
       appendSettingsControls(section, entries, 'OpenAlex', '保存 OpenAlex', ['openalex.enabled'], { mapUpdates:updates => openAlexSettingUpdates(updates, sourceEntry), refresh:render });
       const key = credentials.find(row => row.id === 'OPENALEX_API_KEY');
       appendCredentialEditor(section, key, render);
@@ -1328,7 +1346,7 @@ async function settings(group = settingsGroup, view = settingsView) {
         finally { test.disabled = false; }
       });
       section.append(test, result);
-    } else appendSettingsControls(section, entries, groupTitle, '保存本组', [], group === 'Sources' && settingsView === 'databases' ? { mapUpdates:updates => openAlexSettingUpdates(updates, sourceEntry), refresh:render } : {});
+    } else appendSettingsControls(section, entries, groupTitle, '保存本组', [], group === 'Sources' && settingsView === 'databases' ? { mapUpdates:updates => crossrefSettingUpdates(openAlexSettingUpdates(updates, sourceEntry), sourceEntry, data.some(row=>row.id==='crossref.enabled')), refresh:render } : {});
     if (group === 'Credentials') {
       section.append(el('p', '凭据是敏感操作，仍需逐项明确替换或清除；原值永不回显。', 'meta'));
       for (const item of credentials.filter((entry) => !['PAPERECHO_MODEL_API_KEY', 'ZOTERO_API_KEY', 'TITLE_TRANSLATION_API_KEY', 'PREFERENCE_LEARNING_API_KEY'].includes(entry.id))) appendCredentialEditor(section, item);

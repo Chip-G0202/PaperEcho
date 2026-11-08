@@ -1,3 +1,6 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import { workflowCancellationSignal } from '../lib/workflow_cancellation.mjs';
+import { crossrefController, crossrefContactValid, crossrefLimit, crossrefRate, crossrefFailure, crossrefMessage } from '../lib/crossref_request_policy.mjs';
 import { createServiceConcurrencyController } from "../lib/adaptive_concurrency.mjs";
 import { normalizeDoi } from "../lib/doi_normalization.mjs";
 import { getLiteratureIdentityKeys, normalizeLiteratureIdentifier } from "../lib/literature_identity.mjs";
@@ -18,6 +21,7 @@ import {
 } from "./search_intent.mjs";
 
 export const SEMANTIC_SCHOLAR_ADAPTER_VERSION = "semantic-scholar-bulk-v1";
+let nextCrossrefRequestAt = 0;
 export const CROSSREF_DISCOVERY_ADAPTER_VERSION = "crossref-bibliographic-v1";
 export const EUROPE_PMC_ADAPTER_VERSION = "europe-pmc-cursor-v1";
 
@@ -160,7 +164,7 @@ export function normalizeCrossrefDiscoveryItem(work = {}) {
   work ||= {};
   const doi = normalizeDoi(work.DOI || "");
   const title = text(asArray(work.title)[0]);
-  const dateParts = asArray(work?.published?.["date-parts"])[0] || [];
+  const dateParts = [work.published, work["published-online"], work["published-print"], work.issued].map(date => asArray(date?.["date-parts"])[0]).find(parts => normalizePublicationDate(parts)) || [];
   const publicationDate = normalizePublicationDate(dateParts);
   return {
     source: "crossref",
@@ -179,6 +183,12 @@ export function normalizeCrossrefDiscoveryItem(work = {}) {
     journal: text(asArray(work["container-title"])[0]),
     publicationTitle: text(asArray(work["container-title"])[0]),
     retrieval_sources: ["crossref"],
+    source_record_id: doi,
+    source_identifiers: { crossref_doi: text(work.DOI) },
+    publication_date_precision: publicationDate ? ['year','month','day'][publicationDate.split('-').length-1] : '',
+    source_dates: Object.fromEntries(['published','published-online','published-print','created','deposited','indexed'].map(key => [key, normalizePublicationDate(asArray(work[key]?.['date-parts'])[0])])),
+    licenses: asArray(work.license).map(row => text(row?.URL)).filter(Boolean),
+    version_relations: Object.fromEntries(Object.entries(work.relation && typeof work.relation === 'object' ? work.relation : {}).map(([key, values]) => [key, asArray(values).map(row => ({id:row?.['id-type'] === 'doi' ? normalizeDoi(row.id) : text(row?.id),type:text(row?.['id-type'])})).filter(row=>row.id)])),
   };
 }
 
@@ -287,58 +297,83 @@ export async function fetchSemanticScholar(intent, config = {}, { profile = "wee
   return { items: normalized, failed, config, audit: [{ source, queryHash: envelope.queryHash, complete: failed.length === 0, pagesCompleted, itemCount: normalized.length, totalReported, queryVariantCount: queryPlan.variants.length, queryCompilerDegraded: queryPlan.queryDegraded, degradedReasons: queryPlan.degradedReasons }], stateUpdates: await finishState(envelope), metrics };
 }
 
-export async function fetchCrossrefRescue(intent, config = {}, { profile = "weekly", stateRoot = "", fetchImpl = globalThis.fetch, now = new Date(), controller = null } = {}) {
-  const source = "crossref";
-  if (config.enabled !== true) return disabledResult(source, config);
-  const queries = compileCrossrefRescueQueries(intent, { requestBudget: Math.max(1, Number(config.query_budget || 3)) });
-  const metrics = { ...emptyMetrics(source, queries.length), _latencies: [] };
-  const limiter = controller || adapterController(source, Math.max(1, Math.min(2, Number(config.concurrency || 1))));
-  const requestBudget = Math.max(1, Number(config.request_budget || 4));
-  const items = [];
-  const failed = [];
-  let totalReported = 0;
-  let pagesCompleted = 0;
-  let budgetExhausted = false;
+export async function fetchCrossrefRescue(intent, config = {}, { profile = "weekly", stateRoot = "", fetchImpl = globalThis.fetch, now = new Date(), controller = null, signal = workflowCancellationSignal(), probeOnly = false, wait = ms => sleep(ms, undefined, {signal}) } = {}) {
+  const source = 'crossref', publicConfig = {...config}; delete publicConfig.mailto;
+  if (config.enabled !== true) return disabledResult(source, publicConfig);
+  const formal = config.formal_source === true;
+  const queries = compileCrossrefRescueQueries(intent || {}, {requestBudget:crossrefLimit(config.query_budget,3,10)});
+  const metrics = {...emptyMetrics(source,queries.length), queryCompilerDegraded:true, degradedReasons:['bibliographic_relevance_not_boolean']};
+  const requestBudget = crossrefLimit(config.request_budget,4,100), rows = crossrefLimit(config.per_page,50,100);
+  const maxPages = crossrefLimit(config.max_pages,8,100), maxResults = crossrefLimit(config.max_results,1000,10000);
+  const checkedAt = new Date(now).toISOString(), adapterVersion = formal ? 'crossref-index-v1' : CROSSREF_DISCOVERY_ADAPTER_VERSION;
+  const envelope = stateEnvelope({stateRoot:probeOnly?'':stateRoot,profile,source,adapterVersion,semanticConfig:{queries,dateRange:intent?.dateRange || {},mode:formal?'index':'publication'},checkedAt});
+  const previous = envelope.path ? await loadSourceState(envelope.path) : null;
+  const overlap = crossrefLimit(config.overlap_days,2,30)*86400000;
+  const lower = previous?.committed?.watermark ? new Date(previous.committed.watermark).getTime()-overlap : new Date(now).getTime()-crossrefLimit(config.days_back,10,366)*86400000;
+  const window = {from:new Date(lower).toISOString().slice(0,19),to:checkedAt.slice(0,19)};
+  const items=[],failed=[]; let pagesCompleted=0,totalReported=0,limits={};
   try {
-    for (const [queryIndex, query] of queries.entries()) {
-      let cursor = "*";
-      while (cursor && metrics.requestCount < requestBudget) {
-        const url = new URL("https://api.crossref.org/works");
-        url.searchParams.set("query.bibliographic", query);
-        url.searchParams.set("rows", String(Math.max(1, Math.min(100, Number(config.per_page || 50)))));
-        url.searchParams.set("cursor", cursor);
-        url.searchParams.set("select", "DOI,title,URL,author,published,container-title,type,abstract");
-        const filters = [];
+    if (!crossrefContactValid(config.mailto || '')) throw new Error('CROSSREF_CONTACT_INVALID');
+    if (!queries.length) throw new Error('CROSSREF_QUERY_REQUIRED');
+    if (window.from > window.to) throw new Error('CROSSREF_WINDOW_INVALID');
+    for (const query of queries) {
+      let cursor='*'; const seen=new Set();
+      while (true) {
+        if (pagesCompleted>=maxPages) throw new Error('CROSSREF_PAGE_LIMIT');
+        const url=new URL('https://api.crossref.org/works');
+        url.searchParams.set('query.bibliographic',query);url.searchParams.set('rows',String(rows));url.searchParams.set('cursor',cursor);
+        const filters=[];
+        if (formal) filters.push(`from-index-date:${window.from}`,`until-index-date:${window.to}`);
         if (intent.dateRange?.from) filters.push(`from-pub-date:${intent.dateRange.from}`);
         if (intent.dateRange?.to) filters.push(`until-pub-date:${intent.dateRange.to}`);
-        if (filters.length) url.searchParams.set("filter", filters.join(","));
-        if (config.mailto) url.searchParams.set("mailto", config.mailto);
-        const json = await fetchJson(url, { fetchImpl, controller: limiter, metrics });
-        const message = json?.message;
-        if (!Array.isArray(message?.items)) throw new Error("CROSSREF_RESULTS_INVALID");
-        totalReported = Math.max(totalReported, Number(message["total-results"] || 0));
-        items.push(...message.items.map(normalizeCrossrefDiscoveryItem).filter((item) => item.title));
-        pagesCompleted += 1;
-        const next = String(message["next-cursor"] || "");
-        if (!message.items.length || !next || next === cursor) cursor = "";
-        else cursor = next;
+        if (filters.length) url.searchParams.set('filter',filters.join(','));
+        const headers={'User-Agent':'PaperEcho/2.7'};
+        if (config.mailto) headers['User-Agent'] += ` (mailto:${config.mailto})`;
+        const response=await fetchResponseWithRetry(url,{
+          fetchImpl:async (target,options) => {
+            if (nextCrossrefRequestAt>Date.now()) { const delay=nextCrossrefRequestAt-Date.now(); if(delay>10000)throw new Error('CROSSREF_RATE_DEFERRED');await wait(delay); }
+            if(signal?.aborted)throw new Error('CROSSREF_CANCELED');
+            nextCrossrefRequestAt=Date.now()+(config.mailto?334:1000);
+            const result=await fetchImpl(target,options);const rate=crossrefRate(result,Boolean(config.mailto));limits=rate.limits;nextCrossrefRequestAt=Date.now()+rate.gap;return result;
+          },headers,signal,redirect:'error',timeoutMs:crossrefLimit(config.timeout_ms,15000,30000),concurrencyController:controller || crossrefController,
+          retryDelayMs:600,retrySleep:wait,
+          beforeAttempt:() => {if(signal?.aborted)throw new Error('CROSSREF_CANCELED');if(metrics.requestCount>=requestBudget)throw new Error('CROSSREF_REQUEST_BUDGET_EXHAUSTED');metrics.requestCount++;},
+          shouldRetry:error => !signal?.aborted && metrics.requestCount<requestBudget && Number(error.retryAfterMs || 0)<=10000 && (error.status===429 || error.status>=500 || !error.status && !/^CROSSREF_/.test(error.message)),
+          onAttemptFailure:failureObserver(metrics),
+          errorFromResponse:response => new Error(response.status===403?'CROSSREF_FORBIDDEN':response.status===429?'CROSSREF_RATE_LIMITED':response.status>=500?'CROSSREF_SERVER':'CROSSREF_HTTP'),
+        },3);
+        const json=JSON.parse(await response.text()),message=json?.message;
+        if(!Array.isArray(message?.items))throw new Error('CROSSREF_RESULTS_INVALID');
+        const page=message.items; totalReported=Math.max(totalReported,Number(message['total-results'])||0);pagesCompleted++;
+        const remaining=maxResults-items.length;
+        items.push(...page.map(normalizeCrossrefDiscoveryItem).filter(item=>item.title).slice(0,Math.max(0,maxResults-items.length)));
+        if(signal?.aborted)throw new Error('CROSSREF_CANCELED');
+        if(probeOnly)break;
+        if(page.length>remaining)throw new Error('CROSSREF_RESULT_LIMIT');
+        if(page.length<rows)break;
+        if(items.length>=maxResults)throw new Error('CROSSREF_RESULT_LIMIT');
+        const next=message['next-cursor'];
+        if(typeof next!=='string' || !next || next===cursor || seen.has(next))throw new Error('CROSSREF_CURSOR_STALLED');
+        seen.add(cursor);cursor=next;
       }
-      if (cursor || (metrics.requestCount >= requestBudget && queryIndex < queries.length - 1)) {
-        budgetExhausted = true;
-        break;
-      }
+      if(probeOnly)break;
     }
-  } catch (error) {
-    failed.push({ source, stage: "paging", error: String(error.message || error) });
-  }
-  if (budgetExhausted) failed.push({ source, stage: "budget", error: "CROSSREF_REQUEST_BUDGET_EXHAUSTED" });
-  const normalized = uniqueItems(items);
-  Object.assign(metrics, { totalReported, fetched: items.length, normalized: normalized.length, duplicateCount: Math.max(0, items.length - normalized.length), errorCount: Math.max(metrics.errorCount, failed.length), degraded: failed.length > 0, zeroReason: normalized.length ? "" : failed.length ? "source_failure" : "healthy_zero", latency: latencySummary(metrics._latencies) });
-  delete metrics._latencies;
-  const checkedAt = new Date(now).toISOString();
-  const envelope = stateEnvelope({ stateRoot, profile, source, adapterVersion: CROSSREF_DISCOVERY_ADAPTER_VERSION, semanticConfig: { queries, dateRange: intent.dateRange, requestBudget }, itemCount: normalized.length, complete: failed.length === 0, checkedAt, error: failed[0]?.error });
-  Object.assign(envelope, { profile, source, adapterVersion: CROSSREF_DISCOVERY_ADAPTER_VERSION });
-  return { items: normalized, failed, config, audit: [{ source, queryHash: envelope.queryHash, complete: failed.length === 0, pagesCompleted, itemCount: normalized.length, totalReported }], stateUpdates: await finishState(envelope), metrics };
+  } catch(error) {failed.push({source,stage:'paging',error:crossrefFailure(error,signal)});}
+  const normalized=uniqueItems(items),complete=failed.length===0;
+  Object.assign(metrics,{totalReported,fetched:items.length,normalized:normalized.length,duplicateCount:items.length-normalized.length,errorCount:Math.max(metrics.errorCount,failed.length),degraded:!complete,zeroReason:normalized.length?'':complete?'healthy_zero':'source_failure',limits});
+  const queryHash=envelope.queryHash;
+  const audit=[{source,queryHash,complete,pagesCompleted,itemCount:normalized.length,totalReported,queryCompilerDegraded:true,degradedReasons:metrics.degradedReasons,dateMode:formal?'index':'publication',...(formal?{indexWindow:window}:{}),publicationWindow:intent?.dateRange || {}}];
+  const stateUpdates=envelope.path?[{path:envelope.path,state:buildSourceState({previous,profile,source,queryHash,adapterVersion,checkedAt,proposal:{complete,itemCount:normalized.length,...(complete?{committed:{completedAt:checkedAt,...(formal?{watermark:checkedAt}:{})}}:{failureStage:'paging',error:failed[0]?.error})}})}]:[];
+  return {items:normalized,failed,config:publicConfig,audit,stateUpdates,metrics};
+}
+
+// The formal source and legacy rescue path share one adapter and normalizer.
+export const fetchCrossref = fetchCrossrefRescue;
+export async function testCrossrefConnection({config={},fetchImpl=globalThis.fetch,signal}={}) {
+  const intent={conceptGroups:[{terms:[{value:'graphene'}]}],dateRange:{}};
+  const result=await fetchCrossref(intent,{enabled:true,formal_source:true,mailto:config.mailto || '',per_page:1,request_budget:1,max_pages:1,query_budget:1},{fetchImpl,signal,probeOnly:true});
+  const code=result.failed[0]?.error || '';
+  return {ok:!code,status:code || 'CROSSREF_OK',message:crossrefMessage(code),accessMode:config.mailto?'polite':'public',requestCount:result.metrics.requestCount,limits:result.metrics.limits,checkedAt:new Date().toISOString()};
 }
 
 export async function fetchEuropePmcRescue(intent, config = {}, { profile = "weekly", stateRoot = "", fetchImpl = globalThis.fetch, now = new Date(), controller = null } = {}) {

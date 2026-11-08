@@ -76,6 +76,14 @@
       "max_query_characters": 3500
     },
     "crossref": {
+      "enabled": false,
+      "query": "",
+      "mailto": "",
+      "per_page": 50,
+      "max_pages": 8,
+      "max_results": 1000,
+      "days_back": 10,
+      "overlap_days": 2,
       "rescue_enabled": true,
       "request_budget": 4,
       "query_budget": 3
