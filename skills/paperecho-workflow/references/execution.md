@@ -61,6 +61,10 @@ When blocked, do not invoke the production entry. Report only remaining missing 
 
 After the real entry exits, the Runner extracts that invocation's run ID and reads exactly `<runRoot>/<runId>/run_group.json`. It must not scan historical directories or guess the newest run. Success requires the original entry exit code, schema v1 completed manifest, matching run ID/mode, required Stage status, current XLSX registration, Stage5 `sent` or allowed `skipped`, and no explicitly requested feature failure. The summary also reports housekeeping warnings, ephemeral cleanup counters, and monthly `GENERATED`, `UPDATED`, `NOT_DUE`, or Local `NOT_APPLICABLE`.
 
+Stage0 emits its compact result through `writeProductionResult` and awaits the stdout write callback before `process.exit()`. A piped `console.log` followed by immediate exit can truncate a large report; keep full artifacts in their existing persisted reports. Result validation rejects an ID that differs from the execution plan before reading any manifest, even if another run has a completed manifest.
+
+Run the focused offline regressions with `npm run test:runner`. This includes `tests/helpers/runner_result_output.test.mjs`, which is also explicitly included in `npm test` so the helper regression is not omitted by the `workflow/tests/*.test.mjs` glob.
+
 Local always reports Stage2, Stage3, monthly Zotero behavior, and Zotero calls as `NOT_APPLICABLE`; its execution plan strips Zotero backend variables. Desktop and Web never auto-fallback to the other backend.
 
 ## Exit Codes and Safety

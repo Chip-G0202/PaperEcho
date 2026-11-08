@@ -69,6 +69,24 @@ test('missing/mismatched IDs, failed entry/stages/manifest and LLM fallback stay
   assert.equal((await validation(summarizeProductionResult(full))).reason, 'real_llm_result_unverified_or_fallback');
 });
 
+test('another completed run is rejected before reading its manifest on every path', async () => {
+  for (const mode of ['desktop', 'web', 'local']) {
+    const otherRunId = 'another-completed-run';
+    let manifestReads = 0;
+    const result = await validation(null, {
+      options: { mode },
+      processResult: { code: 0, stdout: JSON.stringify({ ...report(), runId: otherRunId, run_id: otherRunId }) },
+      fsApi: { readFile: async () => {
+        manifestReads += 1;
+        return JSON.stringify({ schemaVersion: 1, runId: otherRunId, pipelineMode: mode, status: 'completed', artifacts: [{ kind: 'weekly_export', retention: '30d' }] });
+      } },
+    });
+    assert.equal(result.reason, 'current_run_id_mismatch', mode);
+    assert.equal(result.ok, false, mode);
+    assert.equal(manifestReads, 0, mode);
+  }
+});
+
 test('result output waits for the write callback and propagates write errors', async () => {
   let callback;
   let done = false;
