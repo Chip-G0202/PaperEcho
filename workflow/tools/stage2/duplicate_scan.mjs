@@ -1,5 +1,6 @@
 import { getCollectionItemKeys, parseToolText } from "../lib/writeback_support.mjs";
 import { normalizeLiveIndexItem } from "../lib/zotero_library_index_store.mjs";
+import { isCompatibleLiteratureMatch } from "../lib/literature_identity.mjs";
 import {
   addDuplicateIndexItem,
   getFingerprints,
@@ -145,6 +146,7 @@ export async function buildCollectionDuplicateIndex({ collectionKey, collectionN
 
 function fingerprintsMatch(candidate, liveItem, match) {
   if (!liveItem || liveItem.missing) return false;
+  if (!isCompatibleLiteratureMatch(candidate, liveItem, match.type)) return false;
   const candidateFp = getFingerprints(candidate);
   const liveFp = getFingerprints(liveItem);
   if (match.type === "doi") return Boolean(candidateFp.doi && liveFp.doi && candidateFp.doi === liveFp.doi);
@@ -207,13 +209,13 @@ export async function findExistingByExactFields(item, { mcpToolCall, zoteroBacke
         url: hit?.url || hit?.URL || "",
         title: hit?.title || "",
       });
-      if (target.doi && hitFp.doi && target.doi === hitFp.doi) return hit?.key || null;
-      if (target.pmid && hitFp.pmid && target.pmid === hitFp.pmid) return hit?.key || null;
-      if (target.pmcid && hitFp.pmcid && target.pmcid === hitFp.pmcid) return hit?.key || null;
-      if (target.arxiv && hitFp.arxiv && target.arxiv === hitFp.arxiv) return hit?.key || null;
-      if (target.openalex && hitFp.openalex && target.openalex === hitFp.openalex) return hit?.key || null;
-      if (target.url && hitFp.url && target.url === hitFp.url) return hit?.key || null;
-      if (target.title && hitFp.title && target.title === hitFp.title) return hit?.key || null;
+      if (target.doi && hitFp.doi && target.doi === hitFp.doi && isCompatibleLiteratureMatch(item, hit, "doi")) return hit?.key || null;
+      if (target.pmid && hitFp.pmid && target.pmid === hitFp.pmid && isCompatibleLiteratureMatch(item, hit, "pmid")) return hit?.key || null;
+      if (target.pmcid && hitFp.pmcid && target.pmcid === hitFp.pmcid && isCompatibleLiteratureMatch(item, hit, "pmcid")) return hit?.key || null;
+      if (target.arxiv && hitFp.arxiv && target.arxiv === hitFp.arxiv && isCompatibleLiteratureMatch(item, hit, "arxiv")) return hit?.key || null;
+      if (target.openalex && hitFp.openalex && target.openalex === hitFp.openalex && isCompatibleLiteratureMatch(item, hit, "openalex")) return hit?.key || null;
+      if (target.url && hitFp.url && target.url === hitFp.url && isCompatibleLiteratureMatch(item, hit, "url")) return hit?.key || null;
+      if (target.title && hitFp.title && target.title === hitFp.title && isCompatibleLiteratureMatch(item, hit, "title")) return hit?.key || null;
     }
   }
   return null;

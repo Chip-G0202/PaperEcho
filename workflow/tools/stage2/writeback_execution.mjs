@@ -599,7 +599,7 @@ export async function runWritebackExecution({
         if (poolIndex.byOpenalex) pushIndex(poolIndex.byOpenalex, fp.openalex, itemKey);
         if (poolIndex.byUrl) pushIndex(poolIndex.byUrl, fp.url, itemKey);
         pushIndex(poolIndex.byTitle, fp.title, itemKey);
-        if (poolIndex.meta) poolIndex.meta.set(itemKey, { title: it.title || "" });
+        if (poolIndex.meta) poolIndex.meta.set(itemKey, { title: it.title || "", identityItem: it });
         currentLiveItems[itemKey] = normalizeLiveIndexItem({
           key: itemKey,
           itemKey,
@@ -718,7 +718,7 @@ export async function runWritebackExecution({
         if (poolIndex.byOpenalex) pushIndex(poolIndex.byOpenalex, fp.openalex, itemKey);
         if (poolIndex.byUrl) pushIndex(poolIndex.byUrl, fp.url, itemKey);
         pushIndex(poolIndex.byTitle, fp.title, itemKey);
-        if (poolIndex.meta) poolIndex.meta.set(itemKey, { title: it.title || "" });
+        if (poolIndex.meta) poolIndex.meta.set(itemKey, { title: it.title || "", identityItem: it });
         currentLiveItems[itemKey] = normalizeLiveIndexItem({ key: itemKey, itemKey, title: it.title || "", doi: it.doi || it.DOI || "", pmid: it.pmid || "", pmcid: it.pmcid || "", arxiv: it.arxiv || it.arxiv_id || "", url: it.url || it.URL || "", collections: [{ key: sourceKeys[sourceName], name: sourceName }, { key: gradeKeys[gradeName], name: gradeName }], collection_roles: ["source", "grade"], tags: ["research-os", "自动入库", gradeName, it.source_channel || ""].filter(Boolean).map((tag) => ({ tag })) });
         writebackItems.push({ ...buildWritebackItemRecord(itemKey, it, sourceName, gradeName), pool_collection_key: "", root_pool_attach_skipped: true, source_collection_key: sourceKeys[sourceName], grade_collection_key: gradeKeys[gradeName] });
         counters.created += 1;

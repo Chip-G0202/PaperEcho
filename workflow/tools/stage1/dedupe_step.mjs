@@ -1,5 +1,5 @@
 import { hashText } from "../lib/llm_json_support.mjs";
-import { getLiteratureIdentityKeys } from "../lib/literature_identity.mjs";
+import { getLiteratureIdentityKeys, getLiteratureDedupeFingerprints, isCompatibleLiteratureMatch } from "../lib/literature_identity.mjs";
 
 function cleanText(s) {
   return String(s || "").replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
@@ -31,13 +31,45 @@ function provenanceSources(item = {}) {
 export function dedupWithDiagnostics(items = []) {
   const seen = new Map();
   const out = [];
+  const originalIndexes = [];
+  const mergedInto = new Map();
   const duplicateGroups = [];
   const skippedByKeyType = {};
+  function mergeRecord(kept, item) {
+    kept.dedupe_duplicate_count = Number(kept.dedupe_duplicate_count || 0) + 1 + Number(item.dedupe_duplicate_count || 0);
+    const sources = [...new Set([...provenanceSources(kept), ...provenanceSources(item)])];
+    if (sources.length) { kept.retrieval_sources = sources; kept.dedupe_merged_sources = sources; }
+    const fp = getLiteratureDedupeFingerprints(item);
+    for (const field of ['doi', 'pmid', 'pmcid', 'arxiv']) if (!kept[field] && fp[field]) kept[field] = item[field] || fp[field];
+    for (const field of ['openalex_id', 'semantic_scholar_id', 'corpus_id']) if (!kept[field] && item[field]) kept[field] = item[field];
+  }
   for (const [sourceIndex, item] of items.entries()) {
     const keys = dedupeKeysForItem(item);
-    const matched = keys.find((entry) => seen.has(entry.key));
+    // Try reliable aliases before URL/title; a weak key may name several distinct works.
+    keys.sort((a, b) => Number(['url', 'title'].includes(a.type)) - Number(['url', 'title'].includes(b.type)));
+    let matched;
+    let keptIndex;
+    for (const entry of keys) {
+      const index = [...(seen.get(entry.key) || [])].find(index => isCompatibleLiteratureMatch(item, out[index], entry.type));
+      if (index !== undefined) { matched = entry; keptIndex = index; break; }
+    }
     if (matched) {
-      const keptIndex = seen.get(matched.key);
+      // A later DOI+PMID record can bridge two previously separate groups.
+      for (const entry of keys.filter(entry => !['url', 'title'].includes(entry.type))) {
+        for (const index of [...(seen.get(entry.key) || [])]) {
+          if (!out[index] || index === keptIndex || !isCompatibleLiteratureMatch(item, out[index], entry.type)
+            || !isCompatibleLiteratureMatch(out[keptIndex], out[index], entry.type)) continue;
+          const target = Math.min(keptIndex, index), removed = Math.max(keptIndex, index);
+          mergeRecord(out[target], out[removed]);
+          duplicateGroups.push({ kept_index: target, duplicate_index: originalIndexes[removed], key_type: entry.type,
+            key_hash: hashText(entry.key).slice(0, 16), duplicate_title_preview: cleanText(out[removed].title).slice(0, 120) });
+          skippedByKeyType[entry.type] = (skippedByKeyType[entry.type] || 0) + 1;
+          out[removed] = null;
+          mergedInto.set(removed, target);
+          for (const indexes of seen.values()) if (indexes.delete(removed)) indexes.add(target);
+          keptIndex = target;
+        }
+      }
       skippedByKeyType[matched.type] = (skippedByKeyType[matched.type] || 0) + 1;
       duplicateGroups.push({
         kept_index: keptIndex,
@@ -48,29 +80,36 @@ export function dedupWithDiagnostics(items = []) {
       });
       const kept = out[keptIndex];
       if (kept) {
-        kept.dedupe_duplicate_count = Number(kept.dedupe_duplicate_count || 0) + 1;
-        const sources = new Set([...provenanceSources(kept), ...provenanceSources(item)]);
-        if (sources.size) {
-          kept.retrieval_sources = [...sources];
-          kept.dedupe_merged_sources = [...sources];
+        mergeRecord(kept, item);
+        for (const entry of keys) {
+          if (!seen.has(entry.key)) seen.set(entry.key, new Set());
+          seen.get(entry.key).add(keptIndex);
         }
-        // Preserve transitive identity links (for example DOI -> DOI+PMID -> PMID).
-        for (const entry of keys) seen.set(entry.key, keptIndex);
       }
       continue;
     }
-    const keptIndex = out.length;
-    for (const entry of keys) seen.set(entry.key, keptIndex);
+    keptIndex = out.length;
+    for (const entry of keys) {
+      if (!seen.has(entry.key)) seen.set(entry.key, new Set());
+      seen.get(entry.key).add(keptIndex);
+    }
     const sources = provenanceSources(item);
     if (sources.length) item.retrieval_sources = sources;
     out.push(item);
+    originalIndexes.push(sourceIndex);
+  }
+  const compactIndexes = new Map();
+  const compact = out.filter((item, index) => { if (!item) return false; compactIndexes.set(index, compactIndexes.size); return true; });
+  for (const group of duplicateGroups) {
+    while (mergedInto.has(group.kept_index)) group.kept_index = mergedInto.get(group.kept_index);
+    group.kept_index = compactIndexes.get(group.kept_index);
   }
   return {
-    items: out,
+    items: compact,
     diagnostics: {
       fetched_count: items.length,
-      deduped_count: out.length,
-      duplicate_removed_count: Math.max(0, items.length - out.length),
+      deduped_count: compact.length,
+      duplicate_removed_count: Math.max(0, items.length - compact.length),
       skipped_by_key_type: skippedByKeyType,
       duplicate_groups: duplicateGroups.slice(0, 50),
       duplicate_groups_truncated: duplicateGroups.length > 50,

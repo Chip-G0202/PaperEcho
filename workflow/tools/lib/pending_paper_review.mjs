@@ -6,12 +6,13 @@ import { readCanonicalFeedback, currentPaperFeedback } from './control_feedback_
 import { withAtomicJsonLock, writeAtomicJson } from './atomic_json.mjs';
 import { isManualReviewEligible } from '../stage1/semantic_grade_synthesis.mjs';
 
-const STRONG = /^(doi|pmid|pmcid|arxiv|openalex|url):/;
+const STRONG = /^(doi|pmid|pmcid|arxiv|openalex|semantic_scholar|corpus|url):/;
 const GRADES = new Set(['A', 'B', 'C', 'D']);
 const PAPER_FIELDS = [
   'title', 'abstract', 'doi', 'pmid', 'pmcid', 'arxiv', 'openalex_id', 'url',
   'authors', 'journal', 'publicationTitle', 'publication_year', 'publication_date',
   'pubdate', 'source', 'source_channel', 'source_platform', 'item_type_hint',
+  'semantic_scholar_id', 'corpus_id', 'publication_type', 'is_preprint',
   'rule_grade', 'llm_review_grade', 'final_grade', 'grade', 'grade_reason', 'semantic_reason',
 ];
 
@@ -39,7 +40,7 @@ export async function readPendingPaperReview(reviewRoot) {
 
 function conflictingStrongKey(candidateKeys, recordKeys) {
   let stableMatch = false;
-  for (const type of ['doi', 'pmid', 'pmcid', 'arxiv', 'openalex']) {
+  for (const type of ['doi', 'pmid', 'pmcid', 'arxiv', 'openalex', 'semantic_scholar', 'corpus']) {
     const candidate = candidateKeys.find((key) => key.startsWith(`${type}:`));
     const record = recordKeys.find((key) => key.startsWith(`${type}:`));
     if (candidate && record && candidate !== record) return true;

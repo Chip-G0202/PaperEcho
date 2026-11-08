@@ -6,6 +6,18 @@ function normalizeValue(value) {
   return String(value || "").toLowerCase().trim();
 }
 
+export function normalizeLiteratureIdentifier(type, value) {
+  if (value != null && !['string', 'number'].includes(typeof value)) return '';
+  let id = normalizeValue(value).normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, '');
+  if (type === 'doi') return normalizeDoi(value);
+  if (type === 'pmid') id = id.replace(/^https?:\/\/pubmed\.ncbi\.nlm\.nih\.gov\//, '').replace(/^pmid:\s*/, '').replace(/\/$/, '');
+  if (type === 'pmcid') id = id.replace(/^https?:\/\/(?:www\.)?(?:ncbi\.nlm\.nih\.gov\/pmc|pmc\.ncbi\.nlm\.nih\.gov)\/articles\//, '').replace(/^pmcid:\s*/, '').replace(/\/$/, '');
+  if (type === 'pmcid' && /^\d+$/.test(id)) id = `pmc${id}`;
+  if (type === 'arxiv') id = id.replace(/^https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf)\//, '').replace(/^arxiv:\s*/, '').replace(/\.pdf$/, '');
+  if (type === 'openalex') id = id.replace(/^https?:\/\/openalex\.org\//, '').replace(/^openalex:\s*/, '');
+  return id;
+}
+
 export function normalizeLiteratureUrl(value) {
   const raw = String(value || "").trim();
   if (!raw) return "";
@@ -34,10 +46,10 @@ export function getLiteratureDedupeFingerprints(item = {}) {
   const extra = String(item.extra || item.Extra || "");
   return {
     doi: normalizeDoi(item.doi || item.DOI || ""),
-    pmid: normalizeValue(item.pmid || extra.match(/PMID:\s*([^\s]+)/i)?.[1] || ""),
-    pmcid: normalizeValue(item.pmcid || extra.match(/PMCID:\s*([^\s]+)/i)?.[1] || ""),
-    arxiv: normalizeValue(item.arxiv || item.arxiv_id || item.arXiv || extra.match(/arXiv:\s*([^\s]+)/i)?.[1] || ""),
-    openalex: normalizeValue(item.openalex || item.openalex_id || item.openAlex || "").replace(/^https?:\/\/openalex\.org\//, ""),
+    pmid: normalizeLiteratureIdentifier('pmid', item.pmid || extra.match(/PMID:\s*([^\s]+)/i)?.[1] || ""),
+    pmcid: normalizeLiteratureIdentifier('pmcid', item.pmcid || extra.match(/PMCID:\s*([^\s]+)/i)?.[1] || ""),
+    arxiv: normalizeLiteratureIdentifier('arxiv', item.arxiv || item.arxiv_id || item.arXiv || extra.match(/arXiv:\s*([^\s]+)/i)?.[1] || ""),
+    openalex: normalizeLiteratureIdentifier('openalex', item.openalex || item.openalex_id || item.openAlex || ""),
     url: normalizeLiteratureUrl(item.url || item.URL || ""),
     title: normalizeTitleForExistingDedupe(item.title || ""),
   };
@@ -45,9 +57,34 @@ export function getLiteratureDedupeFingerprints(item = {}) {
 
 export function getLiteratureIdentityKeys(item = {}) {
   const fingerprints = getLiteratureDedupeFingerprints(item);
-  return LITERATURE_IDENTITY_PRIORITY
+  const keys = LITERATURE_IDENTITY_PRIORITY
     .map((type) => fingerprints[type] ? `${type}:${fingerprints[type]}` : "")
     .filter(Boolean);
+  // Supplemental retrieval aliases do not change legacy canonical IDs or index schema.
+  for (const [type, value] of [['semantic_scholar', item.semantic_scholar_id], ['corpus', item.corpus_id]]) {
+    if (value) keys.push(`${type}:${normalizeValue(value)}`);
+  }
+  return keys;
+}
+
+export function isCompatibleLiteratureMatch(left = {}, right = {}, type = 'title') {
+  const a = getLiteratureDedupeFingerprints(left), b = getLiteratureDedupeFingerprints(right);
+  const strong = LITERATURE_IDENTITY_PRIORITY.slice(0, -2);
+  const rank = strong.indexOf(type);
+  for (const field of rank < 0 ? strong : strong.slice(0, rank)) {
+    if (a[field] && b[field] && a[field] !== b[field]) return false;
+  }
+  if (rank >= 0 || ['semantic_scholar', 'corpus'].includes(type)) return true;
+  for (const field of ['semantic_scholar_id', 'corpus_id']) {
+    if (left[field] && right[field] && normalizeValue(left[field]) !== normalizeValue(right[field])) return false;
+  }
+  if (typeof left.is_preprint === 'boolean' && typeof right.is_preprint === 'boolean' && left.is_preprint !== right.is_preprint) return false;
+  if (type === 'title') {
+    const year = item => String(item.publication_year || item.year || item.publication_date || item.pubdate || '').match(/\b\d{4}\b/)?.[0];
+    if (year(left) && year(right) && year(left) !== year(right)) return false;
+    if (left.authors && right.authors && normalizeValue(left.authors) !== normalizeValue(right.authors)) return false;
+  }
+  return true;
 }
 
 export function matchLiteratureIdentity(item, fingerprintMaps = {}) {

@@ -2,7 +2,9 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { createServiceConcurrencyController, parseServerDelayMs } from "../lib/adaptive_concurrency.mjs";
 import { buildNcbiESearchUrl, loadOpenAlexConfig, loadPubMedPmcSearchConfig, loadRssSources } from "../lib/literature_config.mjs";
 import { cleanJournalName, inferJournalFromUrlSync } from "../lib/journal_name_cleaner.mjs";
-import { getLiteratureIdentityKeys } from "../lib/literature_identity.mjs";
+import { normalizeDoi } from "../lib/doi_normalization.mjs";
+import { normalizePublicationDate, publicationTypeMetadata } from "../lib/literature_metadata.mjs";
+import { dedupWithDiagnostics } from "./dedupe_step.mjs";
 import { buildOpenAlexQueryPlan, buildQueryHealthProbes, buildSearchIntent, buildSemanticRescueText, openAlexSearchParameterForQuery } from "./search_intent.mjs";
 import {
   buildSourceState,
@@ -328,7 +330,7 @@ function pubmedRecord(article) {
     title: xmlText(body.ArticleTitle),
     url: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`,
     abstract: xmlText(body.Abstract?.AbstractText),
-    doi: String(doi || "").toLowerCase(),
+    doi: normalizeDoi(doi),
     pmid,
     pmcid,
     authors: pubmedAuthors(article),
@@ -362,7 +364,7 @@ function pmcRecord(article) {
     title: xmlText(articleMeta?.["title-group"]?.["article-title"]),
     url: `https://www.ncbi.nlm.nih.gov/pmc/articles/${pmcid}/`,
     abstract: xmlText(articleMeta?.abstract),
-    doi: String(doi || "").toLowerCase(),
+    doi: normalizeDoi(doi),
     pmid,
     pmcid,
     authors: pmcAuthors(articleMeta),
@@ -524,10 +526,6 @@ export async function fetchPubMed(externalCfg, { root, profile = "weekly", state
   return { items, failed, config: cfg, audit, stateUpdates };
 }
 
-function normalizeDoi(doi) {
-  return String(doi || "").replace(/^https?:\/\/doi\.org\//i, "").toLowerCase().trim();
-}
-
 function decodeAbstractFromInvertedIndex(invertedIndex) {
   if (!invertedIndex || typeof invertedIndex !== "object") return "";
   const wordPositions = [];
@@ -546,22 +544,23 @@ function extractVenue(primaryLocation) {
 }
 
 export function normalizeOpenAlexItem(work) {
+  work ||= {};
   const doi = normalizeDoi(work?.doi);
-  const title = String(work?.title || "").replace(/\s+/g, " ").trim();
+  const title = (typeof work?.title === 'string' ? work.title : '').replace(/\s+/g, " ").trim();
   const venue = extractVenue(work?.primary_location);
   const oaUrl = work?.open_access?.oa_url || "";
   return {
     source: "openalex",
     source_channel: "openalex",
     source_platform: "openalex",
-    item_type_hint: "journalArticle",
+    ...publicationTypeMetadata(work.type),
     title,
     url: work?.primary_location?.landing_page_url || (doi ? `https://doi.org/${doi}` : oaUrl),
     abstract: decodeAbstractFromInvertedIndex(work?.abstract_inverted_index),
     doi,
     authors: formatAuthors(work?.authorships),
-    publication_year: work?.publication_year || null,
-    publication_date: work?.publication_date || "",
+    publication_year: Number(normalizePublicationDate([work?.publication_year]).slice(0, 4)) || null,
+    publication_date: normalizePublicationDate(work?.publication_date),
     journal: venue,
     publicationTitle: venue,
     openalex_id: String(work?.id || "").replace("https://openalex.org/", ""),
@@ -603,15 +602,7 @@ export function buildOpenAlexSearchParams(cfg, { cursor = "*", window = null, no
   return `https://api.openalex.org/works?${params}`;
 }
 
-function uniqueByCanonicalIdentity(items = []) {
-  const seen = new Set();
-  return items.filter((item) => {
-    const key = getLiteratureIdentityKeys(item)[0];
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
+function uniqueByCanonicalIdentity(items = []) { return dedupWithDiagnostics(items).items; }
 
 function latencyMetrics(values = []) {
   if (!values.length) return { count: 0, minMs: null, medianMs: null, maxMs: null };

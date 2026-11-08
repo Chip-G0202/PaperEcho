@@ -13,6 +13,11 @@ import {
 export const SOURCE_COLLECTIONS = {
   rss: "RSS订阅",
   database: "数据库检索",
+  openalex: "数据库检索",
+  crossref: "数据库检索",
+  europe_pmc: "数据库检索",
+  semantic_scholar: "数据库检索",
+  arxiv: "数据库检索",
 };
 
 export const GRADE_COLLECTIONS = {
@@ -87,7 +92,7 @@ export async function prepareWritebackTargetCollections({
     rootKey: root.key,
     monthName: zoteroMonthName,
     dayName: zoteroDayName,
-    sourceNames: Object.values(SOURCE_COLLECTIONS),
+    sourceNames: [...new Set(Object.values(SOURCE_COLLECTIONS))],
     gradeNames: Object.values(GRADE_COLLECTIONS),
     stage: "stage2_collection_setup",
   };
@@ -129,7 +134,7 @@ export async function prepareWritebackTargetCollections({
     currentCollections[dateKey] = { key: dateKey, name: zoteroDayName, role: "day", parentCollection: monthKey };
 
     const sourceKeys = {};
-    for (const name of Object.values(SOURCE_COLLECTIONS)) {
+    for (const name of [...new Set(Object.values(SOURCE_COLLECTIONS))]) {
       const key = data?.sources?.[name]?.key || "";
       if (!key) throw new Error(`ensure_writeback_collections_missing_source:${name}`);
       sourceKeys[name] = key;
@@ -208,7 +213,7 @@ export async function prepareWritebackTargetCollections({
   collectionGuard = await buildCollectionGuard(root.key, { mcpToolCall: callZotero, localCollections: Object.values(currentCollections) });
 
   const sourceKeys = {};
-  for (const name of Object.values(SOURCE_COLLECTIONS)) {
+  for (const name of [...new Set(Object.values(SOURCE_COLLECTIONS))]) {
     sourceKeys[name] = await ensureChildCollection(dateKey, name, 100 + Object.keys(sourceKeys).length * 2, { mcpToolCall: callZotero, collectionGuard, collectionScopeBlocks });
     currentCollections[sourceKeys[name]] = { key: sourceKeys[name], name, role: "source", parentCollection: dateKey };
   }

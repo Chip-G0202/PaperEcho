@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { registerEphemeral } from "./ephemeral_registry.mjs";
 
-import { getLiteratureDedupeFingerprints, getLiteratureIdentityKeys, LITERATURE_IDENTITY_PRIORITY } from "./literature_identity.mjs";
+import { getLiteratureDedupeFingerprints, getLiteratureIdentityKeys, LITERATURE_IDENTITY_PRIORITY, isCompatibleLiteratureMatch } from "./literature_identity.mjs";
 
 export const ZOTERO_LIBRARY_INDEX_SCHEMA_VERSION = 2;
 export const ZOTERO_LIBRARY_INDEX_RELATIVE_PATH = path.join("review_results", "shared", "current_literature_index.json");
@@ -502,7 +502,7 @@ export function findLiteratureRecord(index = {}, item = {}, presence = "") {
   const candidate = getZoteroIndexFingerprints(item);
   for (const record of Object.values(index.records || {})) {
     if (presence && !record.presence?.[presence]) continue;
-    if (LITERATURE_IDENTITY_PRIORITY.some((type) => candidate[type] && candidate[type] === record.identity?.[type])) return record;
+    if (LITERATURE_IDENTITY_PRIORITY.some((type) => candidate[type] && candidate[type] === record.identity?.[type] && isCompatibleLiteratureMatch(item, record.identity, type))) return record;
   }
   return null;
 }

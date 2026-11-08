@@ -1,5 +1,5 @@
 import { hashText } from "../lib/llm_json_support.mjs";
-import { getLiteratureDedupeFingerprints, normalizeTitleForExistingDedupe } from "../lib/literature_identity.mjs";
+import { getLiteratureDedupeFingerprints, normalizeTitleForExistingDedupe, isCompatibleLiteratureMatch } from "../lib/literature_identity.mjs";
 import { parseToolText } from "../lib/writeback_support.mjs";
 import {
   getDefaultZoteroLibraryIndexPath,
@@ -56,7 +56,7 @@ function addExistingItemToIndex(index, item, collection) {
   addIndex(index.byOpenalex, fp.openalex, { ...base, reason: "openalex", type: "openalex", confidence: "strong" });
   addIndex(index.byUrl, fp.url, { ...base, reason: "url", type: "url", confidence: "strong" });
   addIndex(index.byTitle, fp.title, { ...base, reason: "title", type: "title", confidence: "weak" });
-  index.meta.set(itemKey, { title_hash: hashText(item.title || "").slice(0, 16), collection });
+  index.meta.set(itemKey, { identityItem: item, title_hash: hashText(item.title || "").slice(0, 16), collection });
 }
 
 function localItemHasRelevantRole(item = {}) {
@@ -100,17 +100,13 @@ function buildExistingIndexFromLocalLibrary(localLibraryIndex) {
 
 function findByIndex(item, index) {
   const fp = getExistingDedupeFingerprints(item);
-  if (fp.itemKey && index.byItemKey.has(fp.itemKey)) return index.byItemKey.get(fp.itemKey);
-  if (fp.doi && index.byDoi.has(fp.doi)) return index.byDoi.get(fp.doi);
-  if (fp.pmid && index.byPmid.has(fp.pmid)) return index.byPmid.get(fp.pmid);
-  if (fp.pmcid && index.byPmcid.has(fp.pmcid)) return index.byPmcid.get(fp.pmcid);
-  if (fp.arxiv && index.byArxiv.has(fp.arxiv)) return index.byArxiv.get(fp.arxiv);
-  if (fp.openalex && index.byOpenalex.has(fp.openalex)) return index.byOpenalex.get(fp.openalex);
-  if (fp.url && index.byUrl.has(fp.url)) return index.byUrl.get(fp.url);
-  if (fp.title && index.byTitle.has(fp.title)) {
-    const match = index.byTitle.get(fp.title);
-    if (fp.title.length >= TITLE_SKIP_MIN_LENGTH) return match;
-    return { ...match, possibleOnly: true, reason: "title_short_possible_duplicate" };
+  for (const [field, map] of [['itemKey', index.byItemKey], ['doi', index.byDoi], ['pmid', index.byPmid], ['pmcid', index.byPmcid], ['arxiv', index.byArxiv], ['openalex', index.byOpenalex], ['url', index.byUrl], ['title', index.byTitle]]) {
+    const match = fp[field] && map.get(fp[field]);
+    if (!match) continue;
+    const previous = index.meta.get(match.itemKey)?.identityItem;
+    if (field !== 'itemKey' && previous && !isCompatibleLiteratureMatch(item, previous, field)) continue;
+    if (field === 'title' && fp.title.length < TITLE_SKIP_MIN_LENGTH) return { ...match, possibleOnly: true, reason: 'title_short_possible_duplicate' };
+    return match;
   }
   return null;
 }
@@ -250,6 +246,7 @@ async function findBySearchLibrary(item, { mcpToolCall, idBase, diagnostics }) {
         title: hit.title,
         extra: hit.extra,
       });
+      if (!isCompatibleLiteratureMatch(item, hit, query.type)) continue;
       if (query.type === "doi" && fp.doi && h.doi === fp.doi) return { itemKey: h.itemKey, reason: "doi", type: "doi", confidence: "strong", collection: "search_library" };
       if (query.type === "pmid" && fp.pmid && h.pmid === fp.pmid) return { itemKey: h.itemKey, reason: "pmid", type: "pmid", confidence: "strong", collection: "search_library" };
       if (query.type === "pmcid" && fp.pmcid && h.pmcid === fp.pmcid) return { itemKey: h.itemKey, reason: "pmcid", type: "pmcid", confidence: "strong", collection: "search_library" };

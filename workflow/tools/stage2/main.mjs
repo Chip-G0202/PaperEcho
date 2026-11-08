@@ -224,7 +224,7 @@ export async function runZoteroWriteback({ argv = process.argv, recovery = null,
   }
 
   const collectionSetupOperation = typeof recovery?.prepareCollectionSetup === "function"
-    ? await recovery.prepareCollectionSetup(["文献池", "待删除", "值得精读", zoteroMonthName, zoteroDayName, ...Object.values(SOURCE_COLLECTIONS), ...Object.values(GRADE_COLLECTIONS)])
+    ? await recovery.prepareCollectionSetup(["文献池", "待删除", "值得精读", zoteroMonthName, zoteroDayName, ...new Set(Object.values(SOURCE_COLLECTIONS)), ...Object.values(GRADE_COLLECTIONS)])
     : null;
   await ensureZoteroBackendReadyForWriteback({ launchDesktop });
   const zoteroBackend = (await getZoteroBackendClient()).callTool.adapter;

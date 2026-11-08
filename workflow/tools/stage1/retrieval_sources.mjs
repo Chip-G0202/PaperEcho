@@ -1,6 +1,8 @@
 import { createServiceConcurrencyController } from "../lib/adaptive_concurrency.mjs";
 import { normalizeDoi } from "../lib/doi_normalization.mjs";
-import { getLiteratureIdentityKeys } from "../lib/literature_identity.mjs";
+import { getLiteratureIdentityKeys, normalizeLiteratureIdentifier } from "../lib/literature_identity.mjs";
+import { normalizePublicationDate, publicationTypeMetadata } from "../lib/literature_metadata.mjs";
+import { dedupWithDiagnostics } from "./dedupe_step.mjs";
 import { fetchResponseWithRetry } from "./retrieval_step.mjs";
 import {
   buildSourceState,
@@ -25,11 +27,13 @@ function asArray(value) {
 }
 
 function text(value) {
+  if (value != null && !['string', 'number'].includes(typeof value)) return '';
+  if (typeof value === 'number' && !Number.isFinite(value)) return '';
   return String(value || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
 
 function authors(values = []) {
-  return asArray(values).slice(0, 10).map((entry) => text(entry?.name || [entry?.given, entry?.family].filter(Boolean).join(" "))).filter(Boolean).join(", ");
+  return asArray(values).slice(0, 10).map((entry) => text(typeof entry === 'string' ? entry : entry?.name || [entry?.given, entry?.family].filter(Boolean).join(" "))).filter(Boolean).join(", ");
 }
 
 function median(values = []) {
@@ -91,17 +95,7 @@ async function finishState(envelope) {
   }];
 }
 
-function uniqueItems(items = []) {
-  const seen = new Set();
-  const out = [];
-  for (const item of items) {
-    const key = getLiteratureIdentityKeys(item)[0];
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push(item);
-  }
-  return out;
-}
+function uniqueItems(items = []) { return dedupWithDiagnostics(items).items; }
 
 function dateRangeParameter(intent = {}) {
   const from = String(intent.dateRange?.from || "");
@@ -135,6 +129,7 @@ async function fetchJson(url, { fetchImpl, headers = {}, controller, metrics, at
 }
 
 export function normalizeSemanticScholarItem(paper = {}) {
+  paper ||= {};
   const external = paper.externalIds || {};
   const doi = normalizeDoi(external.DOI || external.doi || "");
   const title = text(paper.title);
@@ -142,18 +137,19 @@ export function normalizeSemanticScholarItem(paper = {}) {
     source: "semantic_scholar",
     source_channel: "semantic_scholar",
     source_platform: "semantic_scholar",
-    item_type_hint: "journalArticle",
+    ...publicationTypeMetadata(paper.publicationTypes),
     title,
     abstract: text(paper.abstract),
     url: text(paper.url) || (doi ? `https://doi.org/${doi}` : ""),
     doi,
-    pmid: text(external.PubMed || external.PMID),
-    pmcid: text(external.PubMedCentral || external.PMC),
-    arxiv: text(external.ArXiv),
+    pmid: normalizeLiteratureIdentifier('pmid', external.PubMed || external.PMID),
+    pmcid: normalizeLiteratureIdentifier('pmcid', external.PubMedCentral || external.PMC).toUpperCase(),
+    arxiv: normalizeLiteratureIdentifier('arxiv', external.ArXiv),
     semantic_scholar_id: text(paper.paperId),
+    corpus_id: text(paper.corpusId ?? external.CorpusId),
     authors: authors(paper.authors),
-    publication_year: paper.year || null,
-    publication_date: text(paper.publicationDate),
+    publication_year: Number(normalizePublicationDate([paper.year]).slice(0, 4)) || null,
+    publication_date: normalizePublicationDate(paper.publicationDate),
     journal: text(paper.venue),
     publicationTitle: text(paper.venue),
     retrieval_sources: ["semantic_scholar"],
@@ -161,15 +157,16 @@ export function normalizeSemanticScholarItem(paper = {}) {
 }
 
 export function normalizeCrossrefDiscoveryItem(work = {}) {
+  work ||= {};
   const doi = normalizeDoi(work.DOI || "");
   const title = text(asArray(work.title)[0]);
   const dateParts = asArray(work?.published?.["date-parts"])[0] || [];
-  const publicationDate = dateParts.length ? [dateParts[0], String(dateParts[1] || 1).padStart(2, "0"), String(dateParts[2] || 1).padStart(2, "0")].join("-") : "";
+  const publicationDate = normalizePublicationDate(dateParts);
   return {
     source: "crossref",
     source_channel: "crossref",
     source_platform: "crossref",
-    item_type_hint: "journalArticle",
+    ...publicationTypeMetadata(work.type),
     title,
     abstract: text(work.abstract),
     url: text(work.URL) || (doi ? `https://doi.org/${doi}` : ""),
@@ -177,7 +174,7 @@ export function normalizeCrossrefDiscoveryItem(work = {}) {
     pmid: "",
     pmcid: "",
     authors: authors(work.author),
-    publication_year: dateParts[0] || null,
+    publication_year: Number(normalizePublicationDate([dateParts[0]]).slice(0, 4)) || null,
     publication_date: publicationDate,
     journal: text(asArray(work["container-title"])[0]),
     publicationTitle: text(asArray(work["container-title"])[0]),
@@ -186,6 +183,7 @@ export function normalizeCrossrefDiscoveryItem(work = {}) {
 }
 
 export function normalizeEuropePmcItem(record = {}) {
+  record ||= {};
   const doi = normalizeDoi(record.doi || "");
   const source = text(record.source).toUpperCase();
   const id = text(record.id);
@@ -193,16 +191,16 @@ export function normalizeEuropePmcItem(record = {}) {
     source: "europe_pmc",
     source_channel: "europe_pmc",
     source_platform: "europe_pmc",
-    item_type_hint: "journalArticle",
+    ...publicationTypeMetadata(record.pubTypeList?.pubType, /PPR|PREPRINT/i.test(source)),
     title: text(record.title),
     abstract: text(record.abstractText),
     url: doi ? `https://doi.org/${doi}` : text(record.pmcid) ? `https://europepmc.org/article/PMC/${record.pmcid}` : "",
     doi,
-    pmid: text(record.pmid || (source === "MED" ? id : "")),
-    pmcid: text(record.pmcid || (source === "PMC" ? id : "")),
+    pmid: normalizeLiteratureIdentifier('pmid', record.pmid || (source === "MED" ? id : "")),
+    pmcid: normalizeLiteratureIdentifier('pmcid', record.pmcid || (source === "PMC" ? id : "")).toUpperCase(),
     authors: text(record.authorString),
-    publication_year: Number(record.pubYear) || null,
-    publication_date: text(record.firstPublicationDate),
+    publication_year: Number(normalizePublicationDate([record.pubYear]).slice(0, 4)) || null,
+    publication_date: normalizePublicationDate(record.firstPublicationDate),
     journal: text(record.journalTitle),
     publicationTitle: text(record.journalTitle),
     europe_pmc_source: source,

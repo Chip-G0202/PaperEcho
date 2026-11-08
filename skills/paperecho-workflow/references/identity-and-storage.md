@@ -16,6 +16,8 @@ Packaged code is resolved from the pinned Resource Root inside Application Root;
 - Match priority: DOI -> PMID -> PMCID -> arXiv -> OpenAlex -> canonical URL -> normalized title.
 - Normalization removes URL fragments, normalizes Unicode/punctuation/spacing, and uses exact normalized-title matching as the final fallback.
 - Never fabricate an `itemKey`, `local_paper_id`, identifier, or presence namespace to make a match appear complete.
+- Weaker matches must not override conflicting stronger identifiers; title fallback also respects known author/year and preprint differences. Keep arXiv version suffixes. Retrieval-only Semantic Scholar/Corpus aliases supplement matching without changing legacy canonical IDs or the shared-index schema. Source adapters share the same dedupe owner; preserve the first record's grade and provenance.
+- Preserve partial publication dates as `YYYY` or `YYYY-MM`, never invent January 1. Keep source publication types and native identifiers in normalized candidates and Zotero Extra; the existing Zotero create item type remains unchanged.
 
 ## Shared literature index
 
