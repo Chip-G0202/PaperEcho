@@ -135,6 +135,7 @@ export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, p
     searchIntent: generalIntent,
     semanticScholarConfig: sourceSelection.retrieval.semantic_scholar,
     semanticScholarApiKey: process.env.SEMANTIC_SCHOLAR_API_KEY || "",
+    openAlexApiKey: process.env.OPENALEX_API_KEY || "",
     plan: { rssEnabled, pubmedEnabled, openalexEnabled, semanticScholarEnabled },
     profile,
     stateRoot,

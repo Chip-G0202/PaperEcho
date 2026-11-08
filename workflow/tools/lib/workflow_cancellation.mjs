@@ -1,5 +1,6 @@
 let activeSignal;
 export const throwIfWorkflowCanceled = () => activeSignal?.throwIfAborted();
+export const workflowCancellationSignal = () => activeSignal;
 
 export function installWorkflowCancellation(processApi = process) {
   const controller = new AbortController();

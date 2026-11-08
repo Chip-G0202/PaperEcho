@@ -12,15 +12,31 @@ import { getWeeklyReviewEvidence } from '../workflow/tools/stage4/spreadsheet_ad
 import { finalizePendingPaperReview, readPendingPaperReview } from '../workflow/tools/lib/pending_paper_review.mjs';
 import { RuleSuggestionService } from '../workflow/tools/lib/control_rule_suggestion_service.mjs';
 import { ruleSuggestionsLogPath } from '../workflow/tools/lib/screening_standards_paths.mjs';
+import { ConfigService } from '../workflow/tools/lib/control_config_service.mjs';
+import { SecretService } from '../workflow/tools/lib/control_credentials_service.mjs';
+import { testOpenAlexConnection } from '../workflow/tools/stage1/retrieval_step.mjs';
 
 const script = await fs.readFile(new URL('../workflow/tools/web/static/app.js', import.meta.url), 'utf8');
+const aiCapabilities = await fs.readFile(new URL('../workflow/tools/lib/ai_capabilities.cjs', import.meta.url), 'utf8');
 // Minimal DOM test double for event wiring, not layout or browser conformance.
 // Real browser verification remains required for keyboard focus and rendering.
 class Element {
   constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.attrs = {}; this.dataset = {}; this.listeners = {}; this.className = ''; this.value = ''; this.ownText = ''; this.style = {}; }
   set textContent(value) { this.ownText = String(value); this.children = []; }
   get textContent() { return this.ownText + this.children.map((node) => node.textContent).join(' '); }
-  append(...nodes) { for (const node of nodes) { node.parentElement = this; this.children.push(node); } }
+  get classList() {
+    const tokens = () => new Set(this.className.split(/\s+/).filter(Boolean));
+    const change = (fn) => { const values = tokens(); fn(values); this.className = [...values].join(' '); };
+    return {
+      add: (...names) => change(values => names.forEach(name => values.add(name))),
+      remove: (...names) => change(values => names.forEach(name => values.delete(name))),
+      contains: name => tokens().has(name),
+      toggle: (name, force) => { const enabled = force ?? !tokens().has(name); change(values => enabled ? values.add(name) : values.delete(name)); return enabled; },
+    };
+  }
+  get lastElementChild() { return this.children.at(-1) || null; }
+  append(...nodes) { for (const node of nodes) { node.remove(); node.parentElement = this; this.children.push(node); } }
+  prepend(...nodes) { for (const node of [...nodes].reverse()) { node.remove(); node.parentElement = this; this.children.unshift(node); } }
   replaceChildren(...nodes) { this.children.forEach((node) => { node.parentElement = null; }); this.ownText = ''; this.children = []; this.append(...nodes); }
   setAttribute(name, value) { this.attrs[name] = String(value); }
   getAttribute(name) { return this.attrs[name] ?? null; }
@@ -34,8 +50,10 @@ class Element {
       part = part.trim();
       if (part.startsWith('.')) return this.className.split(' ').includes(part.slice(1));
       if (part === '[contenteditable]:not([contenteditable="false"])') return this.attrs.contenteditable !== undefined && this.attrs.contenteditable !== 'false';
-      const attr = part.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
-      if (attr) { const value = attr[1].startsWith('data-') ? this.dataset[attr[1].slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] : this.attrs[attr[1]]; return value !== undefined && (attr[2] === undefined || value === attr[2]); }
+      const compound = part.match(/^([a-z]+)(\[.*\])$/);
+      if (compound) return this.tagName.toLowerCase() === compound[1] && this.matches(compound[2]);
+      const attr = part.match(/^\[([^=\]]+)(?:=(?:"([^"]*)"|([^\]]+)))?\]$/);
+      if (attr) { const value = attr[1].startsWith('data-') ? this.dataset[attr[1].slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] : this.attrs[attr[1]]; return value !== undefined && (attr[2] === undefined && attr[3] === undefined || value === (attr[2] ?? attr[3])); }
       if (part === 'input:checked') return this.tagName === 'INPUT' && this.checked;
       return this.tagName.toLowerCase() === part;
     });
@@ -60,10 +78,71 @@ function ui() {
   const document = { body, activeElement: null, querySelector: (key) => nodes[key] || body.querySelector(key), querySelectorAll: (key) => body.querySelectorAll(key), createElement: (tag) => Object.assign(new Element(tag), { ownerDocument: document }) };
   Object.values(nodes).forEach(node => { node.ownerDocument = document; }); body.append(main, notice);
   const context = vm.createContext({ document, window: { addEventListener() {} }, fetch: () => new Promise(() => {}), crypto: { randomUUID }, URL, structuredClone, location: { hash: '' }, confirm: () => true });
-  vm.runInContext(script + '\nglobalThis.testing = { appendCredentialEditor, clearCredentialInputs, createReviewQueue, shortcutAction, gradeCounts, pendingPaperCounts, completionPlan, showCompletionModal, loadWeekly, loadPendingSummary, home, weekly, paperReview, research, suggestions, settings, settingGroups, settingViews, parseRoute, setApi: (value) => { api = value; } };', context);
+  vm.runInContext(aiCapabilities, context);
+  vm.runInContext(script + '\nglobalThis.testing = { appendCredentialEditor, clearCredentialInputs, createReviewQueue, shortcutAction, gradeCounts, pendingPaperCounts, completionPlan, showCompletionModal, loadWeekly, loadPendingSummary, home, weekly, paperReview, research, suggestions, settings: (...args) => { page = "settings"; return settings(...args); }, settingGroups, settingViews, parseRoute, setApi: (value) => { api = value; } };', context);
   return { ...context.testing, main, notice, body, document, location: context.location };
 }
 const papers = (count = 100) => Array.from({ length: count }, (_, i) => ({ id: String(i), title: `English ${i} — ${'long title '.repeat(i === 0 ? 80 : 1)}`, translatedTitle: `中文副标题 ${i}`, authors: ['测试作者'], finalGrade: ['A', 'B', 'C'][i % 3], ruleGrade: 'B', semanticGrade: 'A', needsReview: i === count - 1, manualReviewPending: i === count - 1, reviewReason: i === count - 1 ? '既有等级复审依据' : '', source: 'PubMed', journal: 'Journal', year: '2026', doi: i ? '' : '10.1234/test', pmid: String(1000 + i), zotero: 'not_used_local', feedbackAllowed: true, feedback: null }));
+
+test('DOM double keeps class tokens and moves existing children when prepending', () => {
+  const parent = new Element('div'), child = new Element('input');
+  parent.className = 'existing'; parent.classList.add('compact', 'compact');
+  assert.equal(parent.classList.toggle('active', true), true);
+  parent.classList.remove('compact'); assert.equal(parent.classList.contains('existing'), true);
+  assert.equal(parent.className, 'existing active');
+  parent.append(child); parent.prepend(child);
+  assert.equal(parent.children.length, 1); assert.equal(parent.lastElementChild, child);
+});
+
+test('OpenAlex Settings UI persists source toggles, replaces and clears secrets, and tests the stored credential', async t => {
+  await fs.mkdir('tests/runs', { recursive:true });
+  const root = await fs.mkdtemp(path.resolve('tests/runs/openalex-ui-'));
+  t.after(() => fs.rm(root, { recursive:true, force:true }));
+  await fs.mkdir(path.join(root, 'config'));
+  const template = JSON.parse(await fs.readFile('config/paperecho.config.example.json', 'utf8'));
+  template.schemaVersion = 6;
+  template.sources = { research_domain:'biomedical', domain_options:{biomedical:{primary_sources:['pubmed_pmc'],supplemental_sources:['rss']}}, override_enabled_sources:null };
+  template.openalex = { enabled:false, query:'graphene' };
+  await fs.writeFile(path.join(root, 'config/paperecho.config.json'), JSON.stringify(template));
+  const env = {}, config = new ConfigService({root,env}), secrets = new SecretService({root,env}), app = ui();
+  const headers = [];
+  app.setApi(async (url, payload) => {
+    if (url === '/api/settings') return payload ? config.updateMany(payload.updates) : config.list();
+    if (url === '/api/credentials') return payload ? payload.action === 'clear' ? secrets.clear(payload.id) : secrets.replace(payload.id, payload.value) : secrets.list();
+    if (url === '/api/sources/openalex/test') return testOpenAlexConnection({secrets,fetchImpl:async (_url, options) => {
+      headers.push(options.headers.Authorization);
+      return {ok:true,status:200,headers:{get:()=>null},text:async()=>JSON.stringify({results:[{id:'https://openalex.org/W1',title:'Fixture'}],meta:{count:1}})};
+    }});
+    throw new Error(`Unexpected fixture endpoint: ${url}`);
+  });
+  const card = () => app.main.querySelectorAll('.settings-section').find(node => node.textContent.includes('保存 OpenAlex'));
+  const action = (node, text) => { const found = node.querySelectorAll('button').find(button => button.textContent === text); assert.ok(found, text); return found; };
+  const keyRow = () => app.main.querySelector('[data-credential="OPENALEX_API_KEY"]');
+  await app.settings('common', 'databases');
+  await card().querySelectorAll('input').find(node => node.type === 'checkbox').click();
+  await action(card(), '保存 OpenAlex').click();
+  assert.equal((await config.list()).find(row => row.id === 'openalex.enabled').value, true);
+  assert.deepEqual((await config.list()).find(row => row.id === 'sources.override').value, ['pubmed_pmc','rss','openalex']);
+  for (const key of ['fixture-first', 'fixture-second']) {
+    const row = keyRow();
+    if (row.querySelector('input').value === '' && (await secrets.list()).find(item => item.id === 'OPENALEX_API_KEY').configured) await action(row, '修改').click();
+    const input = row.querySelector('input'); input.value = key; input.oninput();
+    await action(row, '保存').click();
+    assert.equal((await secrets.list()).find(item => item.id === 'OPENALEX_API_KEY').configured, true);
+    assert.ok(!app.main.textContent.includes(key));
+  }
+  await action(card(), '测试 OpenAlex 连接').click();
+  assert.deepEqual(headers, ['Bearer fixture-second']);
+  await action(keyRow(), '清除凭据').click();
+  assert.equal((await secrets.list()).find(item => item.id === 'OPENALEX_API_KEY').configured, false);
+  await action(card(), '测试 OpenAlex 连接').click();
+  assert.deepEqual(headers, ['Bearer fixture-second', undefined]);
+  await card().querySelectorAll('input').find(node => node.type === 'checkbox').click();
+  await action(card(), '保存 OpenAlex').click();
+  assert.deepEqual((await config.list()).find(row => row.id === 'sources.override').value, ['pubmed_pmc','rss']);
+  assert.ok(!(await fs.readFile(path.join(root, 'config/paperecho.config.json'), 'utf8')).includes('fixture-second'));
+  assert.doesNotMatch(app.main.textContent, /页面暂不可用/);
+});
 
 function credentialUi({ id = 'SMTP_PASS', configured = true, storageClass = configured ? 'local-managed' : 'unconfigured', writable = true } = {}) {
   const app = ui(), calls = [], item = { id, configured, storageClass, writable };
@@ -579,6 +658,8 @@ test('Settings separates databases and RSS, colocates review toggles and preserv
     { category: 'Search', available: true, id: 'pubmed.required', description: 'required 检索词', type: 'keywords', value: ['immune'], validation: {} },
     { category: 'Search', available: true, id: 'pubmed.query', description: 'pubmed 检索式', type: 'string', value: 'immune', validation: {} },
     { category: 'Search', available: true, id: 'pubmed.days', description: '检索天数', type: 'integer', value: 10, validation: { min: 1, max: 366 } },
+    ...[['provider', 'compatible'], ['endpoint', 'https://example.test/v1'], ['model', 'demo-model']].map(([field, value]) => ({ category:'Models', available:true, id:`ai.${field}`, type:field === 'endpoint' ? 'url' : 'string', value, validation:{} })),
+    { category:'Ranking / Review', available:true, id:'review.master', type:'boolean', value:false, validation:{} },
     { category: 'Models', available: true, id: 'translation.enabled', description: '启用标题翻译', type: 'boolean', value: true, validation: {} },
     { category: 'Models', available: true, id: 'translation.model', description: 'translation 模型名称', type: 'string', value: 'demo-model', validation: { maxLength: 200 } },
     { category: 'Models', available: true, id: 'translation.endpoint', description: 'translation API 地址', type: 'url', value: 'https://example.test', validation: {} },
@@ -603,37 +684,49 @@ test('Settings separates databases and RSS, colocates review toggles and preserv
   const sourceOptions = sourceSection.querySelector('.source-options');
   assert.equal(sourceOptions.querySelectorAll('label').every((node) => node.htmlFor === node.querySelector('input').id), true);
   assert.match(sourceSection.querySelector('.group-save').className, /section-actions/);
-  await byText(sourceSection, '保存本组').click(); assert.equal(JSON.stringify(calls[0].updates), JSON.stringify([{ id: 'sources.override', value: ['rss', 'pubmed_pmc'] }]));
+  await byText(sourceSection, '保存本组').click(); assert.equal(JSON.stringify(calls[0].updates), JSON.stringify([{ id: 'sources.override', value: ['rss', 'pubmed_pmc'] }, { id: 'openalex.enabled', value: false }]));
   calls.length = 0; app.main.replaceChildren(); await app.settings('common', 'rss');
   const rssSections = app.main.querySelectorAll('.settings-section'); assert.match(app.main.textContent, /RSS 订阅状态.*RSS 期刊订阅/);
   assert.equal(rssSections[0].querySelectorAll('input').filter((node) => node.type === 'checkbox').length, 1); assert.match(rssSections[0].textContent, /启用 RSS 期刊订阅/);
   assert.equal(rssSections[1].querySelectorAll('.rss-row').length, 1);
   app.main.replaceChildren(); await app.settings('review', 'translation');
-  assert.ok(byText(app.main, '标题翻译')); assert.ok(byText(app.main, '偏好学习'));
-  const modelSection = app.main.querySelector('.settings-section');
-  assert.match(modelSection.textContent, /开启后使用配置的模型生成中文标题.*标题翻译 模型名称.*标题翻译 API 地址.*当前配置状态.*API 密钥/);
-  assert.doesNotMatch(modelSection.textContent, /偏好学习 模型名称/);
-  assert.equal(modelSection.querySelectorAll('.feature-toggle').length, 1); assert.equal(modelSection.querySelectorAll('input').find((input) => input.type !== 'checkbox').value, ''); assert.match(modelSection.textContent, /当前：demo-model/);
-  const translationToggle = modelSection.querySelector('.feature-toggle').querySelector('input'); const translationRows = modelSection.querySelectorAll('.feature-dependent'); assert.equal(translationToggle.disabled, undefined); await translationToggle.click(); assert.equal(translationRows.every((row) => row.hidden), true); await translationToggle.click(); assert.equal(translationRows.every((row) => !row.hidden), true); await translationToggle.press('Space'); assert.equal(translationRows.every((row) => row.hidden), true); await translationToggle.press('Space'); assert.equal(translationRows.every((row) => !row.hidden), true); assert.match(modelSection.textContent, /当前：demo-model/);
-  await byText(modelSection, '保存标题翻译').click(); assert.equal(JSON.stringify(calls[0].updates), JSON.stringify([{ id: 'translation.enabled', value: true }]));
-  assert.match(app.notice.textContent, /“标题翻译”已保存/);
-  calls.length = 0; app.main.replaceChildren(); await app.settings('review', 'preference');
-  const preferenceSection = app.main.querySelector('.settings-section'); const toggles = preferenceSection.querySelectorAll('.feature-toggle').map((row) => row.querySelector('input'));
-  const preferenceRows = preferenceSection.querySelectorAll('.feature-dependent'); const preferenceFields = preferenceRows.map((row) => row.querySelector('input')).filter((input) => input && input.type !== 'password');
-  assert.equal(toggles.length, 1); assert.match(preferenceSection.textContent, /启用智能评审与偏好学习/); assert.doesNotMatch(preferenceSection.textContent, /启用等级复审|启用偏好学习[^）]/);
-  assert.equal(preferenceRows.every((row) => row.hidden), true); assert.equal(preferenceFields.every((input) => input.disabled), true); assert.equal(preferenceFields[0].value, '');
-  assert.equal(toggles[0].disabled, undefined); await toggles[0].click(); assert.equal(preferenceRows.every((row) => !row.hidden), true); assert.equal(preferenceFields.every((input) => !input.disabled), true); await toggles[0].press('Space'); assert.equal(preferenceRows.every((row) => row.hidden), true); await toggles[0].press('Space'); assert.equal(preferenceRows.every((row) => !row.hidden), true);
-  await byText(preferenceSection, '保存偏好学习').click(); assert.equal(JSON.stringify(calls[0].updates), JSON.stringify([{ id: 'review.master', value: true }, { id: 'review.enabled', value: true }, { id: 'preference.enabled', value: true }]));
+  const modelSection = app.main.querySelector('.ai-toggles');
+  const serviceSection = app.main.querySelector('.ai-service');
+  assert.ok(modelSection); assert.ok(serviceSection);
+  assert.match(modelSection.textContent, /功能开关.*启用智能翻译.*启用自适应学习/);
+  assert.equal(app.main.querySelectorAll('.ai-service').length, 1);
+  assert.equal(modelSection.querySelectorAll('.model-toggle').length, 2);
+  const [translationToggle, preferenceToggle] = modelSection.querySelectorAll('input');
+  assert.equal(translationToggle.checked, true); assert.equal(preferenceToggle.checked, false);
+  assert.notEqual(translationToggle.disabled, true);
+  await translationToggle.click(); assert.equal(translationToggle.checked, false);
+  await translationToggle.click(); assert.equal(translationToggle.checked, true);
+  await translationToggle.press('Space'); assert.equal(translationToggle.checked, false);
+  await translationToggle.press('Space'); assert.equal(translationToggle.checked, true);
+  assert.equal(serviceSection.querySelector('[data-ai-field=model]').querySelector('input').value, 'demo-model');
+  assert.equal(serviceSection.querySelector('[data-ai-field=endpoint]').querySelector('input').value, 'https://example.test/v1');
+  await translationToggle.click(); await byText(modelSection, '保存功能开关').click();
+  assert.equal(JSON.stringify(calls[0].updates), JSON.stringify([{ id:'translation.enabled', value:false }]));
+  assert.match(modelSection.textContent, /开关已保存/); assert.equal(preferenceToggle.checked, false);
+  calls.length = 0;
+  await preferenceToggle.press('Space'); assert.equal(preferenceToggle.checked, true);
+  await byText(modelSection, '保存功能开关').click();
+  assert.equal(JSON.stringify(calls[0].updates), JSON.stringify([{ id:'preference.enabled', value:true }, { id:'review.master', value:true }]));
+  assert.equal(translationToggle.checked, false);
+  assert.equal(settings.find(row => row.id === 'review.enabled').value, false);
+  assert.equal(serviceSection.querySelector('[data-ai-field=model]').querySelector('input').value, 'demo-model');
   assert.doesNotMatch(app.main.textContent, /评级设置|请求超时/);
 });
 test('model capability toggles remain in the real DOM when registry entries are incomplete', async () => {
-  const app = ui(); app.setApi(async (url) => url === '/api/credentials' ? [] : []);
+  const app = ui(); app.setApi(async () => []);
   await app.settings('review', 'translation');
-  const translation = app.main.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === '启用标题翻译');
-  assert.ok(translation); assert.notEqual(translation.disabled, true); await translation.click(); assert.equal(translation.checked, false);
-  app.main.replaceChildren(); await app.settings('review', 'preference');
-  const preference = app.main.querySelectorAll('input').find((input) => input.getAttribute('aria-label') === '启用智能评审与偏好学习');
-  assert.ok(preference); assert.notEqual(preference.disabled, true); await preference.press('Space'); assert.equal(preference.checked, true);
+  const [translation, preference] = app.main.querySelector('.ai-toggles').querySelectorAll('input');
+  assert.ok(translation); assert.ok(preference);
+  assert.notEqual(translation.disabled, true); assert.notEqual(preference.disabled, true);
+  assert.equal(translation.checked, false); assert.equal(preference.checked, false);
+  await translation.click(); assert.equal(translation.checked, true); assert.equal(preference.checked, false);
+  await preference.press('Space'); assert.equal(preference.checked, true); assert.equal(translation.checked, true);
+  assert.equal(app.main.querySelectorAll('.ai-service').length, 1);
 });
 test('Email provider modal preserves configuration while globally unselected', async () => {
   const app = ui(); const settings = [
@@ -695,6 +788,7 @@ test('automation switch saves through its owner and updates visible state', asyn
 });
 test('Settings uses real state and exposes no demo controls', async () => {
   const app = ui(); const calls = []; const settings = [
+    ...[['provider', 'compatible'], ['endpoint', 'https://real.example.test/v1'], ['model', 'real-model']].map(([field, value]) => ({ category:'Models', available:true, id:`ai.${field}`, type:field === 'endpoint' ? 'url' : 'string', value, validation:{} })),
     { category: 'Models', available: true, id: 'translation.enabled', description: '启用标题翻译', type: 'boolean', value: true, validation: {} },
     { category: 'Models', available: true, id: 'translation.model', description: 'translation 模型名称', type: 'string', value: 'real-model', validation: {} },
     { category: 'Models', available: true, id: 'translation.endpoint', description: 'translation API 地址', type: 'url', value: 'https://real.example.test/v1', validation: {} },
@@ -703,9 +797,15 @@ test('Settings uses real state and exposes no demo controls', async () => {
   ];
   app.setApi(async (url, value) => { if (value) calls.push([url, value]); return url === '/api/credentials' ? [] : settings; });
   await app.settings('review', 'translation');
-  const inputs = app.main.querySelector('.settings-section').querySelectorAll('input'); const replacements = inputs.filter((input) => input.type !== 'checkbox'); assert.deepEqual(replacements.map((input) => input.value), ['', '', '']);
-  assert.match(replacements[0].placeholder, /deepseek-flash/); assert.match(replacements[1].placeholder, /api\.example\.com/); assert.match(replacements[2].placeholder, /0\.1/);
-  assert.match(app.main.textContent, /当前：real-model/); assert.doesNotMatch(app.main.textContent, /示例|演示/);
+  const service = app.main.querySelector('.ai-service');
+  const model = service.querySelector('[data-ai-field=model]').querySelector('input');
+  const endpoint = service.querySelector('[data-ai-field=endpoint]').querySelector('input');
+  assert.equal(model.value, 'real-model'); assert.equal(endpoint.value, 'https://real.example.test/v1');
+  model.value = 'edited-model';
+  assert.equal(settings.find(row => row.id === 'ai.model').value, 'real-model');
+  assert.equal(settings.find(row => row.id === 'translation.model').value, 'real-model');
+  assert.equal(service.querySelectorAll('input').filter(input => input.type === 'password').length, 0);
+  assert.doesNotMatch(app.main.textContent, /示例|演示/);
   assert.doesNotMatch(script, /体验设置示例|查看运行路径示例|renderAdvancedSettingsDemo|advanced-demo/); assert.equal(calls.length, 0);
 });
 test('Feedback hides final D items and keeps A/B/C action positions and boundaries stable', async () => {

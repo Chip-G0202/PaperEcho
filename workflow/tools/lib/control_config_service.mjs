@@ -4,7 +4,7 @@ import path from 'node:path';
 import { isIP } from 'node:net';
 import { writeAtomicJson, withAtomicJsonLock } from './atomic_json.mjs';
 import { validateRunnerConfigObject } from '../runner/config_loader.mjs';
-import { buildPubMedQueryFromKeywordGroups } from './literature_config.mjs';
+import { buildPubMedQueryFromKeywordGroups, loadSourceSelectionConfig } from './literature_config.mjs';
 import { readApplicationConfig, applicationConfigPath, DOMAIN_SECTIONS, isValidRssPublicationTitle } from './application_config.mjs';
 import { sanitizeSourceUrl } from '../stage1/source_state.mjs';
 import { migrateApplicationConfig, upgradeNotificationConfig, upgradeNotificationChannelsConfig, upgradeOutboundChannelsConfig } from './application_config_migration.mjs';
@@ -49,12 +49,16 @@ setting('sources.override', 'Sources', 'source_selection.json', 'override_enable
 for (const group of ['required', 'optional', 'negative']) setting(`pubmed.${group}`, 'Search', 'pubmed_pmc_search.json', `keyword_groups.${group}`, 'keywords', `${group} 检索词（修改后由现有 owner 生成检索式）`);
 for (const name of ['pubmed', 'openalex']) {
   const file = name === 'pubmed' ? 'pubmed_pmc_search.json' : 'openalex_search.json';
-  setting(`${name}.query`, 'Search', file, 'query', 'string', `${name} 检索式`, { maxLength: 10000 });
+  setting(`${name}.query`, name === 'openalex' ? 'Source APIs' : 'Search', file, 'query', 'string', `${name} 检索式`, { maxLength: 10000 });
   setting(`${name}.days`, 'Search', file, 'days_back', 'integer', '检索天数', { min: 1, max: 366 });
 }
 setting('pubmed.limit', 'Search', 'pubmed_pmc_search.json', 'retmax', 'integer', '最大记录数', { min: 1, max: 10000 });
-setting('openalex.enabled', 'Search', 'openalex_search.json', 'enabled', 'boolean', '启用 OpenAlex');
-setting('openalex.page_size', 'Search', 'openalex_search.json', 'per_page', 'integer', '每页记录数', { min: 1, max: 200 });
+setting('openalex.enabled', 'Source APIs', 'openalex_search.json', 'enabled', 'boolean', '启用 OpenAlex');
+setting('openalex.page_size', 'Source APIs', 'openalex_search.json', 'per_page', 'integer', '每页记录数', { min: 1, max: 100 });
+setting('openalex.request_budget', 'Source APIs', 'source_selection.json', 'retrieval.openalex.request_budget', 'integer', '每次请求上限（含重试）', { min:1, max:100 });
+setting('openalex.max_pages', 'Source APIs', 'openalex_search.json', 'max_pages', 'integer', '每次分页上限', { min:1, max:100 });
+setting('openalex.max_results', 'Source APIs', 'openalex_search.json', 'max_results', 'integer', '每次结果上限', { min:1, max:10000 });
+setting('openalex.overlap_days', 'Source APIs', 'openalex_search.json', 'overlap_days', 'integer', '增量重叠天数', { min:1, max:30 });
 setting('rss.sources', 'RSS', 'rss_sources.json', 'sources', 'rss', 'RSS 来源列表');
 for (const [id, key, type, description, validation] of [
   ['review.enabled', 'llm_review.grade_review_enabled', 'boolean', '启用等级复审'],
@@ -187,6 +191,8 @@ export class ConfigService {
         if (!owners.has(definition.file)) owners.set(definition.file, await this.readOwnerOrTemplate(definition.file));
         const owner = owners.get(definition.file);
         value = get(owner.value, definition.key) ?? (['translation.enabled', 'review.enabled', 'review.master', 'notification.radar', 'notification.weekly'].includes(definition.id) ? true : null);
+        if (definition.id === 'sources.override') value ??= loadSourceSelectionConfig({ sourceConfig:owner.value }).enabled_sources;
+        if (definition.id.startsWith('openalex.')) value ??= ({ 'openalex.enabled':false, 'openalex.page_size':50, 'openalex.request_budget':8, 'openalex.max_pages':8, 'openalex.max_results':1000, 'openalex.overlap_days':3 })[definition.id] ?? null;
         // Show the existing SMTP transport defaults so saving the form preserves TLS.
         if (definition.id === 'scheduler.time') value ??= '15:00';
         if (definition.id === 'weekly.interval') value ??= Number(this.env.review_results_RUN_INTERVAL_DAYS || 7);

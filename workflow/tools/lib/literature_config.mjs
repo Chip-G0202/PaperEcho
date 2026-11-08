@@ -421,7 +421,7 @@ const VALID_DOMAINS = [
 
 const VALID_SOURCES = ["rss", "pubmed_pmc", "openalex", "semantic_scholar"];
 
-export function loadSourceSelectionConfig({ root } = {}) {
+export function loadSourceSelectionConfig({ root, sourceConfig } = {}) {
   const filePath = configPath(root, "source_selection.json");
   const fallback = {
     research_domain: "biomedical",
@@ -436,7 +436,7 @@ export function loadSourceSelectionConfig({ root } = {}) {
     require_manual_confirmation: false,
     retrieval: {},
   };
-  const { config, path: resolvedPath, warnings } = readJsonConfig(filePath, fallback);
+  const { config, path: resolvedPath, warnings } = sourceConfig === undefined ? readJsonConfig(filePath, fallback) : { config: sourceConfig, path: filePath, warnings: [] };
   const domain = VALID_DOMAINS.includes(config.research_domain) ? config.research_domain : "unknown";
   if (!VALID_DOMAINS.includes(config.research_domain)) {
     warnings.push("invalid_research_domain_using_unknown");
@@ -503,7 +503,7 @@ export function loadOpenAlexConfig({ root } = {}) {
     days_back: 10,
     overlap_days: 3,
     per_page: 50,
-    max_pages: 10000,
+    max_pages: 8,
     mailto: "",
     filters: { type: "article", is_oa: null, from_publication_date: null, to_publication_date: null, concepts: [], default_search: "example topic term 010" },
     sort: "relevance_score:desc",
@@ -515,7 +515,7 @@ export function loadOpenAlexConfig({ root } = {}) {
   const daysBack = safePositiveInteger(config.days_back, 10, warnings, "days_back");
   const overlapDays = safePositiveInteger(config.overlap_days, 3, warnings, "overlap_days");
   const perPage = safePositiveInteger(config.per_page, 50, warnings, "per_page");
-  const maxPages = safePositiveInteger(config.max_pages, 10000, warnings, "max_pages");
+  const maxPages = safePositiveInteger(config.max_pages, 8, warnings, "max_pages");
   if (!enabled) {
     warnings.push("openalex_disabled");
   }
@@ -529,8 +529,10 @@ export function loadOpenAlexConfig({ root } = {}) {
     keyword_groups: config.keyword_groups && typeof config.keyword_groups === "object" ? config.keyword_groups : null,
     days_back: daysBack,
     overlap_days: overlapDays,
-    per_page: Math.min(perPage, 200),
-    max_pages: maxPages,
+    per_page: Math.min(perPage, 100),
+    max_pages: Math.min(maxPages, 100),
+    max_results: Math.min(10000, safePositiveInteger(config.max_results, 1000, warnings, "openalex.max_results")),
+    timeout_ms: Math.min(30000, safePositiveInteger(config.timeout_ms, 15000, warnings, "openalex.timeout_ms")),
     mailto: String(config.mailto || "").trim(),
     filters: {
       type: String(config.filters?.type || "article"),
@@ -542,7 +544,7 @@ export function loadOpenAlexConfig({ root } = {}) {
     },
     sort: String(config.sort || fallback.sort),
     select: String(config.select || fallback.select),
-    request_budget: safePositiveInteger(config.request_budget, 8, warnings, "openalex.request_budget"),
+    request_budget: Math.min(100, safePositiveInteger(config.request_budget, 8, warnings, "openalex.request_budget")),
     max_query_characters: safePositiveInteger(config.max_query_characters, 1400, warnings, "openalex.max_query_characters"),
     diagnostic_probe_budget: safePositiveInteger(config.diagnostic_probe_budget, 6, warnings, "openalex.diagnostic_probe_budget"),
     semantic_rescue_enabled: config.semantic_rescue_enabled === true,

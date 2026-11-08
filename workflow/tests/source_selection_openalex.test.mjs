@@ -135,7 +135,7 @@ test("normalizeOpenAlexItem — handles missing abstract gracefully", () => {
   const item = normalizeOpenAlexItem(work);
   assert.equal(item.abstract, "");
   assert.equal(item.doi, "");
-  assert.equal(item.url, "");
+  assert.equal(item.url, "https://openalex.org/W99999");
   assert.equal(item.journal, "");
 });
 

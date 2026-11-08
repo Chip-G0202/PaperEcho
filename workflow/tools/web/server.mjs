@@ -1,3 +1,4 @@
+import { testOpenAlexConnection } from '../stage1/retrieval_step.mjs';
 import { testModelConnection } from '../lib/model_transport.mjs';
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -50,7 +51,7 @@ async function body(req) {
     return value;
   } catch { throw new Error('BODY_INVALID'); }
 }
-export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CONTROL_CENTER_HOST, port = CONTROL_CENTER_PORT, services, env = process.env, argv = [], context } = {}) {
+export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CONTROL_CENTER_HOST, port = CONTROL_CENTER_PORT, services, env = process.env, argv = [], context, sourceFetchImpl = globalThis.fetch } = {}) {
   if (!['127.0.0.1', '::1'].includes(host)) throw new Error('LOOPBACK_BIND_REQUIRED');
   if (!services) {
     context ||= (await resolveControlCenterStartup({ root, env, argv })).context;
@@ -138,6 +139,16 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       if (decoded === '/api/run') {
         if (Object.keys(input).length) return send(400, { error: 'RUN_INPUT_INVALID' });
         return send(202, await services.manualRun.start());
+      }
+      if (decoded === '/api/sources/openalex/test') {
+        if (url.search || Object.keys(input).length) return send(400, { error:'SOURCE_TEST_INPUT_INVALID' });
+        const controller = new AbortController();
+        const cancel = () => { if (!res.writableFinished) controller.abort(); };
+        res.once('close', cancel); req.once('aborted', cancel);
+        try { const result = await testOpenAlexConnection({ secrets:services.secrets, fetchImpl:sourceFetchImpl, signal:controller.signal });
+          if (!controller.signal.aborted && !res.destroyed) return send(200, result);
+          return;
+        } finally { res.off('close', cancel); req.off('aborted', cancel); }
       }
       if (decoded === '/api/ai/test') return send(200, await testModelConnection(input, { secrets: services.secrets }));
       if (decoded === '/api/notifications/test') return send(200, await services.notifications.test(input));

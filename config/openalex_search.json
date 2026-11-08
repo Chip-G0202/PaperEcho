@@ -22,5 +22,9 @@
   },
   "sort": "relevance_score:desc",
   "select": "id,doi,title,publication_year,publication_date,authorships,primary_location,abstract_inverted_index,open_access,type",
-  "notes": "disabled 时安全返回空结果。query 为空时也返回空。mailto 可选填写邮箱以获得更高速率限制，不要填写真实邮箱。"
+  "notes": "Disabled by default. Optional OPENALEX_API_KEY is managed by SecretService, never stored here. Anonymous retrieval is first-page only; free discovery uses publication-date overlap, not paid sync filters.",
+  "max_pages": 8,
+  "max_results": 1000,
+  "overlap_days": 3,
+  "timeout_ms": 15000
 }

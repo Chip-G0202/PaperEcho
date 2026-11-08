@@ -47,7 +47,7 @@ test("retrieval config exposes explicit overlap and bounded paging defaults", as
   assert.equal(ncbi.page_size, 500);
   assert.equal(ncbi.detail_batch_size, 200);
   assert.equal(openalex.overlap_days, 3);
-  assert.equal(openalex.max_pages, 10000);
+  assert.equal(openalex.max_pages, 8);
 });
 
 test("Stage1 retrieval writes normalized candidates atomically before source state", async (t) => {
@@ -335,7 +335,7 @@ function openAlexWork(id) {
 
 test("OpenAlex exhausts cursor pages and records normal termination", async () => {
   const cursors = [];
-  const result = await fetchOpenAlex(openAlexConfig(), { now: fixedNow, fetchImpl: async (rawUrl) => {
+  const result = await fetchOpenAlex(openAlexConfig(), { apiKey: 'fixture-key', now: fixedNow, fetchImpl: async (rawUrl) => {
     const cursor = new URL(rawUrl).searchParams.get("cursor");
     cursors.push(cursor);
     return cursor === "*"
@@ -367,7 +367,7 @@ test("OpenAlex free overlap is stateful and never assumes an advanced updated-da
 
 test("OpenAlex middle cursor failure preserves partial audit and does not advance boundary", async () => {
   let calls = 0;
-  const result = await fetchOpenAlex(openAlexConfig(), { stateRoot: "state", now: fixedNow, fetchImpl: async () => {
+  const result = await fetchOpenAlex(openAlexConfig(), { apiKey: 'fixture-key', stateRoot: "state", now: fixedNow, fetchImpl: async () => {
     if (calls++ === 0) return jsonResponse({ results: [openAlexWork(1)], meta: { next_cursor: "next" } });
     return textResponse("unavailable", 503);
   } });

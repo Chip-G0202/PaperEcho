@@ -205,6 +205,29 @@ node skills/paperecho-update/scripts/update.mjs --check --json
 
 只有明确需要部署且检查结果为 `safeToApply=true` 时，才将 `--check` 改为 `--apply`。此命令用于源码 / 工作流部署更新，不替代桌面安装包的安装与升级流程。
 
+## 文献数据库与 API 配置
+
+### OpenAlex
+
+在 **Settings → 常用设置 → 文献数据库 → OpenAlex · 来源 API** 配置启用状态、查询、每页数量、请求/结果上限及可选 API Key；检索周期页维护日期窗口。保存启用状态会同步现有来源选择，保留其他来源；关闭时不发送 OpenAlex 请求，原 PubMed 行为保持不变。Key 更换、删除和连接测试均在同一来源区域完成，测试只查询一页、最多一条公开记录，不运行业务工作流。
+
+政策核验：**2026-11-08**。基础查询允许匿名访问，PaperEcho 匿名模式仅获取第一页；继续 cursor 分页需要邮箱已验证的有效 Key。可到 [OpenAlex](https://openalex.org/) 免费注册，并按[官方申请说明](https://help.openalex.org/api/authentication/)获取 Key，不要求默认绑定付款方式。免费 Key 提高每日预算，但请求频率、每日使用预算和单次结果数量是不同限制，均不保证无限量。PaperEcho 不代申请 Key、不购买额度、不绑定支付方式或升级订阅；第三方账户的实际计费和预算以官方设置为准。
+
+免费增量发现使用发表日期窗口、适度重叠和现有去重，**不是完整元数据变更同步**，可能遗漏晚收录和旧论文更新。不会使用付费 `from_created_date` / `from_updated_date` 等 sync filters，也不会无限历史重扫。分页中断、请求/结果上限或来源失败会保留部分候选并报告不完整，不推进成功水位；新 Key 不会自动解锁付费同步权限。
+
+| 状态 | 处理方式 |
+|---|---|
+| 401 / Key 无效或已撤销 | 检查或更换已保存的 Key；错误 Key 不会静默回退匿名 |
+| 403 / Key 未激活 | 先验证 OpenAlex 账户邮箱；其他 403 表示权限不足 |
+| 429 / 频率限制 | 尊重 Retry-After，有界退避；等待时间过长时留待后续运行 |
+| 429 / 每日预算耗尽 | 等待官方重置，不持续重试或自动购买额度 |
+| 429 / Plan upgrade required | 该查询或排序涉及付费同步能力；移除相关条件，不把它当普通限流重试 |
+| 结果或请求上限 | 缩小查询范围或在现有上限内调整设置，不能据部分结果宣称完成同步 |
+
+Key 通过现有 SecretService 保存在受管本地凭据中，并使用 **Authorization Bearer header** 发送到固定 OpenAlex API；不会保存到主配置、URL、报告或 Git。正常检索会把查询条件发送至 OpenAlex，连接测试使用固定公开词，不发送科研数据或模型凭据。服务状态和错误回执不回显 Key 或提供方原始异常。
+
+官方参考：[API](https://help.openalex.org/api/)、[认证](https://help.openalex.org/api/authentication/)、[分页](https://help.openalex.org/api/paging/)、[过滤](https://help.openalex.org/api/filtering/)、[错误处理](https://help.openalex.org/api/errors/)、[定价](https://help.openalex.org/access/pricing/)。本次核验支持的每页上限为 100，旧 200 行为已弃用；额度、权限与响应头可能变化，应在发布前复核。
+
 ## 支持项目
 
 如果 PaperEcho 帮你减少了重复筛选、整理和汇报的时间，可以请我喝杯咖啡，或随手赞赏支持后续维护。

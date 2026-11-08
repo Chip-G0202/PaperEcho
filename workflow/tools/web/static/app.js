@@ -40,7 +40,7 @@ const settingGroups = [
   ['connections', '通知与推送', ['Zotero', 'Notifications', 'Credentials']],
 ];
 const settingViews = {
-  common: [['databases', '文献数据库', ['Sources']], ['rss', 'RSS 订阅', ['Sources', 'RSS']], ['period', '检索周期', ['General', 'Search']]],
+  common: [['databases', '文献数据库', ['Sources', 'Source APIs']], ['rss', 'RSS 订阅', ['Sources', 'RSS']], ['period', '检索周期', ['General', 'Search']]],
   review: [['ai', 'AI 功能配置', ['Models', 'Ranking / Review']]],
   runtime: [['path', '运行路径', ['Runtime']]],
   automation: [['radar', '自动化', ['Radar', 'Weekly', 'Integrity']]],
@@ -837,7 +837,7 @@ function settingValue(setting, input) {
   return input.value;
 }
 function appendCredentialEditor(section, item, onStatusChange = () => {}, { compact = false } = {}) {
-  const names = { PAPERECHO_MODEL_API_KEY: 'API Key', TITLE_TRANSLATION_API_KEY: '智能翻译 API 密钥', PREFERENCE_LEARNING_API_KEY: '智能评审 API 密钥', SEMANTIC_SCHOLAR_API_KEY: 'Semantic Scholar API 密钥', EASYSCHOLAR_SECRET_KEY: '期刊指标密钥', SMTP_PASS: '邮件 SMTP 密码', ZOTERO_API_KEY: 'Zotero Web API Key', QQ_BOT_APP_SECRET: 'QQ 机器人 AppSecret', WXPUSHER_APP_TOKEN: 'WxPusher appToken', WECOM_WEBHOOK_URL: '企业微信群机器人 Webhook', FEISHU_WEBHOOK_URL: '飞书机器人 Webhook', FEISHU_SIGNING_SECRET: '飞书签名密钥（可选；开启签名校验时必填）' };
+  const names = { OPENALEX_API_KEY: 'OpenAlex API Key（可选）', PAPERECHO_MODEL_API_KEY: 'API Key', TITLE_TRANSLATION_API_KEY: '智能翻译 API 密钥', PREFERENCE_LEARNING_API_KEY: '智能评审 API 密钥', SEMANTIC_SCHOLAR_API_KEY: 'Semantic Scholar API 密钥', EASYSCHOLAR_SECRET_KEY: '期刊指标密钥', SMTP_PASS: '邮件 SMTP 密码', ZOTERO_API_KEY: 'Zotero Web API Key', QQ_BOT_APP_SECRET: 'QQ 机器人 AppSecret', WXPUSHER_APP_TOKEN: 'WxPusher appToken', WECOM_WEBHOOK_URL: '企业微信群机器人 Webhook', FEISHU_WEBHOOK_URL: '飞书机器人 Webhook', FEISHU_SIGNING_SECRET: '飞书签名密钥（可选；开启签名校验时必填）' };
   if (!item || !Object.hasOwn(names, item.id)) return null;
   const writable = () => item.writable === true && ['local-managed', 'unconfigured'].includes(item.storageClass);
   const row = el('div', undefined, 'setting credential-setting'); row.dataset.credential = item.id; if (compact) row.classList.add('credential-compact');
@@ -1001,6 +1001,18 @@ async function appendModelSettings(container, data, credentials) {
   section.addEventListener('paperecho:preview-key-saved', () => refreshModel().catch(() => { status.textContent = '配置状态未知，请重新读取。'; }));
   return refreshModel;
 }
+function openAlexSettingUpdates(updates, sourceEntry) {
+  const enabled = updates.find(row => row.id === 'openalex.enabled');
+  const selection = updates.find(row => row.id === 'sources.override');
+  if (enabled && !selection) {
+    const sources = new Set(sourceEntry?.value || []);
+    if (enabled.value) sources.add('openalex'); else sources.delete('openalex');
+    return [...updates, { id:'sources.override', value:[...sources] }];
+  }
+  if (selection && !enabled) return [...updates, { id:'openalex.enabled', value:selection.value.includes('openalex') }];
+  return updates;
+}
+
 async function settings(group = settingsGroup, view = settingsView) {
   clearCredentialInputs();
   settingsGroup = Object.hasOwn(settingViews, group) ? group : 'common';
@@ -1117,7 +1129,8 @@ async function settings(group = settingsGroup, view = settingsView) {
     const actions = el('div', undefined, 'actions group-save section-actions'); const save = button(saveLabel, async () => {
       const values = saves.flatMap((entry) => { if (entry.input.checkValidity?.() === false) throw new Error('请按字段要求输入有效值，原设置未改变。'); const value = entry.read(); if (value === undefined || entry.setting.synthetic && !entry.setting.changed) return []; return (entry.setting.writeIds || [entry.setting.id]).map((id) => [id, value]); });
       if (!values.length) { notice.textContent = '没有需要修改的设置。留空字段保持原值。'; return; }
-      await api('/api/settings', { updates: values.map(([id, value]) => ({ id, value })) });
+      const updates = values.map(([id, value]) => ({ id, value }));
+      await api('/api/settings', { updates: featureOptions.mapUpdates ? featureOptions.mapUpdates(updates) : updates });
       for (const entry of saves) {
         const value = entry.read();
         if (toggleIds.has(entry.setting.id)) { entry.setting.value = entry.input.checked; entry.setting.sourceEntry.value = entry.input.checked; if (entry.setting.stateText) entry.setting.stateText.textContent = entry.input.checked ? '当前已开启' : '当前已关闭'; }
@@ -1298,14 +1311,28 @@ async function settings(group = settingsGroup, view = settingsView) {
     return;
   }
   for (const group of active[2]) {
-    const groupTitle = group === 'Sources' && settingsView === 'rss' ? 'RSS 订阅状态' : settingGroupNames[group];
+    const groupTitle = group === 'Source APIs' ? 'OpenAlex · 来源 API' : group === 'Sources' && settingsView === 'rss' ? 'RSS 订阅状态' : settingGroupNames[group];
     const section = el('section', undefined, 'settings-section section'); section.append(el('h3', groupTitle, 'section-header'));
     let entries = data.filter((entry) => entry.category === group && visibleSetting(entry));
-    appendSettingsControls(section, entries, groupTitle);
+    const sourceEntry = data.find(row => row.id === 'sources.override');
+    if (group === 'Source APIs') {
+      appendSettingsControls(section, entries, 'OpenAlex', '保存 OpenAlex', ['openalex.enabled'], { mapUpdates:updates => openAlexSettingUpdates(updates, sourceEntry), refresh:render });
+      const key = credentials.find(row => row.id === 'OPENALEX_API_KEY');
+      appendCredentialEditor(section, key, render);
+      const help = el('a', '免费 Key 申请说明'); help.href = 'https://help.openalex.org/api/authentication/'; help.target = '_blank'; help.rel = 'noopener noreferrer'; section.append(help);
+      section.append(el('p', '匿名仅获取第一页；免费 Key 支持完整分页，但预算有限。发表日期重叠发现可能遗漏晚收录与旧论文更新。', 'meta'));
+      const result = el('p', key?.configured ? '已配置 Key；尚未测试连接。' : '匿名模式；尚未测试连接。', 'meta'); result.setAttribute('aria-live', 'polite');
+      const test = button('测试 OpenAlex 连接', async () => {
+        test.disabled = true; result.textContent = '正在测试已保存的访问配置…';
+        try { const response = await api('/api/sources/openalex/test', {}); result.textContent = `${response.message} ${response.checkedAt ? new Date(response.checkedAt).toLocaleString() : ''}`; }
+        finally { test.disabled = false; }
+      });
+      section.append(test, result);
+    } else appendSettingsControls(section, entries, groupTitle, '保存本组', [], group === 'Sources' && settingsView === 'databases' ? { mapUpdates:updates => openAlexSettingUpdates(updates, sourceEntry), refresh:render } : {});
     if (group === 'Credentials') {
       section.append(el('p', '凭据是敏感操作，仍需逐项明确替换或清除；原值永不回显。', 'meta'));
       for (const item of credentials.filter((entry) => !['PAPERECHO_MODEL_API_KEY', 'ZOTERO_API_KEY', 'TITLE_TRANSLATION_API_KEY', 'PREFERENCE_LEARNING_API_KEY'].includes(entry.id))) appendCredentialEditor(section, item);
-      section.append(el('p', '已配置不代表连接成功。暂无可复用的安全连接测试入口；连接测试尚未开放。', 'muted'));
+      section.append(el('p', '已配置不代表连接成功。OpenAlex 可在文献数据库页测试连接；其他凭据连接测试尚未开放。', 'muted'));
     }
     if (entries.length || group === 'Credentials') body.append(section);
   }

@@ -2,9 +2,13 @@ import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { createServiceConcurrencyController, parseServerDelayMs } from "../lib/adaptive_concurrency.mjs";
 import { buildNcbiESearchUrl, loadOpenAlexConfig, loadPubMedPmcSearchConfig, loadRssSources } from "../lib/literature_config.mjs";
 import { cleanJournalName, inferJournalFromUrlSync } from "../lib/journal_name_cleaner.mjs";
+import { normalizeLiteratureIdentifier } from "../lib/literature_identity.mjs";
 import { normalizeDoi } from "../lib/doi_normalization.mjs";
 import { normalizePublicationDate, publicationTypeMetadata } from "../lib/literature_metadata.mjs";
 import { dedupWithDiagnostics } from "./dedupe_step.mjs";
+import { setTimeout as sleep } from 'node:timers/promises';
+import { workflowCancellationSignal } from '../lib/workflow_cancellation.mjs';
+import { openAlexError, openAlexResponseError, openAlexStatus, openAlexMessage, openAlexQuota, openAlexLimit } from '../lib/openalex_request_policy.mjs';
 import { buildOpenAlexQueryPlan, buildQueryHealthProbes, buildSearchIntent, buildSemanticRescueText, openAlexSearchParameterForQuery } from "./search_intent.mjs";
 import {
   buildSourceState,
@@ -85,13 +89,16 @@ function responseHeader(response, name) {
   return response?.headers?.get?.(name) || "";
 }
 
-export async function fetchResponse(url, { timeoutMs = 15000, headers = {}, method = "GET", body, fetchImpl = globalThis.fetch } = {}) {
+export async function fetchResponse(url, { timeoutMs = 15000, headers = {}, method = "GET", body, fetchImpl = globalThis.fetch, signal, redirect = 'follow', errorFromResponse } = {}) {
   const controller = new AbortController();
+  const cancel = () => controller.abort(signal.reason);
+  signal?.addEventListener('abort', cancel, { once:true });
+  if (signal?.aborted) cancel();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(url, { signal: controller.signal, redirect: "follow", headers, method, ...(body === undefined ? {} : { body }) });
+    const response = await fetchImpl(url, { signal: controller.signal, redirect, headers, method, ...(body === undefined ? {} : { body }) });
     if (!response.ok && response.status !== 304) {
-      const error = new Error(`HTTP_${response.status}`);
+      const error = errorFromResponse ? await errorFromResponse(response) : new Error(`HTTP_${response.status}`);
       error.status = response.status;
       error.retryAfterMs = parseServerDelayMs(responseHeader(response, "Retry-After"));
       error.backoffMs = parseServerDelayMs(responseHeader(response, "Backoff"));
@@ -101,6 +108,7 @@ export async function fetchResponse(url, { timeoutMs = 15000, headers = {}, meth
     return { ok: response.ok, status: response.status, headers: response.headers, text: async () => responseBody };
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
   }
 }
 
@@ -111,6 +119,7 @@ export async function fetchResponseWithRetry(url, options = {}, attempts = 3) {
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const startedAt = Date.now();
     try {
+      await options.beforeAttempt?.();
       const execute = () => fetchResponse(url, options);
       const response = concurrencyController && options.controllerSlotOwned !== true
         ? await concurrencyController.run(execute, { observe: false })
@@ -122,10 +131,11 @@ export async function fetchResponseWithRetry(url, options = {}, attempts = 3) {
     } catch (error) {
       lastError = error;
       options.onAttemptFailure?.({ attempt, error });
+      if (options.shouldRetry && !options.shouldRetry(error, attempt)) throw error;
       const retryAfterMs = Math.max(0, Number(error?.retryAfterMs || 0));
       concurrencyController?.recordFailure(error);
       const delayMs = Math.max(retryAfterMs, retryDelayMs * attempt);
-      if (attempt < attempts && delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (attempt < attempts && delayMs > 0) await (options.retrySleep ? options.retrySleep(delayMs) : new Promise((resolve) => setTimeout(resolve, delayMs)));
     }
   }
   throw lastError || new Error("UNKNOWN_FETCH_ERROR");
@@ -555,7 +565,7 @@ export function normalizeOpenAlexItem(work) {
     source_platform: "openalex",
     ...publicationTypeMetadata(work.type),
     title,
-    url: work?.primary_location?.landing_page_url || (doi ? `https://doi.org/${doi}` : oaUrl),
+    url: work?.primary_location?.landing_page_url || (doi ? `https://doi.org/${doi}` : oaUrl) || work.id || "",
     abstract: decodeAbstractFromInvertedIndex(work?.abstract_inverted_index),
     doi,
     authors: formatAuthors(work?.authorships),
@@ -566,8 +576,10 @@ export function normalizeOpenAlexItem(work) {
     openalex_id: String(work?.id || "").replace("https://openalex.org/", ""),
     is_open_access: work?.open_access?.is_oa === true,
     oa_url: oaUrl,
-    pmid: "",
-    pmcid: "",
+    oa_license: work.primary_location?.license || '',
+    publication_version: work.primary_location?.version || '',
+    pmid: normalizeLiteratureIdentifier('pmid', work.ids?.pmid),
+    pmcid: normalizeLiteratureIdentifier('pmcid', work.ids?.pmcid).toUpperCase(),
     retrieval_sources: ["openalex"],
   };
 }
@@ -586,7 +598,7 @@ function openAlexWindow(cfg, previous, now) {
 export function buildOpenAlexSearchParams(cfg, { cursor = "*", window = null, now = new Date() } = {}) {
   const params = new URLSearchParams();
   if (cfg.query) params.set(cfg.search_parameter || "search", cfg.query);
-  params.set("per_page", String(cfg.per_page || 50));
+  params.set("per_page", String(openAlexLimit(cfg.per_page, 50, 100)));
   if (cfg.search_parameter !== "search.semantic") params.set("cursor", cursor);
   params.set("select", cfg.select || "id,doi,title,publication_year,publication_date,authorships,primary_location,abstract_inverted_index,open_access,type");
   if (cfg.mailto) params.set("mailto", cfg.mailto);
@@ -612,15 +624,18 @@ function latencyMetrics(values = []) {
   return { count: values.length, minMs: ordered[0], medianMs, maxMs: ordered.at(-1) };
 }
 
-export async function fetchOpenAlex(externalCfg, { root, profile = "weekly", stateRoot = "", fetchImpl = globalThis.fetch, now = new Date(), sourceConcurrencyController = null } = {}) {
-  const controller = resolveSourceHttpController(sourceConcurrencyController, "retrieval_openalex");
-  const cfg = externalCfg || loadOpenAlexConfig({ root });
+export async function fetchOpenAlex(externalCfg, { root, profile = "weekly", stateRoot = "", fetchImpl = globalThis.fetch, now = new Date(), sourceConcurrencyController = null, apiKey = '', signal = workflowCancellationSignal(), probeOnly = false, wait = (ms) => sleep(ms, undefined, { signal }) } = {}) {
+  const controller = sourceConcurrencyController || createServiceConcurrencyController('retrieval_openalex', { minConcurrency:1, initialConcurrency:1, maxConcurrency:1 });
+  const { api_key: ignoredLegacyKey, apiKey: ignoredConfigKey, ...cfg } = externalCfg || loadOpenAlexConfig({ root });
+  const accessMode = apiKey ? 'key' : 'anonymous';
   const emptyMetrics = { source: "openalex", queryVariantCount: 0, requestCount: 0, totalReported: 0, fetched: 0, normalized: 0, uniqueAfterMerge: 0, duplicateCount: 0, errorCount: 0, "429Count": 0, zeroReason: "", degraded: false, latency: latencyMetrics() };
   if (!cfg.enabled) return { items: [], failed: [], config: cfg, audit: [], stateUpdates: [], metrics: { ...emptyMetrics, zeroReason: "disabled" }, skipped_reason: "openalex_disabled" };
   const intent = cfg.search_intent || buildSearchIntent({ query: cfg.query, keywordGroups: cfg.keyword_groups, publicationTypes: [cfg.filters?.type].filter(Boolean) });
   if (!intent.expression) return { items: [], failed: [], config: cfg, audit: [], stateUpdates: [], metrics: { ...emptyMetrics, zeroReason: "empty_query" }, skipped_reason: "empty_query" };
   const baseUrlLength = buildOpenAlexSearchParams({ ...cfg, query: "" }, { cursor: "*", now }).length;
-  const requestBudget = Math.max(1, Number(cfg.request_budget || cfg.max_pages || 8));
+  const requestBudget = openAlexLimit(cfg.request_budget, 8, 100);
+  const maxPages = openAlexLimit(cfg.max_pages, 8, 100);
+  const maxResults = openAlexLimit(cfg.max_results, 1000, 10000);
   const queryPlan = buildOpenAlexQueryPlan(intent, { maxEncodedUrlLength: 4000, maxQueryCharacters: Number(cfg.max_query_characters || 1400), baseUrlLength, requestBudget });
   if (!queryPlan.variants.length || queryPlan.errors.length) {
     const error = queryPlan.errors.join(",") || "OPENALEX_QUERY_COMPILATION_FAILED";
@@ -660,18 +675,35 @@ export async function fetchOpenAlex(externalCfg, { root, profile = "weekly", sta
   let count429 = 0;
   let cursor = "";
   let semanticRescueUsed = false;
+  let quota = {};
+  let previousRequestAt = 0;
   const requestJson = async (url) => {
     if (url.length > 4094) throw new Error("OPENALEX_URL_LIMIT_GUARD");
     if (requestCount >= requestBudget) throw new Error("OPENALEX_REQUEST_BUDGET_EXCEEDED");
-    requestCount += 1;
     const started = Date.now();
     try {
       const response = await fetchResponseWithRetry(url, {
-        timeoutMs: 20000,
-        fetchImpl,
+        timeoutMs: openAlexLimit(cfg.timeout_ms, 15000, 30000),
+        fetchImpl, signal, redirect: 'error',
+        headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+        errorFromResponse: openAlexResponseError,
         concurrencyController: controller,
+        retryDelayMs: fetchImpl === globalThis.fetch ? 500 : 0,
+        retrySleep: wait,
+        beforeAttempt: async () => {
+          if (signal?.aborted) throw openAlexError('canceled');
+          if (requestCount >= requestBudget) throw openAlexError('request_budget_exceeded');
+          if (quota.remaining === 0) throw openAlexError('budget_exhausted');
+          const interval = fetchImpl === globalThis.fetch ? Math.max(0, 250 - (Date.now() - previousRequestAt)) : 0;
+          if (interval) await wait(interval);
+          if (signal?.aborted) throw openAlexError('canceled');
+          requestCount += 1; previousRequestAt = Date.now();
+        },
+        shouldRetry: error => !signal?.aborted && requestCount < requestBudget && Number(error.retryAfterMs || 0) <= 10000
+          && (['OPENALEX_SERVER_ERROR', 'OPENALEX_RATE_LIMITED'].includes(error.code) || !error.status && (!error.code || ['AbortError', 'TimeoutError'].includes(error.name))),
         onAttemptFailure: ({ error }) => { if (Number(error?.status || 0) === 429) count429 += 1; },
       }, 3);
+      quota = openAlexQuota(response.headers);
       return JSON.parse(await response.text());
     } finally {
       latencies.push(Date.now() - started);
@@ -679,17 +711,33 @@ export async function fetchOpenAlex(externalCfg, { root, profile = "weekly", sta
   };
   let failure = null;
   try {
+    if (/[^\S ]|[\r\n]/.test(apiKey)) throw openAlexError('key_invalid');
+    if (/(?:created|updated)_date/i.test(cfg.sort || '') || Object.keys(cfg.filters || {}).some(key => /(?:created|updated)_date/i.test(key))) throw openAlexError('plan_required');
+    if (window.from && window.to && window.from > window.to) throw openAlexError('date_range_invalid');
     for (const variant of queryPlan.variants) {
       cursor = "*";
       let variantTotal = 0;
+      let variantFetched = 0;
       while (cursor) {
+        if (pagesCompleted >= maxPages) throw openAlexError('page_limit_reached');
         const json = await requestJson(buildOpenAlexSearchParams({ ...cfg, query: variant.query, search_parameter: queryPlan.searchParameter }, { cursor, window, now }));
         if (!Array.isArray(json?.results)) throw new Error("OPENALEX_RESULTS_INVALID");
         variantTotal = Math.max(variantTotal, Number(json?.meta?.count || 0));
         const results = json.results;
-        items.push(...results.map(normalizeOpenAlexItem));
+        const normalizedPage = results.map(normalizeOpenAlexItem);
+        if (normalizedPage.some(item => !item.title)) throw openAlexError('results_invalid');
+        const remaining = Math.max(0, maxResults - items.length);
+        const truncated = normalizedPage.length > remaining;
+        items.push(...normalizedPage.slice(0, remaining));
         pagesCompleted += 1;
-        const nextCursor = String(json?.meta?.next_cursor || "");
+        if (probeOnly) { cursor = ''; break; }
+        variantFetched += results.length;
+        const reported = Number(json?.meta?.count);
+        const nextCursor = Number.isFinite(reported) && variantFetched >= reported ? '' : String(json?.meta?.next_cursor || "");
+        if (Number.isFinite(reported) && reported > variantFetched && !nextCursor) throw openAlexError('paging_incomplete');
+        if (truncated) throw openAlexError('result_limit_reached');
+        if (items.length >= maxResults && (nextCursor || results.length > maxResults)) throw openAlexError('result_limit_reached');
+        if (nextCursor && !apiKey) throw openAlexError('key_required_for_cursor');
         if (!results.length || !nextCursor) cursor = "";
         else if (nextCursor === cursor) throw new Error("OPENALEX_CURSOR_STALLED");
         else cursor = nextCursor;
@@ -697,25 +745,27 @@ export async function fetchOpenAlex(externalCfg, { root, profile = "weekly", sta
       variantTotals.push({ kind: variant.kind, total: variantTotal });
     }
     const primaryTotal = variantTotals.reduce((sum, entry) => sum + entry.total, 0);
-    if (primaryTotal === 0 && items.length === 0 && cfg.diagnostics_enabled !== false) {
+    if (!probeOnly && primaryTotal === 0 && items.length === 0 && cfg.diagnostics_enabled !== false) {
       const probes = buildQueryHealthProbes(intent, { requestBudget: Math.min(Number(cfg.diagnostic_probe_budget || 6), Math.max(0, requestBudget - requestCount)) });
       for (const probe of probes) {
         const json = await requestJson(buildOpenAlexSearchParams({ ...cfg, query: probe.query, per_page: 1, search_parameter: openAlexSearchParameterForQuery(probe.query) }, { cursor: "*", window, now }));
         probeResults.push({ kind: probe.kind, groupIds: probe.groupIds, total: Number(json?.meta?.count || 0) });
       }
     }
-    if (!items.length && cfg.semantic_rescue_enabled === true && requestCount < requestBudget) {
+    if (!probeOnly && !items.length && cfg.semantic_rescue_enabled === true && requestCount < requestBudget) {
       const semanticText = buildSemanticRescueText(intent, { maxChars: 2000 });
       if (semanticText) {
         const json = await requestJson(buildOpenAlexSearchParams({ ...cfg, query: semanticText, per_page: Math.min(50, Number(cfg.semantic_rescue_max_results || 25)), search_parameter: "search.semantic", sort: "" }, { cursor: "*", window, now }));
         if (!Array.isArray(json?.results)) throw new Error("OPENALEX_SEMANTIC_RESULTS_INVALID");
-        items.push(...json.results.map(normalizeOpenAlexItem));
+        const rescued = json.results.map(normalizeOpenAlexItem);
+        items.push(...rescued.slice(0, maxResults));
+        if (rescued.length > maxResults) throw openAlexError('result_limit_reached');
         semanticRescueUsed = json.results.length > 0;
       }
     }
     if (queryPlan.degradedReasons.includes("openalex_request_budget_truncated")) throw new Error("OPENALEX_QUERY_REQUEST_BUDGET_TRUNCATED");
   } catch (error) {
-    failure = error;
+    failure = Object.assign(openAlexError(openAlexStatus(error, signal).replace(/^OPENALEX_/, '').toLowerCase()), { retryAfterMs: error.retryAfterMs });
   }
   const normalized = uniqueByCanonicalIdentity(items);
   const requiredProbeResults = probeResults.filter((probe) => probe.kind === "required_group");
@@ -723,7 +773,7 @@ export async function fetchOpenAlex(externalCfg, { root, profile = "weekly", sta
   const coreGroupZero = requiredProbeResults.some((probe) => probe.total === 0);
   const complete = !failure;
   const proposal = complete
-    ? { complete: true, itemCount: normalized.length, committed: { committedThrough: isoDay(now), overlapDays: cfg.overlap_days || 3, strategy: window.strategy, terminalCursor: cursor || null } }
+    ? { complete: true, itemCount: normalized.length, committed: { committedThrough: window.to || isoDay(now), overlapDays: cfg.overlap_days || 3, strategy: window.strategy, terminalCursor: cursor || null } }
     : { complete: false, failureStage: "paging", error: failure.message };
   const state = buildSourceState({ previous, profile, source: "openalex", queryHash, adapterVersion: OPENALEX_ADAPTER_VERSION, proposal, checkedAt });
   const totalReported = variantTotals.reduce((sum, entry) => sum + entry.total, 0);
@@ -738,10 +788,20 @@ export async function fetchOpenAlex(externalCfg, { root, profile = "weekly", sta
     items: normalized,
     failed,
     config: cfg,
-    audit: [{ source: "openalex", queryHash, complete, pagesCompleted, itemCount: normalized.length, totalReported, queryVariantCount: queryPlan.variants.length, queryCompilerDegraded: queryPlan.queryDegraded, degradedReasons: queryPlan.degradedReasons, queryOverConstrained, semanticRescueUsed, probeResults, failureStage: complete ? undefined : "paging", window, advancedUpdatedDateUsed: false }],
+    audit: [{ source: "openalex", accessMode, quota, status: failure?.code || 'success', queryHash, complete, pagesCompleted, itemCount: normalized.length, totalReported, queryVariantCount: queryPlan.variants.length, queryCompilerDegraded: queryPlan.queryDegraded, degradedReasons: queryPlan.degradedReasons, queryOverConstrained, semanticRescueUsed, probeResults, failureStage: complete ? undefined : "paging", window, advancedUpdatedDateUsed: false }],
     stateUpdates: filePath ? [{ path: filePath, state }] : [],
     metrics: { source: "openalex", queryVariantCount: queryPlan.variants.length, requestCount, totalReported, fetched: items.length, normalized: normalized.length, uniqueAfterMerge: 0, duplicateCount: Math.max(0, items.length - normalized.length), errorCount: failed.length, "429Count": count429, zeroReason, degraded: failed.length > 0 || queryPlan.queryDegraded, latency: latencyMetrics(latencies), queryOverConstrained, queryCompilerDegraded: queryPlan.queryDegraded, semanticRescueUsed },
   };
+}
+
+export async function testOpenAlexConnection({ secrets, fetchImpl = globalThis.fetch, signal } = {}) {
+  const metadata = (await secrets.list()).find(row => row.id === 'OPENALEX_API_KEY');
+  if (!metadata || metadata.storageClass === 'unknown') return { ok:false, status:'OPENALEX_CREDENTIAL_UNAVAILABLE', message:openAlexMessage('OPENALEX_CREDENTIAL_UNAVAILABLE') };
+  return secrets.withCredential('OPENALEX_API_KEY', async apiKey => {
+    const result = await fetchOpenAlex({ enabled:true, query:'graphene', per_page:1, request_budget:1, diagnostics_enabled:false, select:'id,title', filters:{}, max_pages:1 }, { apiKey, fetchImpl, signal, probeOnly:true });
+    const status = result.failed[0]?.error || 'success';
+    return { ok:result.failed.length === 0, status, message:status === 'success' ? (apiKey ? 'Key 访问成功；账户额度与分页权限仍以官方响应为准。' : '匿名访问成功；仅可获取第一页，完整分页请配置免费 Key。') : openAlexMessage(status), accessMode:apiKey ? 'key' : 'anonymous', quota:result.audit[0]?.quota || {}, requestCount:result.metrics.requestCount, checkedAt:new Date().toISOString() };
+  });
 }
 
 function retrievalFailureResult(source, error) {
@@ -766,6 +826,7 @@ export async function runSelectedRetrievalSources({
   searchIntent = null,
   semanticScholarConfig = {},
   semanticScholarApiKey = "",
+  openAlexApiKey = "",
   plan = {},
   fetchers = {},
   profile = "weekly",
@@ -781,7 +842,7 @@ export async function runSelectedRetrievalSources({
   const tasks = [
     { key: "rss", enabled: rssEnabled, disabled: { items: [], failed: [], config: { enabled_count: 0, warnings: [] }, audit: [], stateUpdates: [] }, run: () => fetchRss(shared("rss")) },
     { key: "db", failureSource: "pubmed", enabled: pubmedEnabled, disabled: { items: [], failed: [], config: { databases: [], warnings: [] }, audit: [], stateUpdates: [] }, run: () => fetchPubmed(pubmedPmcConfig, shared("pubmed_pmc")) },
-    { key: "openalex", enabled: openalexEnabled, disabled: { items: [], failed: [], config: { enabled: false, warnings: [] }, audit: [], stateUpdates: [], metrics: { source: "openalex", normalized: 0, degraded: false, zeroReason: "disabled" } }, run: () => fetchOpenalex({ ...(openAlexConfig || loadOpenAlexConfig({ root })), ...(searchIntent ? { search_intent: searchIntent } : {}) }, shared("openalex")) },
+    { key: "openalex", enabled: openalexEnabled, disabled: { items: [], failed: [], config: { enabled: false, warnings: [] }, audit: [], stateUpdates: [], metrics: { source: "openalex", normalized: 0, degraded: false, zeroReason: "disabled" } }, run: () => fetchOpenalex({ ...(openAlexConfig || loadOpenAlexConfig({ root })), ...(searchIntent ? { search_intent: searchIntent } : {}) }, { ...shared("openalex"), apiKey:openAlexApiKey }) },
     { key: "semanticScholar", failureSource: "semantic_scholar", enabled: semanticScholarEnabled, disabled: { items: [], failed: [], config: { enabled: false, warnings: [] }, audit: [], stateUpdates: [], metrics: { source: "semantic_scholar", normalized: 0, degraded: false, zeroReason: "disabled" } }, run: () => fetchSemanticScholar(searchIntent, { ...semanticScholarConfig, enabled: true }, { profile, stateRoot, now, controller: resolveSourceHttpController(null, "retrieval_semantic_scholar"), apiKey: semanticScholarApiKey }) },
   ];
   const settled = await Promise.allSettled(tasks.map(async (task) => task.enabled ? [task.key, await task.run()] : [task.key, task.disabled]));
