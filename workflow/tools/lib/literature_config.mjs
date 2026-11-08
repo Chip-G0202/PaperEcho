@@ -203,6 +203,7 @@ export function resolveRetrievalPlan(sourceSelection) {
     semanticScholarEnabled: enabled.includes("semantic_scholar"),
     crossrefEnabled: enabled.includes("crossref"),
     crossrefRescueEnabled: sourceSelection?.retrieval?.crossref?.rescue_enabled === true,
+    europePmcEnabled: enabled.includes("europe_pmc") && sourceSelection?.retrieval?.europe_pmc?.enabled !== false,
     europePmcRescueEnabled: sourceSelection?.retrieval?.europe_pmc?.rescue_enabled === true
       && sourceSelection?.retrieval?.europe_pmc?.validated_unique_recall === true,
     manualConfirmationRequired: sourceSelection?.require_manual_confirmation === true,
@@ -420,7 +421,7 @@ const VALID_DOMAINS = [
   "unknown",
 ];
 
-const VALID_SOURCES = ["rss", "pubmed_pmc", "openalex", "semantic_scholar", "crossref"];
+const VALID_SOURCES = ["rss", "pubmed_pmc", "openalex", "semantic_scholar", "crossref", "europe_pmc"];
 
 export function loadSourceSelectionConfig({ root, sourceConfig } = {}) {
   const filePath = configPath(root, "source_selection.json");
@@ -493,7 +494,16 @@ export function loadSourceSelectionConfig({ root, sourceConfig } = {}) {
         query_budget: safePositiveInteger(config.retrieval?.crossref?.query_budget, 3, warnings, "retrieval.crossref.query_budget"),
       },
       europe_pmc: {
-        rescue_enabled: config.retrieval?.europe_pmc?.rescue_enabled === true,
+        enabled: config.retrieval?.europe_pmc?.enabled ?? enabledSources.includes('europe_pmc'),
+        query: typeof config.retrieval?.europe_pmc?.query === 'string' ? config.retrieval.europe_pmc.query : '',
+        publication_from: config.retrieval?.europe_pmc?.publication_from || '',
+        publication_to: config.retrieval?.europe_pmc?.publication_to || '',
+        per_page: config.retrieval?.europe_pmc?.per_page ?? 50,
+        max_pages: config.retrieval?.europe_pmc?.max_pages ?? 8,
+        max_results: config.retrieval?.europe_pmc?.max_results ?? 1000,
+        days_back: config.retrieval?.europe_pmc?.days_back ?? 10,
+        overlap_days: config.retrieval?.europe_pmc?.overlap_days ?? 2,
+        rescue_enabled: config.retrieval?.europe_pmc?.enabled === undefined && config.retrieval?.europe_pmc?.rescue_enabled === true,
         validated_unique_recall: config.retrieval?.europe_pmc?.validated_unique_recall === true,
         request_budget: safePositiveInteger(config.retrieval?.europe_pmc?.request_budget, 4, warnings, "retrieval.europe_pmc.request_budget"),
         include_preprints: config.retrieval?.europe_pmc?.include_preprints === true,

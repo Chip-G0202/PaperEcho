@@ -46,7 +46,7 @@ for (const [key, type, title, rules] of [
   ['temperature', 'number', '采样温度', { min: 0, max: 2 }], ['timeout_ms', 'integer', '请求超时（毫秒）', { min: 1000, max: 120000 }], ['top_p', 'number', 'Top P', { min: 0, max: 1 }], ['stream', 'boolean', '流式响应', {}], ['thinking', 'boolean', '思考模式', {}], ['max_retries', 'integer', '最大重试次数', { min: 0, max: 20 }],
 ]) setting(`ai.${key}`, 'Models', 'title_translation.config.json', `shared_service.${key}`, type, title, rules);
 setting('sources.domain', 'Sources', 'source_selection.json', 'research_domain', 'enum', '研究领域', { values: ['biomedical', 'non_biomedical_stem', 'education_social_science', 'mixed_biomedical_technical', 'unknown'] });
-setting('sources.override', 'Sources', 'source_selection.json', 'override_enabled_sources', 'list', '显式检索源', { values: ['rss', 'pubmed_pmc', 'openalex', 'semantic_scholar', 'crossref'] });
+setting('sources.override', 'Sources', 'source_selection.json', 'override_enabled_sources', 'list', '显式检索源', { values: ['rss', 'pubmed_pmc', 'openalex', 'semantic_scholar', 'crossref', 'europe_pmc'] });
 for (const group of ['required', 'optional', 'negative']) setting(`pubmed.${group}`, 'Search', 'pubmed_pmc_search.json', `keyword_groups.${group}`, 'keywords', `${group} 检索词（修改后由现有 owner 生成检索式）`);
 for (const name of ['pubmed', 'openalex']) {
   const file = name === 'pubmed' ? 'pubmed_pmc_search.json' : 'openalex_search.json';
@@ -71,6 +71,17 @@ for (const [name, key, type, title, validation] of [
   ['days_back','days_back','integer','首次 index 发现窗口（天）',{min:1,max:366}],
   ['overlap_days','overlap_days','integer','index 重叠窗口（天）',{min:1,max:30}],
 ]) setting(`crossref.${name}`, 'Crossref API', 'source_selection.json', `retrieval.crossref.${key}`, type, title, validation);
+for (const [name,key,type,title,validation] of [
+  ['enabled','enabled','boolean','启用 Europe PMC',{}],
+  ['query','query','string','Europe PMC 检索式（留空使用既有研究检索词）',{maxLength:10000}],
+  ['page_size','per_page','integer','每页记录数',{min:1,max:100}],
+  ['request_budget','request_budget','integer','每次请求上限（含重试）',{min:1,max:100}],
+  ['max_pages','max_pages','integer','每次分页上限',{min:1,max:100}],
+  ['max_results','max_results','integer','每次结果上限',{min:1,max:10000}],
+  ['days_back','days_back','integer','首次数据库更新发现窗口（天）',{min:1,max:366}],
+  ['overlap_days','overlap_days','integer','更新重叠窗口（天）',{min:1,max:30}],
+  ['include_preprints','include_preprints','boolean','包含预印本',{}],
+]) setting(`europe_pmc.${name}`,'Europe PMC API','source_selection.json',`retrieval.europe_pmc.${key}`,type,title,validation);
 setting('rss.sources', 'RSS', 'rss_sources.json', 'sources', 'rss', 'RSS 来源列表');
 for (const [id, key, type, description, validation] of [
   ['review.enabled', 'llm_review.grade_review_enabled', 'boolean', '启用等级复审'],
@@ -205,6 +216,7 @@ export class ConfigService {
         const owner = owners.get(definition.file);
         value = get(owner.value, definition.key) ?? (['translation.enabled', 'review.enabled', 'review.master', 'notification.radar', 'notification.weekly'].includes(definition.id) ? true : null);
         if (definition.id === 'sources.override') value ??= loadSourceSelectionConfig({ sourceConfig:owner.value }).enabled_sources;
+        if (definition.id.startsWith('europe_pmc.')) value ??= ({'europe_pmc.enabled':loadSourceSelectionConfig({sourceConfig:owner.value}).enabled_sources.includes('europe_pmc'),'europe_pmc.query':'','europe_pmc.page_size':50,'europe_pmc.request_budget':4,'europe_pmc.max_pages':8,'europe_pmc.max_results':1000,'europe_pmc.days_back':10,'europe_pmc.overlap_days':2,'europe_pmc.include_preprints':false})[definition.id];
         if (definition.id.startsWith('crossref.')) value ??= ({'crossref.enabled':loadSourceSelectionConfig({sourceConfig:owner.value}).enabled_sources.includes('crossref'),'crossref.mailto':'','crossref.query':'','crossref.page_size':50,'crossref.request_budget':4,'crossref.max_pages':8,'crossref.max_results':1000,'crossref.days_back':10,'crossref.overlap_days':2})[definition.id];
         if (definition.id.startsWith('openalex.')) value ??= ({ 'openalex.enabled':false, 'openalex.page_size':50, 'openalex.request_budget':8, 'openalex.max_pages':8, 'openalex.max_results':1000, 'openalex.overlap_days':3 })[definition.id] ?? null;
         // Show the existing SMTP transport defaults so saving the form preserves TLS.

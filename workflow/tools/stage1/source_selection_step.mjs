@@ -16,6 +16,7 @@ import {
   fetchCrossrefRescue,
   fetchCrossref,
   fetchEuropePmcRescue,
+  fetchEuropePmc,
   fetchSemanticScholar,
 } from "./retrieval_sources.mjs";
 
@@ -98,7 +99,7 @@ function expandedPrimarySources(sourceSelection, pubmedPmcConfig) {
 export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, pipeDir = "", profile = "weekly", sourceStateRoot = "", fetchers = {}, deferCommit = false }) {
   // Load source selection config
   const sourceSelection = loadSourceSelectionConfig({ root });
-  const { rssEnabled, pubmedEnabled, openalexEnabled, semanticScholarEnabled, crossrefEnabled, crossrefRescueEnabled, europePmcRescueEnabled, manualConfirmationRequired } = resolveRetrievalPlan(sourceSelection);
+  const { rssEnabled, pubmedEnabled, openalexEnabled, semanticScholarEnabled, crossrefEnabled, crossrefRescueEnabled, europePmcEnabled, europePmcRescueEnabled, manualConfirmationRequired } = resolveRetrievalPlan(sourceSelection);
 
   const crossrefMailto = sourceSelection.retrieval.crossref.mailto;
   delete sourceSelection.retrieval.crossref.mailto; // Contact stays in its config owner, never business reports.
@@ -153,14 +154,14 @@ export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, p
   const generalCompilerDegraded = Boolean(openalex.metrics?.queryCompilerDegraded || semanticScholar.metrics?.queryCompilerDegraded);
   const crossrefTriggered = crossrefEnabled || crossrefRescueEnabled && generalDomain && generalIntent.expression && (generalPrimary.length < threshold || generalCompilerDegraded);
   const europePmcConfigured = sourceSelection.retrieval.europe_pmc.rescue_enabled === true;
-  const europePmcTriggered = europePmcRescueEnabled && biomedicalDomain && biomedicalIntent.expression
+  const europePmcTriggered = europePmcEnabled || europePmcRescueEnabled && biomedicalDomain && biomedicalIntent.expression
     && (biomedicalPrimary.length < threshold || sourceSelection.retrieval.europe_pmc.include_preprints === true);
   const [crossref, europePmc] = await Promise.all([
     crossrefTriggered
       ? Promise.resolve((crossrefEnabled ? fetchers.fetchCrossref || fetchCrossref : fetchers.fetchCrossrefRescue || fetchCrossrefRescue)(crossrefEnabled ? buildSearchIntent({query:sourceSelection.retrieval.crossref.query || openAlexCfg?.query || pubmedPmcConfig?.effective_query || pubmedPmcConfig?.query || '', dateRange:{from:isoDate(openAlexCfg?.filters?.from_publication_date),to:isoDate(openAlexCfg?.filters?.to_publication_date)}}) : generalIntent, { ...sourceSelection.retrieval.crossref, enabled: true, formal_source:crossrefEnabled, mailto:crossrefMailto }, { profile, stateRoot, now })).catch((error) => safeAdapterFailure("crossref", error))
       : Promise.resolve(disabledSource("crossref", crossrefRescueEnabled ? "not_triggered_sufficient_primary" : "not_enabled")),
     europePmcTriggered
-      ? Promise.resolve((fetchers.fetchEuropePmcRescue || fetchEuropePmcRescue)(biomedicalIntent, { ...sourceSelection.retrieval.europe_pmc, enabled: true }, { profile, stateRoot, now })).catch((error) => safeAdapterFailure("europe_pmc", error))
+      ? Promise.resolve((europePmcEnabled ? fetchers.fetchEuropePmc || fetchEuropePmc : fetchers.fetchEuropePmcRescue || fetchEuropePmcRescue)(europePmcEnabled ? buildSearchIntent({query:sourceSelection.retrieval.europe_pmc.query || pubmedPmcConfig?.effective_query || pubmedPmcConfig?.query || '',keywordGroups:sourceSelection.retrieval.europe_pmc.query ? null : pubmedPmcConfig?.keyword_groups,dateRange:{from:isoDate(sourceSelection.retrieval.europe_pmc.publication_from),to:isoDate(sourceSelection.retrieval.europe_pmc.publication_to)}}) : biomedicalIntent, { ...sourceSelection.retrieval.europe_pmc, enabled: true, formal_source:europePmcEnabled }, { profile, stateRoot, now })).catch((error) => safeAdapterFailure("europe_pmc", error))
       : Promise.resolve(disabledSource("europe_pmc", europePmcConfigured && !europePmcRescueEnabled ? "production_validation_required" : europePmcRescueEnabled ? "not_triggered_sufficient_primary" : "not_enabled")),
   ]);
 
@@ -274,7 +275,7 @@ export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, p
       },
       {
         name: "europe_pmc",
-        enabled: europePmcRescueEnabled,
+        enabled: europePmcEnabled || europePmcRescueEnabled,
         triggered: europePmcTriggered,
         itemsCollectedCount: europePmc.items.length,
         enteredPreDedupCollection: europePmc.items.length > 0,

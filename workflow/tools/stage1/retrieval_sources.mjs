@@ -23,6 +23,8 @@ import {
 export const SEMANTIC_SCHOLAR_ADAPTER_VERSION = "semantic-scholar-bulk-v1";
 let nextCrossrefRequestAt = 0;
 export const CROSSREF_DISCOVERY_ADAPTER_VERSION = "crossref-bibliographic-v1";
+let nextEuropePmcRequestAt = 0;
+const europePmcController = adapterController('europe_pmc', 1);
 export const EUROPE_PMC_ADAPTER_VERSION = "europe-pmc-cursor-v1";
 
 function asArray(value) {
@@ -197,6 +199,7 @@ export function normalizeEuropePmcItem(record = {}) {
   const doi = normalizeDoi(record.doi || "");
   const source = text(record.source).toUpperCase();
   const id = text(record.id);
+  const publicationDate = normalizePublicationDate(record.firstPublicationDate) || normalizePublicationDate([record.pubYear]);
   return {
     source: "europe_pmc",
     source_channel: "europe_pmc",
@@ -204,17 +207,21 @@ export function normalizeEuropePmcItem(record = {}) {
     ...publicationTypeMetadata(record.pubTypeList?.pubType, /PPR|PREPRINT/i.test(source)),
     title: text(record.title),
     abstract: text(record.abstractText),
-    url: doi ? `https://doi.org/${doi}` : text(record.pmcid) ? `https://europepmc.org/article/PMC/${record.pmcid}` : "",
+    url: doi ? `https://doi.org/${doi}` : source && id ? `https://europepmc.org/article/${encodeURIComponent(source)}/${encodeURIComponent(id)}` : "",
     doi,
     pmid: normalizeLiteratureIdentifier('pmid', record.pmid || (source === "MED" ? id : "")),
     pmcid: normalizeLiteratureIdentifier('pmcid', record.pmcid || (source === "PMC" ? id : "")).toUpperCase(),
-    authors: text(record.authorString),
+    authors: text(record.authorString) || authors(asArray(record.authorList?.author).map(row => row?.fullName || row?.collectiveName || [row?.firstName,row?.lastName].filter(Boolean).join(" "))),
     publication_year: Number(normalizePublicationDate([record.pubYear]).slice(0, 4)) || null,
-    publication_date: normalizePublicationDate(record.firstPublicationDate),
-    journal: text(record.journalTitle),
-    publicationTitle: text(record.journalTitle),
+    publication_date: publicationDate,
+    publication_date_precision: publicationDate ? ['year','month','day'][publicationDate.split('-').length-1] : '',
+    journal: text(record.journalTitle || record.journalInfo?.journal?.title),
+    publicationTitle: text(record.journalTitle || record.journalInfo?.journal?.title),
     europe_pmc_source: source,
     europe_pmc_id: id,
+    europe_pmc_identifiers: source && id ? [{source,id}] : [],
+    version_number: text(record.versionNumber),
+    version_metadata: record.versionList || null,
     is_preprint: /PPR|PREPRINT/i.test(source) || asArray(record.pubTypeList?.pubType).some((value) => /preprint/i.test(String(value))),
     retrieval_sources: ["europe_pmc"],
   };
@@ -376,58 +383,74 @@ export async function testCrossrefConnection({config={},fetchImpl=globalThis.fet
   return {ok:!code,status:code || 'CROSSREF_OK',message:crossrefMessage(code),accessMode:config.mailto?'polite':'public',requestCount:result.metrics.requestCount,limits:result.metrics.limits,checkedAt:new Date().toISOString()};
 }
 
-export async function fetchEuropePmcRescue(intent, config = {}, { profile = "weekly", stateRoot = "", fetchImpl = globalThis.fetch, now = new Date(), controller = null } = {}) {
-  const source = "europe_pmc";
-  if (config.enabled !== true) return disabledResult(source, config);
-  const compiled = compileSearchIntent(intent, source);
-  const metrics = { ...emptyMetrics(source, compiled.query ? 1 : 0), _latencies: [] };
-  if (!compiled.query || compiled.errors.length) {
-    metrics.degraded = true;
-    metrics.errorCount = compiled.errors.length || 1;
-    metrics.zeroReason = "query_compiler_error";
-    delete metrics._latencies;
-    return { items: [], failed: [{ source, stage: "compiler", error: compiled.errors.join(",") || "empty_query" }], config, audit: [{ source, complete: false, queryCompilerDegraded: true }], stateUpdates: [], metrics };
-  }
-  const limiter = controller || adapterController(source, Math.max(1, Math.min(2, Number(config.concurrency || 1))));
-  const requestBudget = Math.max(1, Number(config.request_budget || 4));
-  const items = [];
-  const failed = [];
-  let cursor = "*";
-  let pagesCompleted = 0;
-  let totalReported = 0;
+function europePmcFailure(error, signal) {
+  if (signal?.aborted) return 'EUROPE_PMC_CANCELED';
+  if (['AbortError','TimeoutError'].includes(error?.name)) return 'EUROPE_PMC_TIMEOUT';
+  return /^EUROPE_PMC_[A-Z_]+$/.test(error?.message || '') ? error.message : 'EUROPE_PMC_NETWORK';
+}
+const europePmcLimit = (value, fallback, max) => Number.isInteger(Number(value)) && Number(value)>0 ? Math.min(Number(value),max) : fallback;
+export async function fetchEuropePmcRescue(intent, config = {}, {profile='weekly',stateRoot='',fetchImpl=globalThis.fetch,now=new Date(),controller=null,signal=workflowCancellationSignal(),probeOnly=false,wait=ms=>sleep(ms,undefined,{signal})}={}) {
+  const source='europe_pmc';
+  if(config.enabled!==true)return disabledResult(source,config);
+  const compiled=compileSearchIntent(intent,source),formal=config.formal_source===true;
+  const metrics={...emptyMetrics(source,compiled.query?1:0),queryCompilerDegraded:compiled.queryDegraded,degradedReasons:compiled.degradedReasons};
+  const checkedAt=new Date(now).toISOString(),adapterVersion=formal?'europe-pmc-update-v1':EUROPE_PMC_ADAPTER_VERSION;
+  const envelope=stateEnvelope({stateRoot:probeOnly?'':stateRoot,profile,source,adapterVersion,semanticConfig:{query:compiled.query,dateRange:intent.dateRange,includePreprints:config.include_preprints===true,synonym:config.synonym===true,mode:formal?'update_or_creation':'publication'},checkedAt});
+  const previous=envelope.path?await loadSourceState(envelope.path):null;
+  const since=previous?.committed?.watermark ? new Date(previous.committed.watermark).getTime()-europePmcLimit(config.overlap_days,2,30)*86400000 : new Date(now).getTime()-europePmcLimit(config.days_back,10,366)*86400000;
+  const window={from:new Date(since).toISOString().slice(0,10),to:checkedAt.slice(0,10)};
+  const pageSize=europePmcLimit(config.per_page,50,100),requestBudget=europePmcLimit(config.request_budget,4,100),maxPages=europePmcLimit(config.max_pages,8,100),maxResults=europePmcLimit(config.max_results,1000,10000);
+  let cursor='*',pagesCompleted=0,totalReported=0,rawCount=0;const items=[],failed=[],seen=new Set();
   try {
-    do {
-      const url = new URL("https://www.ebi.ac.uk/europepmc/webservices/rest/search");
-      let query = compiled.query;
-      if (intent.dateRange?.from || intent.dateRange?.to) query += ` AND FIRST_PDATE:[${intent.dateRange.from || "0001-01-01"} TO ${intent.dateRange.to || "9999-12-31"}]`;
-      if (config.include_preprints !== true) query += " NOT SRC:PPR";
-      url.searchParams.set("query", query);
-      url.searchParams.set("format", "json");
-      url.searchParams.set("resultType", "lite");
-      url.searchParams.set("pageSize", String(Math.max(1, Math.min(1000, Number(config.per_page || 100)))));
-      url.searchParams.set("cursorMark", cursor);
-      url.searchParams.set("synonym", config.synonym === true ? "true" : "false");
-      const json = await fetchJson(url, { fetchImpl, controller: limiter, metrics });
-      const results = json?.resultList?.result;
-      if (!Array.isArray(results)) throw new Error("EUROPE_PMC_RESULTS_INVALID");
-      totalReported = Math.max(totalReported, Number(json.hitCount || 0));
-      items.push(...results.map(normalizeEuropePmcItem).filter((item) => item.title));
-      pagesCompleted += 1;
-      const next = String(json.nextCursorMark || "");
-      if (!results.length || !next || next === cursor) cursor = "";
-      else cursor = next;
-    } while (cursor && pagesCompleted < requestBudget);
-    if (cursor) throw new Error("EUROPE_PMC_REQUEST_BUDGET_EXCEEDED");
-  } catch (error) {
-    failed.push({ source, stage: "paging", error: String(error.message || error) });
-  }
-  const normalized = uniqueItems(items);
-  Object.assign(metrics, { totalReported, fetched: items.length, normalized: normalized.length, duplicateCount: Math.max(0, items.length - normalized.length), errorCount: Math.max(metrics.errorCount, failed.length), degraded: failed.length > 0, zeroReason: normalized.length ? "" : failed.length ? "source_failure" : "healthy_zero", latency: latencySummary(metrics._latencies) });
-  delete metrics._latencies;
-  const checkedAt = new Date(now).toISOString();
-  const envelope = stateEnvelope({ stateRoot, profile, source, adapterVersion: EUROPE_PMC_ADAPTER_VERSION, semanticConfig: { query: compiled.query, dateRange: intent.dateRange, includePreprints: config.include_preprints === true, requestBudget }, itemCount: normalized.length, complete: failed.length === 0, checkedAt, error: failed[0]?.error });
-  Object.assign(envelope, { profile, source, adapterVersion: EUROPE_PMC_ADAPTER_VERSION });
-  return { items: normalized, failed, config, audit: [{ source, queryHash: envelope.queryHash, complete: failed.length === 0, pagesCompleted, itemCount: normalized.length, totalReported }], stateUpdates: await finishState(envelope), metrics };
+    if(!compiled.query || compiled.errors.length)throw new Error('EUROPE_PMC_QUERY_INVALID');
+    if(window.from>window.to)throw new Error('EUROPE_PMC_WINDOW_INVALID');
+    let query=`(${compiled.query})`;
+    if(formal)query+=` AND (UPDATE_DATE:[${window.from} TO ${window.to}] OR CREATION_DATE:[${window.from} TO ${window.to}])`;
+    if(intent.dateRange?.from || intent.dateRange?.to)query+=` AND FIRST_PDATE:[${intent.dateRange.from || '0001-01-01'} TO ${intent.dateRange.to || '9999-12-31'}]`;
+    if(config.include_preprints!==true)query+=' NOT SRC:PPR';
+    while(true) {
+      if(pagesCompleted>=maxPages)throw new Error('EUROPE_PMC_PAGE_LIMIT');
+      const url=new URL('https://www.ebi.ac.uk/europepmc/webservices/rest/search');
+      for(const [name,value] of Object.entries({query,format:'json',resultType:formal?'core':'lite',pageSize:String(pageSize),cursorMark:cursor,synonym:config.synonym===true?'true':'false'}))url.searchParams.set(name,value);
+      const response=await fetchResponseWithRetry(url,{
+        fetchImpl:async(target,options)=>{
+          if(nextEuropePmcRequestAt>Date.now())await wait(nextEuropePmcRequestAt-Date.now());
+          if(signal?.aborted)throw new Error('EUROPE_PMC_CANCELED');
+          nextEuropePmcRequestAt=Date.now()+1000; // Conservative client pacing, not an official service quota.
+          return fetchImpl(target,options);
+        },signal,redirect:'error',headers:{'User-Agent':'PaperEcho/2.7'},timeoutMs:europePmcLimit(config.timeout_ms,15000,30000),concurrencyController:controller || europePmcController,retrySleep:wait,retryDelayMs:600,
+        beforeAttempt:()=>{if(signal?.aborted)throw new Error('EUROPE_PMC_CANCELED');if(metrics.requestCount>=requestBudget)throw new Error('EUROPE_PMC_REQUEST_BUDGET_EXCEEDED');metrics.requestCount++;},
+        shouldRetry:error=>!signal?.aborted && metrics.requestCount<requestBudget && Number(error.retryAfterMs || 0)<=10000 && ([429,503].includes(error.status) || error.status>=500 || !error.status && !/^EUROPE_PMC_/.test(error.message)),
+        onAttemptFailure:failureObserver(metrics),errorFromResponse:response=>new Error(response.status===429?'EUROPE_PMC_RATE_LIMITED':response.status===503?'EUROPE_PMC_UNAVAILABLE':response.status===403?'EUROPE_PMC_FORBIDDEN':'EUROPE_PMC_HTTP'),
+      },3);
+      let json;try{json=JSON.parse(await response.text());}catch{throw new Error('EUROPE_PMC_RESULTS_INVALID');}
+      const page=json?.resultList?.result;
+      if(!Array.isArray(page))throw new Error('EUROPE_PMC_RESULTS_INVALID');
+      totalReported=Math.max(totalReported,Number(json.hitCount)||0);pagesCompleted++;rawCount+=page.length;
+      const remaining=maxResults-items.length;
+      items.push(...page.map(normalizeEuropePmcItem).filter(item=>item.title).slice(0,Math.max(remaining,0)));
+      if(signal?.aborted)throw new Error('EUROPE_PMC_CANCELED');
+      if(probeOnly)break;
+      if(page.length>remaining)throw new Error('EUROPE_PMC_RESULT_LIMIT');
+      if(!page.length || page.length<pageSize || Number.isFinite(Number(json.hitCount)) && rawCount>=Number(json.hitCount))break;
+      if(items.length>=maxResults)throw new Error('EUROPE_PMC_RESULT_LIMIT');
+      const next=json.nextCursorMark;
+      if(typeof next!=='string' || !next || next===cursor || seen.has(next))throw new Error('EUROPE_PMC_CURSOR_STALLED');
+      seen.add(cursor);cursor=next;
+    }
+  } catch(error) {failed.push({source,stage:'paging',error:europePmcFailure(error,signal)});}
+  const normalized=uniqueItems(items),complete=failed.length===0;
+  Object.assign(metrics,{totalReported,fetched:rawCount,normalized:normalized.length,duplicateCount:Math.max(0,items.length-normalized.length),degraded:!complete,errorCount:Math.max(metrics.errorCount,failed.length),zeroReason:normalized.length?'':complete?'healthy_zero':'source_failure'});
+  const queryHash=envelope.queryHash;
+  const audit=[{source,queryHash,complete,pagesCompleted,itemCount:normalized.length,totalReported,resultType:formal?'core':'lite',queryCompilerDegraded:compiled.queryDegraded,degradedReasons:compiled.degradedReasons,...(formal?{incrementalWindow:window,dateMode:'UPDATE_DATE_OR_CREATION_DATE'}:{}),publicationWindow:intent.dateRange || {}}];
+  const stateUpdates=envelope.path?[{path:envelope.path,state:buildSourceState({previous,profile,source,queryHash,adapterVersion,checkedAt,proposal:{complete,itemCount:normalized.length,...(complete?{committed:{completedAt:checkedAt,...(formal?{watermark:checkedAt}:{})}}:{failureStage:'paging',error:failed[0]?.error})}})}]:[];
+  return {items:normalized,failed,config,audit,stateUpdates,metrics};
+}
+export const fetchEuropePmc = fetchEuropePmcRescue;
+export async function testEuropePmcConnection({fetchImpl=globalThis.fetch,signal}={}) {
+  const result=await fetchEuropePmc({expression:{type:'term',value:'graphene'},dateRange:{}},{enabled:true,formal_source:true,per_page:1,request_budget:1,max_pages:1},{fetchImpl,signal,probeOnly:true});
+  const code=result.failed[0]?.error || '';
+  return {ok:!code,status:code || 'EUROPE_PMC_OK',message:!code?'Europe PMC 连接成功。':({'EUROPE_PMC_RATE_LIMITED':'Europe PMC 限流（429），已按 Retry-After 有界退避。','EUROPE_PMC_UNAVAILABLE':'Europe PMC 暂不可用（503），请稍后重试。','EUROPE_PMC_TIMEOUT':'Europe PMC 请求超时。','EUROPE_PMC_CANCELED':'Europe PMC 请求已取消。'})[code] || 'Europe PMC 请求未完成，请检查网络、服务状态或请求上限。',requestCount:result.metrics.requestCount,checkedAt:new Date().toISOString()};
 }
 
 export function buildRetrievalSufficiencySummary(results = {}, mergedItems = [], { primarySources = [], compilerDegraded = false, queryOverConstrained = false } = {}) {

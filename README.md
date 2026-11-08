@@ -207,6 +207,22 @@ node skills/paperecho-update/scripts/update.mjs --check --json
 
 ## 文献数据库与 API 配置
 
+### Europe PMC
+
+在 **Settings → 常用设置 → 文献数据库 → Europe PMC · 来源 API** 启用来源，配置查询、是否包含预印本、每页/请求/结果上限及更新发现窗口。查询留空使用既有研究检索词和关键词组；开关同步 Source Selection 并保留其他来源。显式关闭后不再调用 Europe PMC，正式来源不会再重复执行同一 rescue Adapter。旧配置未显式设置正式来源时保留已有 rescue 和验证 gate。其余 PubMed、OpenAlex、Crossref 行为不变。
+
+政策核验：**2026-11-08**。[官方 REST 文档](https://europepmc.org/RestfulWebService)、[官方参考手册](https://europepmc.org/docs/EBI_Europe_PMC_Web_Service_Reference.pdf)。公开文献检索无需普通 API Key，PaperEcho 不增加 Key 或联系邮箱输入框，不复用其他服务凭据。生产端点是 `https://www.ebi.ac.uk/europepmc/webservices/rest/search`，使用 JSON 和 `resultType=core`，兼容既有 lite 元数据。idlist 只有标识，不作为完整候选元数据来源。记录可能来自 MED/PubMed、PMC、PPR/预印本和其他数据库，不代表彼此独立、互不重叠。
+
+官方 pageSize 上限1000；客户端保守限制为100，默认50，以 cursorMark=`*` 开始，后续使用 nextCursorMark。空/短末页或已获取全部 hitCount 时完成；仍有结果但缺少/重复游标、达到请求/页数/结果预算、取消或失败均视为未完成，不推进成功水位。HTTP 尝试和重试共用预算，默认每次最多4请求、8页、1000结果。客户端采用串行和约一秒的最小间隔，这是保守客户端策略，**不是官方固定 RPS 配额**。429/503 尊重实际 Retry-After、有界退避；长等待留待下一次运行，403/其他不可重试错误停止。超时或连接失败应检查网络、服务状态及本次预算；单来源失败不会替代或中断其他来源的候选处理。
+
+FIRST_PDATE 是首次发表日期；CREATION_DATE 是进入 Europe PMC 的日期；UPDATE_DATE 是数据库记录更新日期。正式来源固定当天上界和查询窗口，以 `(UPDATE_DATE:[from TO to] OR CREATION_DATE:[from TO to])` 发现更新及晚收录旧文，成功后使用既有水位，默认首次回看10天、重叠2天。默认不套用 PubMed 自动滚动的发表日期窗口，以免屏蔽晚收录旧论文；需要显式发表范围时，可在现有 `sources.retrieval.europe_pmc` owner 下设置 `publication_from` / `publication_to`（YYYY-MM-DD），另用 FIRST_PDATE 过滤。历史 legacy 文件路径仍由既有配置 owner 兼容读取，不新增状态库。
+
+日期窗口只精确到天，游标结果不是服务端快照；索引迟到、记录删除和服务未暴露的变化不能保证完整同步。有限重叠和现有跨运行去重降低重复/遗漏风险，不通过无限历史重扫模拟变更同步。单次预算不足时调整任务上限后重试；失败保留旧成功边界。
+
+保留 source+id 组合、PMID、PMCID、DOI、日期精度和实际版本元数据。MED 与 PubMed 通过 PMID 合并，MED/PMC 通过可靠映射及 DOI 去重；晚到的 DOI+PMID/PMCID 映射复用已有桥接规则。不同数据库的局部 id 不直接相等，不将不同 DOI、冲突标识或预印本/正式发表版本仅按近似标题合并。期刊和作者支持 core 嵌套字段，缺失摘要可正常处理；摘要去除标记后作为普通文本，不作为可信 HTML。
+
+“测试 Europe PMC 连接”只对固定公开词请求一页、最多一条 core 记录，不执行科研、Zotero、全文下载或写入增量状态。公开元数据访问不等于无限制全文下载或内容再利用许可；本批不接入 Grants、Annotations 或全文批量下载。使用数据时仍应遵守记录来源与相应版权、授权条件。
+
 ### Crossref
 
 在 **Settings → 常用设置 → 文献数据库 → Crossref · 来源 API** 启用来源，配置相关性查询、可选联系邮箱、请求/页数/结果上限和 index 窗口。来源开关会同步已有 Source Selection，保留 PubMed、OpenAlex 等其他来源；不重复触发同一 Crossref rescue 检索。旧配置未设置正式来源时沿用既有 rescue 策略；明确关闭 Crossref 后也停止其 rescue 请求。查询留空时使用现有研究检索词。Crossref 的 `query.bibliographic` 是相关性检索，不能保证复现 PubMed/布尔检索中的 AND、OR、NOT、MeSH 或文献类型约束；报告明确记录这一降级，候选仍进入现有筛选、去重、报告及 Zotero 流程。

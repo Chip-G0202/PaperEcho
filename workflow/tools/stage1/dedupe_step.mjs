@@ -39,9 +39,15 @@ export function dedupWithDiagnostics(items = []) {
     kept.dedupe_duplicate_count = Number(kept.dedupe_duplicate_count || 0) + 1 + Number(item.dedupe_duplicate_count || 0);
     const sources = [...new Set([...provenanceSources(kept), ...provenanceSources(item)])];
     if (sources.length) { kept.retrieval_sources = sources; kept.dedupe_merged_sources = sources; }
+    if ((!kept.europe_pmc_source || !kept.europe_pmc_id) && item.europe_pmc_source && item.europe_pmc_id) {
+      kept.europe_pmc_source = item.europe_pmc_source; kept.europe_pmc_id = item.europe_pmc_id;
+    }
+    if (!kept.version_metadata && item.version_metadata) kept.version_metadata = item.version_metadata;
+    const pairs = [...(kept.europe_pmc_identifiers || []), ...(item.europe_pmc_identifiers || [])];
+    if (pairs.length) kept.europe_pmc_identifiers = [...new Map(pairs.map(row => [JSON.stringify([row.source,row.id]),row])).values()];
     const fp = getLiteratureDedupeFingerprints(item);
     for (const field of ['doi', 'pmid', 'pmcid', 'arxiv']) if (!kept[field] && fp[field]) kept[field] = item[field] || fp[field];
-    for (const field of ['openalex_id', 'semantic_scholar_id', 'corpus_id']) if (!kept[field] && item[field]) kept[field] = item[field];
+    for (const field of ['openalex_id', 'semantic_scholar_id', 'corpus_id', 'version_number']) if (!kept[field] && item[field]) kept[field] = item[field];
   }
   for (const [sourceIndex, item] of items.entries()) {
     const keys = dedupeKeysForItem(item);

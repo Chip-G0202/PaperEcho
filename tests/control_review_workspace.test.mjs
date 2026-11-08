@@ -1034,3 +1034,22 @@ test('Crossref Settings UI saves/reloads Public and Polite configuration, tests 
   assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex']);
   assert.equal(requests,2);assert.match(modes[0],/mailto:contact@example.test/);assert.equal(modes[1],'PaperEcho/2.7');
 });
+
+test('Europe PMC Settings UI saves/reloads source and preprint switches, preserves other sources and tests public access',async t=>{
+  const {fetchEuropePmc,testEuropePmcConnection}=await import('../workflow/tools/stage1/retrieval_sources.mjs');
+  await fs.mkdir('tests/runs',{recursive:true});const root=await fs.mkdtemp(path.resolve('tests/runs/europe-pmc-ui-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));await fs.mkdir(path.join(root,'config'));
+  const template=JSON.parse(await fs.readFile('config/paperecho.config.example.json'));template.schemaVersion=6;
+  template.sources={research_domain:'biomedical',domain_options:{biomedical:{primary_sources:['pubmed_pmc'],supplemental_sources:['rss']}},override_enabled_sources:['pubmed_pmc','rss','openalex','crossref'],retrieval:{crossref:{enabled:true},europe_pmc:{enabled:false,query:'graphene'}}};template.openalex={enabled:true,query:'graphene'};
+  await fs.writeFile(path.join(root,'config/paperecho.config.json'),JSON.stringify(template));const config=new ConfigService({root,env:{}}),app=ui();let requests=0;
+  const fetchImpl=async(url,options)=>{requests++;assert.equal(new URL(url).searchParams.get('pageSize'),'1');assert.equal(options.headers.Authorization,undefined);return {ok:true,status:200,headers:{get:()=>null},text:async()=>JSON.stringify({hitCount:1,resultList:{result:[{source:'MED',id:'123',title:'Fixture'}]}})};};
+  app.setApi(async(url,payload)=>{if(url==='/api/settings')return payload?config.updateMany(payload.updates):config.list();if(url==='/api/credentials')return [{id:'OPENALEX_API_KEY',configured:false,writable:true,storageClass:'unconfigured'}];if(url==='/api/sources/europe-pmc/test')return testEuropePmcConnection({fetchImpl});throw new Error(`Unexpected Europe PMC fixture endpoint: ${url}`);});
+  const card=()=>app.main.querySelectorAll('.settings-section').find(node=>node.textContent.includes('保存 Europe PMC'));
+  const action=text=>{const button=card().querySelectorAll('button').find(node=>node.textContent===text);assert.ok(button,text);return button;};
+  await app.settings('common','databases');assert.equal(requests,0);assert.ok(card());assert.equal(card().querySelectorAll('input').filter(node=>node.type==='password').length,0);
+  const toggles=card().querySelectorAll('input').filter(node=>node.type==='checkbox');await toggles[0].click();await toggles[1].click();await action('保存 Europe PMC').click();
+  assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref','europe_pmc']);assert.equal((await config.list()).find(row=>row.id==='europe_pmc.include_preprints').value,true);
+  assert.equal(card().querySelectorAll('input').filter(node=>node.type==='checkbox').every(node=>node.checked),true);assert.equal(requests,0);
+  await action('测试 Europe PMC 连接').click();assert.match(card().textContent,/Europe PMC 连接成功/);assert.equal(requests,1);
+  await card().querySelectorAll('input').find(node=>node.type==='checkbox').click();await action('保存 Europe PMC').click();assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref']);
+  const disabled=await fetchEuropePmc({}, {enabled:false}, {fetchImpl});assert.equal(disabled.items.length,0);assert.equal(requests,1);
+});

@@ -55,6 +55,11 @@ export function getLiteratureDedupeFingerprints(item = {}) {
   };
 }
 
+export function europePmcIdentityKeys(item = {}) {
+  const pairs = [...(Array.isArray(item.europe_pmc_identifiers) ? item.europe_pmc_identifiers : []), {source:item.europe_pmc_source,id:item.europe_pmc_id}];
+  return [...new Set(pairs.filter(row => row?.source && row?.id).map(row => `europe_pmc:${encodeURIComponent(normalizeValue(row.source))}:${encodeURIComponent(normalizeValue(row.id))}`))];
+}
+
 export function getLiteratureIdentityKeys(item = {}) {
   const fingerprints = getLiteratureDedupeFingerprints(item);
   const keys = LITERATURE_IDENTITY_PRIORITY
@@ -64,6 +69,7 @@ export function getLiteratureIdentityKeys(item = {}) {
   for (const [type, value] of [['semantic_scholar', item.semantic_scholar_id], ['corpus', item.corpus_id]]) {
     if (value) keys.push(`${type}:${normalizeValue(value)}`);
   }
+  keys.push(...europePmcIdentityKeys(item));
   return keys;
 }
 
@@ -74,12 +80,14 @@ export function isCompatibleLiteratureMatch(left = {}, right = {}, type = 'title
   for (const field of rank < 0 ? strong : strong.slice(0, rank)) {
     if (a[field] && b[field] && a[field] !== b[field]) return false;
   }
-  if (rank >= 0 || ['semantic_scholar', 'corpus'].includes(type)) return true;
+  if (rank >= 0 || ['semantic_scholar', 'corpus', 'europe_pmc'].includes(type)) return true;
   for (const field of ['semantic_scholar_id', 'corpus_id']) {
     if (left[field] && right[field] && normalizeValue(left[field]) !== normalizeValue(right[field])) return false;
   }
   if (typeof left.is_preprint === 'boolean' && typeof right.is_preprint === 'boolean' && left.is_preprint !== right.is_preprint) return false;
   if (type === 'title') {
+    const leftPairs = europePmcIdentityKeys(left), rightPairs = europePmcIdentityKeys(right);
+    if (leftPairs.length && rightPairs.length && !leftPairs.some(key => rightPairs.includes(key))) return false;
     const year = item => String(item.publication_year || item.year || item.publication_date || item.pubdate || '').match(/\b\d{4}\b/)?.[0];
     if (year(left) && year(right) && year(left) !== year(right)) return false;
     if (left.authors && right.authors && normalizeValue(left.authors) !== normalizeValue(right.authors)) return false;
