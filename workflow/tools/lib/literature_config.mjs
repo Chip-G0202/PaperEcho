@@ -448,7 +448,7 @@ export function loadSourceSelectionConfig({ root, sourceConfig } = {}) {
   const primarySources = (domainOption.primary_sources || []).filter((s) => VALID_SOURCES.includes(s));
   const supplementalSources = (domainOption.supplemental_sources || []).filter((s) => VALID_SOURCES.includes(s));
   let enabledSources;
-  if (Array.isArray(config.override_enabled_sources) && config.override_enabled_sources.length > 0) {
+  if (Array.isArray(config.override_enabled_sources)) {
     enabledSources = config.override_enabled_sources.filter((s) => VALID_SOURCES.includes(s));
   } else {
     enabledSources = [...new Set([...primarySources, ...supplementalSources])];

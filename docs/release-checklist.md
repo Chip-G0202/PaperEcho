@@ -1,5 +1,18 @@
 # Public Release Checklist
 
+## v2.7 多来源扩展验收边界
+
+Stage 1H 的代码集成验收与外部真实服务验收分开记录。来源组合测试覆盖 PubMed/PMC、OpenAlex、Crossref、Europe PMC、arXiv、Semantic Scholar；全部关闭、单来源、多来源、完成顺序、重复结果、部分失败、取消和状态提交使用合成数据。来源开关、Settings/SecretService、标识去重、版本关系、分类、复核展示及 Zotero 参数构造沿用现有 owner，不代表真实写入已验收。
+
+- 显式来源列表的空数组表示全部关闭；缺省或 `null` 使用既有领域默认配置。关闭来源不删除其配置或其他来源凭据。
+- 时间语义分别是：PubMed 原有请求日期范围；OpenAlex 免费发表窗口；Crossref 固定 index 日期窗口；Europe PMC creation/update 日期；arXiv 提交窗口及有界更新检查；Semantic Scholar 发表窗口。各来源状态独立，失败、取消和分页不完整不推进其成功水位。有限窗口均不承诺完整历史元数据更新同步。
+- 已有 OpenAlex、Crossref、Europe PMC、arXiv 最小公开请求烟测证据只证明当时的小规模请求和解析，不代表长期可用、真实认证或完整分页验收。
+- Semantic Scholar 的真实匿名搜索返回 429；外部限流例外仅允许内部集成收口，不能记为真实成功检索。真实匿名成功搜索、真实 Key 认证与实际配额、search/bulk 真实响应和分页链路，必须在 **Stage 5 发布 Gate** 前重新评估。未提供 Key 时不要求申请或提交私人凭据，不以 mock 冒充真实服务成功。
+- 来源级限流须按实现边界理解，尤其 Semantic Scholar 共享控制器只覆盖同一进程；不代表跨进程、跨机器全局配额。独立实例及其他客户端仍需协调。
+- 打包白名单检查只证明所需源码、UI 和默认配置可被现有规则纳入。未构建或安装实际发行包，不能据此宣称 Windows/macOS 包内功能已通过；最终包的模块、UI、默认配置及运行时加载仍须在 Stage 3/5 验证。
+- **Stage 3** 仍需完整 Desktop/Web/Local、Windows/macOS、真实 Zotero 写入、安装升级与失败恢复回归。当前 mock Runner/Local、分类、Feedback/Rule Suggestions、历史复核与参数构造测试不替代这些验收。
+- 历史测试失败继续按逐项错误和断言签名核对，不作为来源扩展的新增回归；后续系统 Bug 收口仍需处理。任何新失败不得套用基线例外。
+
 MSI 安装前拒绝的已验证范围：保留 UpgradeCode，FindRelatedProducts 只检测、不移除旧产品；AppSearch 与 LaunchConditions 在 InstallInitialize 前执行，同 ProductCode 的不同 PackageCode 拒绝，原包修复和完整卸载保留。标准 Signature 空表与应用自有 HKCU 包标识属于同一 authoring 契约，不修改 Windows Installer 私有注册。既有 2.6.0/2.6.1 TEST ONLY 包的 SHA256、CAB、PackageCode、生成表及实际控制表已与当前源码对应；Guest 首装、Major Upgrade 静默/基本 UI 拒绝、同 ProductCode 替换拒绝、原包修复及手动卸载有真实证据。完整安装 GUI 和 MSP 技术路径未验证，MSP_PATH_UNVERIFIED、历史原子回滚 5/-1 → 1/5、失败恢复及 Signing/macOS/Notarization/Release 仍 BLOCKED，不代表全部升级入口安全。
 
 方案 B 的正常受控手动重装组件已有 unsigned TEST ONLY Guest 证据：预检与模拟确认/取消、未授权和过期计划拒绝通过；手动卸载、新装均退出 0，2.6.1 安装后旧/新 ProductState 为 -1/5，九类 owner、数据与备份哈希、Secret ACL、Doctor、Scheduler 的独立只读 audit 通过。正式 CLI 只返回需用户执行的手动计划，不自动卸载或安装。完整安装 GUI、失败恢复、MSP_PATH_UNVERIFIED、历史 MSI 原子回滚及 Signing/macOS/Notarization/Release 继续 BLOCKED；此记录不表示完整方案 B 或 Release 已通过。

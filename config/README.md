@@ -100,7 +100,7 @@ Hermes / Agent / Scheduler 只启动固定 launcher 的 `--run --scheduled-daily
   - mixed_biomedical_technical: 混合领域 (medical AI / bioinformatics / health education) -> 显式启用 PubMed/PMC + OpenAlex + RSS
   - unknown: 未知/信息不足 -> 仅 RSS，需人工确认
 - domain_options: 各领域的默认配置
-- override_enabled_sources: 覆盖启用的源列表（数组），设置后优先级高于领域默认配置
+- override_enabled_sources: 覆盖启用的源列表（数组），设置后优先级高于领域默认配置；空数组表示全部关闭，缺省或 null 才使用领域默认配置
 - require_manual_confirmation: 是否需要人工确认（boolean）
 
 **使用方式：**

@@ -207,6 +207,12 @@ node skills/paperecho-update/scripts/update.mjs --check --json
 
 ## 文献数据库与 API 配置
 
+### 来源组合与验收边界
+
+在 **Settings → 常用设置 → 文献数据库** 保存显式来源列表；全部取消勾选表示关闭全部检索来源，不会重新启用领域默认来源。配置中的 `override_enabled_sources` 缺省或为 `null` 时仍使用原有领域默认值；空数组 `[]` 表示全部关闭。只选择 PubMed/PMC 时不触发五个新增正式来源，各来源的配置和凭据独立保留。
+
+来源组合、分页、故障隔离及下游参数可通过本地 mock 验证，但不等于真实服务、真实 Zotero 或安装包已完成验收。Semantic Scholar 的真实成功搜索、Key 认证及 search/bulk 分页仍待发布前确认，匿名 429 仅按外部限流例外处理；完整跨平台与真实写入回归留待后续验收。详见[发布检查表](docs/release-checklist.md#v27-多来源扩展验收边界)。
+
 ### Semantic Scholar
 
 在 **Settings → 常用设置 → 文献数据库 → Semantic Scholar · 来源 API** 保存来源开关、查询、bulk/search 模式、请求/页数/结果上限和发表窗口，并按需配置可选 API Key。开关同步现有 Source Selection，保留其他来源。旧配置中已选择 Semantic Scholar 的场景仍沿用 bulk 布尔查询及查询分块补救逻辑；不另起重复检索，不改变其他来源的触发条件。OpenAlex 的 semantic rescue 仍使用 OpenAlex 自身接口，与本来源不是同一服务。
