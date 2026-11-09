@@ -68,12 +68,22 @@ function mapMatch(index, map, type, value, defaultReason) {
   };
 }
 
+function arxivBaseMatch(item,index) {
+  if(!(item.source==='arxiv'||item.source_platform==='arxiv'||item.arxiv_versions?.length))return null;
+  for(const [value,itemKey] of index.byArxiv || []) {
+    const previous=index.meta?.get(itemKey)?.identityItem || {arxiv:value};
+    if(isCompatibleLiteratureMatch(item,previous,'arxiv_base'))return mapMatch(index,index.byArxiv,'arxiv',value,'duplicate_by_arxiv_base');
+  }
+  return null;
+}
+
 export function findByIndex(item, index) {
   const fp = getFingerprints(item);
   const match = mapMatch(index, index.byDoi, "doi", fp.doi, "duplicate_by_doi")
     || mapMatch(index, index.byPmid, "pmid", fp.pmid, "duplicate_by_pmid")
     || mapMatch(index, index.byPmcid, "pmcid", fp.pmcid, "duplicate_by_pmcid")
     || mapMatch(index, index.byArxiv, "arxiv", fp.arxiv, "duplicate_by_arxiv")
+    || arxivBaseMatch(item,index)
     || (index.byOpenalex && mapMatch(index, index.byOpenalex, "openalex", fp.openalex, "duplicate_by_openalex"))
     || (index.byUrl && mapMatch(index, index.byUrl, "url", fp.url, "duplicate_by_url"))
     || mapMatch(index, index.byTitle, "title", fp.title, "duplicate_by_title_exact");

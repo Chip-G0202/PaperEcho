@@ -1,3 +1,4 @@
+import { fetchArxiv } from './arxiv_source.mjs';
 /**
  * Source selection and retrieval step.
  *
@@ -99,7 +100,7 @@ function expandedPrimarySources(sourceSelection, pubmedPmcConfig) {
 export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, pipeDir = "", profile = "weekly", sourceStateRoot = "", fetchers = {}, deferCommit = false }) {
   // Load source selection config
   const sourceSelection = loadSourceSelectionConfig({ root });
-  const { rssEnabled, pubmedEnabled, openalexEnabled, semanticScholarEnabled, crossrefEnabled, crossrefRescueEnabled, europePmcEnabled, europePmcRescueEnabled, manualConfirmationRequired } = resolveRetrievalPlan(sourceSelection);
+  const { rssEnabled, pubmedEnabled, openalexEnabled, semanticScholarEnabled, arxivEnabled, crossrefEnabled, crossrefRescueEnabled, europePmcEnabled, europePmcRescueEnabled, manualConfirmationRequired } = resolveRetrievalPlan(sourceSelection);
 
   const crossrefMailto = sourceSelection.retrieval.crossref.mailto;
   delete sourceSelection.retrieval.crossref.mailto; // Contact stays in its config owner, never business reports.
@@ -117,7 +118,7 @@ export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, p
   };
 
   // Load OpenAlex config if enabled
-  const openAlexCfg = (openalexEnabled || semanticScholarEnabled || crossrefEnabled) ? loadOpenAlexConfig({ root }) : null;
+  const openAlexCfg = (openalexEnabled || semanticScholarEnabled || crossrefEnabled || arxivEnabled) ? loadOpenAlexConfig({ root }) : null;
   const generalIntent = generalSearchIntent(openAlexCfg, sourceSelection, now);
   const biomedicalIntent = biomedicalSearchIntent(pubmedPmcConfig, sourceSelection);
   const domain = sourceSelection.research_domain;
@@ -156,16 +157,19 @@ export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, p
   const europePmcConfigured = sourceSelection.retrieval.europe_pmc.rescue_enabled === true;
   const europePmcTriggered = europePmcEnabled || europePmcRescueEnabled && biomedicalDomain && biomedicalIntent.expression
     && (biomedicalPrimary.length < threshold || sourceSelection.retrieval.europe_pmc.include_preprints === true);
-  const [crossref, europePmc] = await Promise.all([
+  const [crossref, europePmc, arxiv] = await Promise.all([
     crossrefTriggered
       ? Promise.resolve((crossrefEnabled ? fetchers.fetchCrossref || fetchCrossref : fetchers.fetchCrossrefRescue || fetchCrossrefRescue)(crossrefEnabled ? buildSearchIntent({query:sourceSelection.retrieval.crossref.query || openAlexCfg?.query || pubmedPmcConfig?.effective_query || pubmedPmcConfig?.query || '', dateRange:{from:isoDate(openAlexCfg?.filters?.from_publication_date),to:isoDate(openAlexCfg?.filters?.to_publication_date)}}) : generalIntent, { ...sourceSelection.retrieval.crossref, enabled: true, formal_source:crossrefEnabled, mailto:crossrefMailto }, { profile, stateRoot, now })).catch((error) => safeAdapterFailure("crossref", error))
       : Promise.resolve(disabledSource("crossref", crossrefRescueEnabled ? "not_triggered_sufficient_primary" : "not_enabled")),
     europePmcTriggered
       ? Promise.resolve((europePmcEnabled ? fetchers.fetchEuropePmc || fetchEuropePmc : fetchers.fetchEuropePmcRescue || fetchEuropePmcRescue)(europePmcEnabled ? buildSearchIntent({query:sourceSelection.retrieval.europe_pmc.query || pubmedPmcConfig?.effective_query || pubmedPmcConfig?.query || '',keywordGroups:sourceSelection.retrieval.europe_pmc.query ? null : pubmedPmcConfig?.keyword_groups,dateRange:{from:isoDate(sourceSelection.retrieval.europe_pmc.publication_from),to:isoDate(sourceSelection.retrieval.europe_pmc.publication_to)}}) : biomedicalIntent, { ...sourceSelection.retrieval.europe_pmc, enabled: true, formal_source:europePmcEnabled }, { profile, stateRoot, now })).catch((error) => safeAdapterFailure("europe_pmc", error))
       : Promise.resolve(disabledSource("europe_pmc", europePmcConfigured && !europePmcRescueEnabled ? "production_validation_required" : europePmcRescueEnabled ? "not_triggered_sufficient_primary" : "not_enabled")),
+    arxivEnabled
+      ? Promise.resolve((fetchers.fetchArxiv || fetchArxiv)(buildSearchIntent({query:sourceSelection.retrieval.arxiv.query || openAlexCfg?.query || pubmedPmcConfig?.effective_query || pubmedPmcConfig?.query || '',keywordGroups:sourceSelection.retrieval.arxiv.query ? null : openAlexCfg?.keyword_groups || pubmedPmcConfig?.keyword_groups,publicationTypes:[openAlexCfg?.filters?.type].filter(Boolean)}),{...sourceSelection.retrieval.arxiv,enabled:true},{root,profile,stateRoot,now})).catch(error=>safeAdapterFailure('arxiv',error))
+      : Promise.resolve(disabledSource('arxiv','not_enabled')),
   ]);
 
-  const retrievalItems = [...rss.items, ...db.items, ...openalex.items, ...semanticScholar.items, ...crossref.items, ...europePmc.items];
+  const retrievalItems = [...rss.items, ...db.items, ...openalex.items, ...semanticScholar.items, ...crossref.items, ...europePmc.items, ...arxiv.items];
   const retrievalMerged = dedupWithDiagnostics(retrievalItems).items;
   const healthResults = {
     ...(rssEnabled ? { rss: { ...rss, metrics: compactMetrics("rss", rss) } } : {}),
@@ -178,6 +182,7 @@ export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, p
     ...(semanticScholarEnabled ? { semantic_scholar: semanticScholar } : {}),
     crossref,
     europe_pmc: europePmc,
+    ...(arxivEnabled ? {arxiv} : {}),
   };
   const retrievalHealth = {
     ...buildRetrievalSufficiencySummary(healthResults, retrievalMerged, {
@@ -195,22 +200,22 @@ export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, p
   let retrievalTransaction = null;
   if (pipeDir) {
     retrievalAuditPath = path.join(pipeDir, "retrieval_audit.json");
-    const sourceAudits = [...(rss.audit || []), ...(db.audit || []), ...(openalex.audit || []), ...(semanticScholar.audit || []), ...(crossref.audit || []), ...(europePmc.audit || [])];
+    const sourceAudits = [...(rss.audit || []), ...(db.audit || []), ...(openalex.audit || []), ...(semanticScholar.audit || []), ...(crossref.audit || []), ...(europePmc.audit || []), ...(arxiv.audit || [])];
     const artifact = {
       schemaVersion: RETRIEVAL_AUDIT_SCHEMA_VERSION,
       profile,
       generatedAt: new Date(now).toISOString(),
-      complete: rss.failed.length === 0 && db.failed.length === 0 && openalex.failed.length === 0 && semanticScholar.failed.length === 0 && crossref.failed.length === 0 && europePmc.failed.length === 0
+      complete: rss.failed.length === 0 && db.failed.length === 0 && openalex.failed.length === 0 && semanticScholar.failed.length === 0 && crossref.failed.length === 0 && europePmc.failed.length === 0 && arxiv.failed.length === 0
         && sourceAudits.every((entry) => entry.complete === true),
       sources: sourceAudits,
-      candidateCounts: { rss: rss.items.length, pubmedPmc: db.items.length, openalex: openalex.items.length, semanticScholar: semanticScholar.items.length, crossref: crossref.items.length, europePmc: europePmc.items.length },
-      candidates: { rss: rss.items, pubmedPmc: db.items, openalex: openalex.items, semanticScholar: semanticScholar.items, crossref: crossref.items, europePmc: europePmc.items },
+      candidateCounts: { rss: rss.items.length, pubmedPmc: db.items.length, openalex: openalex.items.length, semanticScholar: semanticScholar.items.length, crossref: crossref.items.length, europePmc: europePmc.items.length, arxiv:arxiv.items.length },
+      candidates: { rss: rss.items, pubmedPmc: db.items, openalex: openalex.items, semanticScholar: semanticScholar.items, crossref: crossref.items, europePmc: europePmc.items, arxiv:arxiv.items },
       retrievalHealth,
     };
     retrievalTransaction = {
       artifactPath: retrievalAuditPath,
       artifact,
-      stateUpdates: [...(rss.stateUpdates || []), ...(db.stateUpdates || []), ...(openalex.stateUpdates || []), ...(semanticScholar.stateUpdates || []), ...(crossref.stateUpdates || []), ...(europePmc.stateUpdates || [])],
+      stateUpdates: [...(rss.stateUpdates || []), ...(db.stateUpdates || []), ...(openalex.stateUpdates || []), ...(semanticScholar.stateUpdates || []), ...(crossref.stateUpdates || []), ...(europePmc.stateUpdates || []), ...(arxiv.stateUpdates || [])],
     };
     if (!deferCommit) await commitRetrievalTransaction(retrievalTransaction);
   }
@@ -284,6 +289,7 @@ export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, p
         degraded: europePmc.failed.length > 0,
         warningsCount: 0,
       },
+      {name:'arxiv',enabled:arxivEnabled,itemsCollectedCount:arxiv.items.length,enteredPreDedupCollection:arxiv.items.length>0,skippedReason:arxivEnabled?null:'not_enabled',failureReason:arxiv.failed.length?'partial_failure':null,degraded:arxiv.failed.length>0,warningsCount:arxiv.audit?.at(-1)?.warnings?.length || 0},
     ],
     preDedupItemsCount: retrievalItems.length,
   });
@@ -297,9 +303,10 @@ export async function runSourceSelectionAndFetch({ root, pubmedPmcConfig, now, p
     semanticScholar,
     crossref,
     europePmc,
+    arxiv,
     retrievalHealth,
     retrievalAuditPath,
     retrievalTransaction,
-    healthObservations: sourceHealthObservations([...(rss.stateUpdates || []), ...(db.stateUpdates || []), ...(openalex.stateUpdates || []), ...(semanticScholar.stateUpdates || []), ...(crossref.stateUpdates || []), ...(europePmc.stateUpdates || [])]),
+    healthObservations: sourceHealthObservations([...(rss.stateUpdates || []), ...(db.stateUpdates || []), ...(openalex.stateUpdates || []), ...(semanticScholar.stateUpdates || []), ...(crossref.stateUpdates || []), ...(europePmc.stateUpdates || []), ...(arxiv.stateUpdates || [])]),
   };
 }

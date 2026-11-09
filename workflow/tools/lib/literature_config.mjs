@@ -201,6 +201,7 @@ export function resolveRetrievalPlan(sourceSelection) {
     pubmedEnabled: enabled.includes("pubmed_pmc"),
     openalexEnabled: enabled.includes("openalex"),
     semanticScholarEnabled: enabled.includes("semantic_scholar"),
+    arxivEnabled: enabled.includes("arxiv") && sourceSelection?.retrieval?.arxiv?.enabled !== false,
     crossrefEnabled: enabled.includes("crossref"),
     crossrefRescueEnabled: sourceSelection?.retrieval?.crossref?.rescue_enabled === true,
     europePmcEnabled: enabled.includes("europe_pmc") && sourceSelection?.retrieval?.europe_pmc?.enabled !== false,
@@ -421,7 +422,7 @@ const VALID_DOMAINS = [
   "unknown",
 ];
 
-const VALID_SOURCES = ["rss", "pubmed_pmc", "openalex", "semantic_scholar", "crossref", "europe_pmc"];
+const VALID_SOURCES = ["rss", "pubmed_pmc", "openalex", "semantic_scholar", "crossref", "europe_pmc", "arxiv"];
 
 export function loadSourceSelectionConfig({ root, sourceConfig } = {}) {
   const filePath = configPath(root, "source_selection.json");
@@ -492,6 +493,18 @@ export function loadSourceSelectionConfig({ root, sourceConfig } = {}) {
         rescue_enabled: config.retrieval?.crossref?.enabled !== false && config.retrieval?.crossref?.rescue_enabled === true,
         request_budget: safePositiveInteger(config.retrieval?.crossref?.request_budget, 4, warnings, "retrieval.crossref.request_budget"),
         query_budget: safePositiveInteger(config.retrieval?.crossref?.query_budget, 3, warnings, "retrieval.crossref.query_budget"),
+      },
+      arxiv: {
+        enabled: config.retrieval?.arxiv?.enabled ?? enabledSources.includes('arxiv'),
+        query: typeof config.retrieval?.arxiv?.query === 'string' ? config.retrieval.arxiv.query : '',
+        per_page: config.retrieval?.arxiv?.per_page ?? 25,
+        request_budget: config.retrieval?.arxiv?.request_budget ?? 5,
+        max_pages: config.retrieval?.arxiv?.max_pages ?? 6,
+        max_results: config.retrieval?.arxiv?.max_results ?? 500,
+        days_back: config.retrieval?.arxiv?.days_back ?? 10,
+        overlap_days: config.retrieval?.arxiv?.overlap_days ?? 2,
+        update_checks_enabled: config.retrieval?.arxiv?.update_checks_enabled !== false,
+        update_id_limit: config.retrieval?.arxiv?.update_id_limit ?? 10,
       },
       europe_pmc: {
         enabled: config.retrieval?.europe_pmc?.enabled ?? enabledSources.includes('europe_pmc'),

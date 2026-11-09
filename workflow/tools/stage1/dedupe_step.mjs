@@ -42,11 +42,17 @@ export function dedupWithDiagnostics(items = []) {
     if ((!kept.europe_pmc_source || !kept.europe_pmc_id) && item.europe_pmc_source && item.europe_pmc_id) {
       kept.europe_pmc_source = item.europe_pmc_source; kept.europe_pmc_id = item.europe_pmc_id;
     }
+    const versions=[...(kept.arxiv_versions || []),...(item.arxiv_versions || [])];
+    if(versions.length)for(const record of [kept,item]) {
+      const id=getLiteratureDedupeFingerprints(record).arxiv,match=id.match(/v([1-9]\d*)$/);
+      if(match&&!record.arxiv_versions?.length)versions.push({id,version:Number(match[1]),title:record.title,abstract:record.abstract || '',authors:record.authors || '',published_doi:getLiteratureDedupeFingerprints(record).doi,source:record.source || record.source_platform || ''});
+    }
+    if(versions.length)kept.arxiv_versions=[...new Map(versions.map(version=>[hashText(JSON.stringify(version)),version])).values()];
     if (!kept.version_metadata && item.version_metadata) kept.version_metadata = item.version_metadata;
     const pairs = [...(kept.europe_pmc_identifiers || []), ...(item.europe_pmc_identifiers || [])];
     if (pairs.length) kept.europe_pmc_identifiers = [...new Map(pairs.map(row => [JSON.stringify([row.source,row.id]),row])).values()];
     const fp = getLiteratureDedupeFingerprints(item);
-    for (const field of ['doi', 'pmid', 'pmcid', 'arxiv']) if (!kept[field] && fp[field]) kept[field] = item[field] || fp[field];
+    for (const field of ['doi', 'pmid', 'pmcid', 'arxiv']) if (!kept[field] && fp[field]) { if(field==='doi' && kept.source==='arxiv') {kept.published_doi ||= fp[field];} else kept[field] = item[field] || fp[field]; }
     for (const field of ['openalex_id', 'semantic_scholar_id', 'corpus_id', 'version_number']) if (!kept[field] && item[field]) kept[field] = item[field];
   }
   for (const [sourceIndex, item] of items.entries()) {

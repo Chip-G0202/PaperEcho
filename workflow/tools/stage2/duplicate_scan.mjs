@@ -152,7 +152,7 @@ function fingerprintsMatch(candidate, liveItem, match) {
   if (match.type === "doi") return Boolean(candidateFp.doi && liveFp.doi && candidateFp.doi === liveFp.doi);
   if (match.type === "pmid") return Boolean(candidateFp.pmid && liveFp.pmid && candidateFp.pmid === liveFp.pmid);
   if (match.type === "pmcid") return Boolean(candidateFp.pmcid && liveFp.pmcid && candidateFp.pmcid === liveFp.pmcid);
-  if (match.type === "arxiv") return Boolean(candidateFp.arxiv && liveFp.arxiv && candidateFp.arxiv === liveFp.arxiv);
+  if (match.type === "arxiv") return Boolean(candidateFp.arxiv && liveFp.arxiv && (candidateFp.arxiv === liveFp.arxiv || isCompatibleLiteratureMatch(candidate,liveItem,'arxiv_base')));
   if (match.type === "openalex") return Boolean(candidateFp.openalex && liveFp.openalex && candidateFp.openalex === liveFp.openalex);
   if (match.type === "url") return Boolean(candidateFp.url && liveFp.url && candidateFp.url === liveFp.url);
   if (match.type === "title") return Boolean(candidateFp.title && liveFp.title && candidateFp.title === liveFp.title);
@@ -212,7 +212,7 @@ export async function findExistingByExactFields(item, { mcpToolCall, zoteroBacke
       if (target.doi && hitFp.doi && target.doi === hitFp.doi && isCompatibleLiteratureMatch(item, hit, "doi")) return hit?.key || null;
       if (target.pmid && hitFp.pmid && target.pmid === hitFp.pmid && isCompatibleLiteratureMatch(item, hit, "pmid")) return hit?.key || null;
       if (target.pmcid && hitFp.pmcid && target.pmcid === hitFp.pmcid && isCompatibleLiteratureMatch(item, hit, "pmcid")) return hit?.key || null;
-      if (target.arxiv && hitFp.arxiv && target.arxiv === hitFp.arxiv && isCompatibleLiteratureMatch(item, hit, "arxiv")) return hit?.key || null;
+      if (target.arxiv && hitFp.arxiv && (target.arxiv === hitFp.arxiv || isCompatibleLiteratureMatch(item,hit,"arxiv_base")) && isCompatibleLiteratureMatch(item, hit, "arxiv")) return hit?.key || null;
       if (target.openalex && hitFp.openalex && target.openalex === hitFp.openalex && isCompatibleLiteratureMatch(item, hit, "openalex")) return hit?.key || null;
       if (target.url && hitFp.url && target.url === hitFp.url && isCompatibleLiteratureMatch(item, hit, "url")) return hit?.key || null;
       if (target.title && hitFp.title && target.title === hitFp.title && isCompatibleLiteratureMatch(item, hit, "title")) return hit?.key || null;

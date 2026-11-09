@@ -207,6 +207,26 @@ node skills/paperecho-update/scripts/update.mjs --check --json
 
 ## 文献数据库与 API 配置
 
+### arXiv
+
+在 **Settings → 常用设置 → 文献数据库 → arXiv · 来源 API** 保存开关、普通研究词/布尔表达式、请求/页数/结果上限和有界更新检查设置。没有 Key 输入框；关闭后不触发 arXiv 请求，其他来源选择保持不变。连接测试只查询一个固定公开词、最多一条元数据，共用真实检索的限流协调，不启动科研/Zotero流程或推进检索水位。
+
+政策核验：**2026-11-09**。[官方 API 手册](https://info.arxiv.org/help/api/user-manual.html)、[使用政策](https://info.arxiv.org/help/api/tou.html)、[批量访问说明](https://info.arxiv.org/help/bulk_data.html)。传统 API 无需 Key，端点为 `https://export.arxiv.org/api/query`，返回 **Atom 1.0 XML**。PaperEcho 复用现有 XML 库，校验结构和命名空间，拒绝 DTD、自定义实体和错误 feed；标题/摘要均作为不可信普通文本处理。
+
+共享研究词解析后映射为 `all:"term"` 及官方 AND/OR/ANDNOT 分组，安全编码空格、引号等字符。此设置接受普通词、短语和 AND/OR/NOT，不直接透传 PubMed/MeSH、原生字段前缀或通配符；不能等价映射的字段/否定表达式拒绝请求并报告限制。无法映射的文献类型过滤会在 audit 中明确提示；arXiv 候选为预印本，不代表同行评议结果。
+
+使用 start/max_results 和 OpenSearch totalResults/startIndex 校验分页；默认25条/页，保守上限100（官方切片上限2000），默认任务5请求、6页、500结果，更新检查与重试共享预算。空/异常页、重复页、偏移不一致或达到预算而未完成时报告失败，不推进成功提交水位。
+
+官方政策要求受控机器整体**每三秒最多一次、单连接**。本来源的搜索、分页、更新和连接测试在进程内串行，并通过同一 source_state/request-control/arxiv.json 的文件锁与持久冷却时间协调共享数据根的独立进程；锁覆盖响应体读取及失败路径，从请求完成后再等待至少三秒。403/其他不可重试错误停止，429/503/5xx/网络异常最多重试三次，仍计入请求预算并尊重 Retry-After；较长冷却直接中止本次任务，不反复尝试。进程内最多四个在途/排队请求，队列满时拒绝新请求；队列等待有界，可取消；不会并发绕过限制。
+
+协调范围是同一本地文件系统、相同已解析 source_state 路径的 PaperEcho 实例。自定义不同状态根、其他工作区/客户端、arXiv RSS 或跨机器调用不在该协调域内；不要并发使用这些访问路径，需由操作者统一节流。不能将此实现宣传成跨机器全局限流。不要删除冷却文件或强行移除活跃锁以绕过政策。
+
+published 是初版提交时间，updated 是版本更新时间。官方 submittedDate 支持 GMT 分钟粒度过滤；lastUpdatedDate 是排序选项，**不是精确更新日期过滤器**。正式增量固定 submittedDate 窗口，默认首次回看10天、重叠2天；另轮查最多10个已知基础 ID（可调至25）并检查最多一页按 lastUpdatedDate 倒序的近期结果。现有 SourceState 最多保留1000个已知版本的摘要，轮转检查，不建立新数据库。水位仅表示已完成提交窗口及本次有限检查，不表示全量更新同步；旧论文更新可能因预算、轮查范围、服务排序变化或状态摘要淘汰而漏检。失败/取消/未完整分页保留旧成功状态；大范围元数据同步应使用官方 OAI-PMH，本批不实现。
+
+保留新旧 arXiv ID、基础 ID、v1/v2等版本、entry.id、published/updated、分类、primary_category、journal_ref 和版本元数据快照。同一基础 ID 的已发现版本关联去重，当前元数据选本次最高版本，其他版本快照仍保留；跨运行版本变化和元数据变化写入 audit，不静默改写旧版本历史或自动更新既有 Zotero 条目。此前来源中已有的带版本 arXiv 标识保持原样，附加基础 ID 别名只在涉及正式 arXiv 候选时用于关联，不改变索引 schema。正式发表 DOI 保存为 published_doi 关系，不把它直接用作预印本主 DOI；与正式出版物保守分离，可靠标识冲突时不合并。
+
+元数据检索不包含 PDF/源文件下载，也不代表拥有全文转载许可；请遵守各篇论文的版权/许可并链接 arXiv 摘要页。本批不提供 OAI-PMH全库同步或批量全文抓取。真实烟测若遇服务限流/不可用，会停止并明确记录外部验证限制。
+
 ### Europe PMC
 
 在 **Settings → 常用设置 → 文献数据库 → Europe PMC · 来源 API** 启用来源，配置查询、是否包含预印本、每页/请求/结果上限及更新发现窗口。查询留空使用既有研究检索词和关键词组；开关同步 Source Selection 并保留其他来源。显式关闭后不再调用 Europe PMC，正式来源不会再重复执行同一 rescue Adapter。旧配置未显式设置正式来源时保留已有 rescue 和验证 gate。其余 PubMed、OpenAlex、Crossref 行为不变。

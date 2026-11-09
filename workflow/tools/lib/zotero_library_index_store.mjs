@@ -500,9 +500,11 @@ export async function updateSharedLiteratureRecordState(filePath, updates = [], 
 
 export function findLiteratureRecord(index = {}, item = {}, presence = "") {
   const candidate = getZoteroIndexFingerprints(item);
+  const arxivLookup=Boolean(candidate.arxiv&&(item.source==='arxiv'||item.source_platform==='arxiv'||item.arxiv_versions?.length));
   for (const record of Object.values(index.records || {})) {
     if (presence && !record.presence?.[presence]) continue;
     if (LITERATURE_IDENTITY_PRIORITY.some((type) => candidate[type] && candidate[type] === record.identity?.[type] && isCompatibleLiteratureMatch(item, record.identity, type))) return record;
+    if (arxivLookup && record.identity?.arxiv && isCompatibleLiteratureMatch(item,record.identity,'arxiv_base')) return record;
   }
   return null;
 }

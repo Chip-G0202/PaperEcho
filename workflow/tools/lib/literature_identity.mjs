@@ -60,6 +60,11 @@ export function europePmcIdentityKeys(item = {}) {
   return [...new Set(pairs.filter(row => row?.source && row?.id).map(row => `europe_pmc:${encodeURIComponent(normalizeValue(row.source))}:${encodeURIComponent(normalizeValue(row.id))}`))];
 }
 
+export function arxivBaseIdentifier(value) {
+  const id=normalizeLiteratureIdentifier('arxiv',value);
+  return /^(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z-]+)?\/\d{7})(?:v[1-9]\d*)?$/.test(id) ? id.replace(/v\d+$/,'') : '';
+}
+
 export function getLiteratureIdentityKeys(item = {}) {
   const fingerprints = getLiteratureDedupeFingerprints(item);
   const keys = LITERATURE_IDENTITY_PRIORITY
@@ -69,12 +74,21 @@ export function getLiteratureIdentityKeys(item = {}) {
   for (const [type, value] of [['semantic_scholar', item.semantic_scholar_id], ['corpus', item.corpus_id]]) {
     if (value) keys.push(`${type}:${normalizeValue(value)}`);
   }
+  const arxivBase=arxivBaseIdentifier(fingerprints.arxiv);
+  if(arxivBase) keys.push(`arxiv_base:${arxivBase}`);
   keys.push(...europePmcIdentityKeys(item));
   return keys;
 }
 
 export function isCompatibleLiteratureMatch(left = {}, right = {}, type = 'title') {
   const a = getLiteratureDedupeFingerprints(left), b = getLiteratureDedupeFingerprints(right);
+  const formalArxiv=item=>item.source==='arxiv'||item.source_platform==='arxiv'||Array.isArray(item.arxiv_versions)&&item.arxiv_versions.length>0;
+  const preprint=formalArxiv(left)?left:formalArxiv(right)?right:null,other=preprint===left?right:left;
+  if(preprint&&!formalArxiv(other)&&other.is_preprint!==true&&(other.is_preprint===false||getLiteratureDedupeFingerprints(other).doi))return false;
+  if(type==='arxiv_base') {
+    if(!preprint||!arxivBaseIdentifier(a.arxiv)||arxivBaseIdentifier(a.arxiv)!==arxivBaseIdentifier(b.arxiv))return false;
+    return ['doi','pmid','pmcid'].every(field=>!a[field]||!b[field]||a[field]===b[field]);
+  }
   const strong = LITERATURE_IDENTITY_PRIORITY.slice(0, -2);
   const rank = strong.indexOf(type);
   for (const field of rank < 0 ? strong : strong.slice(0, rank)) {

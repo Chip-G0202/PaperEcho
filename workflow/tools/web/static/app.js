@@ -40,7 +40,7 @@ const settingGroups = [
   ['connections', '通知与推送', ['Zotero', 'Notifications', 'Credentials']],
 ];
 const settingViews = {
-  common: [['databases', '文献数据库', ['Sources', 'Source APIs', 'Crossref API', 'Europe PMC API']], ['rss', 'RSS 订阅', ['Sources', 'RSS']], ['period', '检索周期', ['General', 'Search']]],
+  common: [['databases', '文献数据库', ['Sources', 'Source APIs', 'Crossref API', 'Europe PMC API', 'arXiv API']], ['rss', 'RSS 订阅', ['Sources', 'RSS']], ['period', '检索周期', ['General', 'Search']]],
   review: [['ai', 'AI 功能配置', ['Models', 'Ranking / Review']]],
   runtime: [['path', '运行路径', ['Runtime']]],
   automation: [['radar', '自动化', ['Radar', 'Weekly', 'Integrity']]],
@@ -803,7 +803,7 @@ function settingControl(setting) {
   let input;
   if (setting.id === 'sources.override') {
     input = el('fieldset', undefined, 'setting-options source-options'); input.append(el('legend', setting.description));
-    const labels = { rss: '启用 RSS 期刊订阅', pubmed_pmc: 'PubMed / PMC', openalex: 'OpenAlex', semantic_scholar: 'Semantic Scholar', crossref: 'Crossref', europe_pmc: 'Europe PMC' };
+    const labels = { rss: '启用 RSS 期刊订阅', pubmed_pmc: 'PubMed / PMC', openalex: 'OpenAlex', semantic_scholar: 'Semantic Scholar', crossref: 'Crossref', europe_pmc: 'Europe PMC', arxiv: 'arXiv' };
     const shown = setting.optionScope === 'rss' ? ['rss'] : setting.validation.values.filter((value) => value !== 'rss');
     const preserved = (setting.value || []).filter((value) => !shown.includes(value));
     for (const value of shown) { const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.value = value; checkbox.checked = (setting.value || []).includes(value); input.append(label(labels[value] || value, checkbox)); }
@@ -1033,6 +1033,13 @@ function europePmcSettingUpdates(updates, sourceEntry, available = true) {
     return [...updates,{id:'sources.override',value:[...sources]}];
   }
   return selection && !enabled ? [...updates,{id:'europe_pmc.enabled',value:selection.value.includes('europe_pmc')}] : updates;
+}
+
+function arxivSettingUpdates(updates,sourceEntry,available=true) {
+  if(!available)return updates;
+  const enabled=updates.find(row=>row.id==='arxiv.enabled'),selection=updates.find(row=>row.id==='sources.override');
+  if(enabled&&!selection){const sources=new Set(sourceEntry?.value || []);if(enabled.value)sources.add('arxiv');else sources.delete('arxiv');return [...updates,{id:'sources.override',value:[...sources]}];}
+  return selection&&!enabled?[...updates,{id:'arxiv.enabled',value:selection.value.includes('arxiv')}]:updates;
 }
 
 async function settings(group = settingsGroup, view = settingsView) {
@@ -1333,11 +1340,17 @@ async function settings(group = settingsGroup, view = settingsView) {
     return;
   }
   for (const group of active[2]) {
-    const groupTitle = group === 'Europe PMC API' ? 'Europe PMC · 来源 API' : group === 'Crossref API' ? 'Crossref · 来源 API' : group === 'Source APIs' ? 'OpenAlex · 来源 API' : group === 'Sources' && settingsView === 'rss' ? 'RSS 订阅状态' : settingGroupNames[group];
+    const groupTitle = group === 'arXiv API' ? 'arXiv · 来源 API' : group === 'Europe PMC API' ? 'Europe PMC · 来源 API' : group === 'Crossref API' ? 'Crossref · 来源 API' : group === 'Source APIs' ? 'OpenAlex · 来源 API' : group === 'Sources' && settingsView === 'rss' ? 'RSS 订阅状态' : settingGroupNames[group];
     const section = el('section', undefined, 'settings-section section'); section.append(el('h3', groupTitle, 'section-header'));
     let entries = data.filter((entry) => entry.category === group && visibleSetting(entry));
     const sourceEntry = data.find(row => row.id === 'sources.override');
-    if (group === 'Europe PMC API') {
+    if(group==='arXiv API') {
+      appendSettingsControls(section,entries,'arXiv','保存 arXiv',['arxiv.enabled'],{mapUpdates:updates=>arxivSettingUpdates(updates,sourceEntry),refresh:render});
+      const help=el('a','arXiv 官方 API 文档');help.href='https://info.arxiv.org/help/api/user-manual.html';help.target='_blank';help.rel='noopener noreferrer';section.append(help);
+      section.append(el('p','无需 Key；Atom 元数据检索。至少每三秒一次、单连接；本实例共享请求控制，独立数据根/外部客户端须另行协调。提交窗口不等于完整版本同步；已知 ID 轮查和最新更新首页检查有界。429/503 按 Retry-After 退避或停止。','meta'));
+      const result=el('p','尚未测试连接。','meta');result.setAttribute('aria-live','polite');
+      section.append(button('测试 arXiv 连接',async()=>{const response=await api('/api/sources/arxiv/test',{});result.textContent=response.message;}),result);
+    } else if (group === 'Europe PMC API') {
       appendSettingsControls(section,entries,'Europe PMC','保存 Europe PMC',['europe_pmc.enabled'],{mapUpdates:updates=>europePmcSettingUpdates(updates,sourceEntry),refresh:render});
       const help=el('a','Europe PMC 官方 REST 文档');help.href='https://europepmc.org/RestfulWebService';help.target='_blank';help.rel='noopener noreferrer';section.append(help);
       section.append(el('p','公开检索无需 Key。包含 PubMed、PMC、预印本等记录；统一去重后进入既有工作流。按数据库更新/新收录日期增量发现，不等同发表日期。客户端保守串行请求，429/503 按 Retry-After 有界退避。','meta'));
@@ -1363,7 +1376,7 @@ async function settings(group = settingsGroup, view = settingsView) {
         finally { test.disabled = false; }
       });
       section.append(test, result);
-    } else appendSettingsControls(section, entries, groupTitle, '保存本组', [], group === 'Sources' && settingsView === 'databases' ? { mapUpdates:updates => europePmcSettingUpdates(crossrefSettingUpdates(openAlexSettingUpdates(updates, sourceEntry), sourceEntry, data.some(row=>row.id==='crossref.enabled')),sourceEntry,data.some(row=>row.id==='europe_pmc.enabled')), refresh:render } : {});
+    } else appendSettingsControls(section, entries, groupTitle, '保存本组', [], group === 'Sources' && settingsView === 'databases' ? { mapUpdates:updates => arxivSettingUpdates(europePmcSettingUpdates(crossrefSettingUpdates(openAlexSettingUpdates(updates, sourceEntry), sourceEntry, data.some(row=>row.id==='crossref.enabled')),sourceEntry,data.some(row=>row.id==='europe_pmc.enabled')),sourceEntry,data.some(row=>row.id==='arxiv.enabled')), refresh:render } : {});
     if (group === 'Credentials') {
       section.append(el('p', '凭据是敏感操作，仍需逐项明确替换或清除；原值永不回显。', 'meta'));
       for (const item of credentials.filter((entry) => !['PAPERECHO_MODEL_API_KEY', 'ZOTERO_API_KEY', 'TITLE_TRANSLATION_API_KEY', 'PREFERENCE_LEARNING_API_KEY'].includes(entry.id))) appendCredentialEditor(section, item);
