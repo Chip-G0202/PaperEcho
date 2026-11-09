@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "PaperEcho 只读桥接",
+    "description": "可选查询原生 PaperEcho 的可用性、任务状态与报告汇总数量，不执行科研任务或改写数据。"
+  }
+}

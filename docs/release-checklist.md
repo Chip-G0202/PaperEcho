@@ -1,5 +1,14 @@
 # Public Release Checklist
 
+## v2.7 DSH 可选插件验收边界
+
+`integrations/dsh-cordis` 是独立 Host-only npm + Cordis bundle，通过 `paperecho_inspect` 查询原生 Control Center 协议1的可用性、运行状态和已有汇总数量；不执行任务、不改配置、不读取 Secret，不引入 Runner、调度器、数据库或新监听端口。默认关闭只读授权，所有行为均由现有原生 owner 承担。配置、locale、icon 和工具注册依据 DSH `0.2.2-rc.1` 导出规范及安装包内实际接口核验，不宣称兼容未核对的 Host 版本。
+
+- 包结构、YAML patch、真实 npm 打包/隔离离线安装及导入、参数/端点限制、输出最小化、超时取消、注册冲突和 effect 清理已由本地测试覆盖。原生 API 测试仅使用合成服务/数据，不接触生产科研或 Zotero。
+- 无 DSH、插件启用、停用/卸载三态属于 **Mock Cordis 生命周期验证**；不等同真实 Host 安装和策略执行。没有修改用户 profile、安装全局包或注册真实系统定时任务。
+- **Stage 3/5 待验证**：在另行授权的实际 DSH 环境通过 `install_bundle` 或官方 CLI 安装，检查 `application` 和 warnings，确认 Host 对原始工具 Schema/输出及权限策略的接纳，实际执行只读查询和受限失败，再验证停用、重启、重新启用及卸载清理；检查中英文 metadata/icon 显示与跨平台行为。还需验证真实 Host 异常退出及与原生三路径、已有调度和 Zotero 的互不干扰。
+- 未提供执行、写入或任务恢复工具是本版安全边界；这些操作继续由 PaperEcho 原生界面/受控 launcher 承担，不得为了真实 Host 验收而通过插件绕过原有确认。
+
 ## v2.7 多来源扩展验收边界
 
 Stage 1H 的代码集成验收与外部真实服务验收分开记录。来源组合测试覆盖 PubMed/PMC、OpenAlex、Crossref、Europe PMC、arXiv、Semantic Scholar；全部关闭、单来源、多来源、完成顺序、重复结果、部分失败、取消和状态提交使用合成数据。来源开关、Settings/SecretService、标识去重、版本关系、分类、复核展示及 Zotero 参数构造沿用现有 owner，不代表真实写入已验收。

@@ -205,6 +205,12 @@ node skills/paperecho-update/scripts/update.mjs --check --json
 
 只有明确需要部署且检查结果为 `safeToApply=true` 时，才将 `--check` 改为 `--apply`。此命令用于源码 / 工作流部署更新，不替代桌面安装包的安装与升级流程。
 
+## 可选 DSH 接入
+
+[独立 Cordis 插件包](integrations/dsh-cordis/README.md) 为 DSH 提供 PaperEcho 可用性、任务状态和已有报告汇总数量的只读查询。它复用原生 Control Center API，不替代原生软件、Runner、调度或 Zotero；无 DSH 时保持原有运行方式。默认未授权读取，不会自动联网；仅由操作者明确配置后启用本地查询，不暴露执行任务、配置修改或凭据读取能力。
+
+本地包安装性、Mock 启停三态及原生 HTTP 路由夹具已验证；真实 DSH 安装、权限策略、图标显示和三态仍未验证。安装/停启/卸载必须走 DSH 正式管理入口，不手改现有 profile；具体版本、命令和权限边界见插件说明。
+
 ## 文献数据库与 API 配置
 
 ### 来源组合与验收边界

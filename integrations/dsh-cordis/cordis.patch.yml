@@ -1,0 +1,7 @@
+- insert:
+    - id: paperecho-readonly
+      name: '@paperecho/dsh-cordis'
+      config:
+        endpoint: http://127.0.0.1:8765
+        allowReadAccess: false
+        timeoutMs: 5000
