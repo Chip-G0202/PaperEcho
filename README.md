@@ -207,6 +207,22 @@ node skills/paperecho-update/scripts/update.mjs --check --json
 
 ## 文献数据库与 API 配置
 
+### Semantic Scholar
+
+在 **Settings → 常用设置 → 文献数据库 → Semantic Scholar · 来源 API** 保存来源开关、查询、bulk/search 模式、请求/页数/结果上限和发表窗口，并按需配置可选 API Key。开关同步现有 Source Selection，保留其他来源。旧配置中已选择 Semantic Scholar 的场景仍沿用 bulk 布尔查询及查询分块补救逻辑；不另起重复检索，不改变其他来源的触发条件。OpenAlex 的 semantic rescue 仍使用 OpenAlex 自身接口，与本来源不是同一服务。
+
+政策核验：**2026-11-09**。[官网及官方 Key 申请入口](https://www.semanticscholar.org/product/api)、[官方教程](https://www.semanticscholar.org/product/api/tutorial)、[Academic Graph API 文档](https://api.semanticscholar.org/api-docs/)。多数端点允许匿名访问，匿名额度属于所有匿名用户共享的服务池，不是每个用户独享1000 RPS。独立 Key 的初始速率通常为跨端点 **1 RPS**，实际限制/权限以服务响应为准；不承诺无限量、不申请账户/Key、不升级或购买服务。
+
+客户端对本进程内所有 Semantic Scholar 检索/补救/连接测试共用一个串行请求控制器，从响应体处理完成后至少等待约一秒；最多四个在途/排队请求，可取消且满队列拒绝新请求。401 表示认证失败、403 表示权限或访问限制，均停止且不会静默降级匿名；429/5xx/网络错误有界重试并尊重 Retry-After，重试也计入预算，持续限流或长冷却中止。匿名访问采用同样保守节奏，仍可能受共享池流量影响。独立 Runner/Web 进程、其他实例及机器不共享这一内存限流状态，应避免并发调用并由操作者统一协调；本批不宣称实现跨进程/机器全局配额。
+
+`search` 是纯文本相关性检索，使用 offset/limit（每页最多100），只能取得前1000条；不支持特殊布尔/字段/精确短语语法。选择此模式时，不能等价表示的表达式会拒绝请求并提示改用 bulk；连字符转空格的官方限制会在 audit 中明确记录。`bulk` 是基础元数据检索，复用原布尔编译和长查询分块，使用返回 token 继续分页，没有相同的相关性排序含义。bulk 单次最多返回1000条，不能用 search 的 limit 控制 batch 大小；本地结果/页数/HTTP预算仍严格限制，截断视为未完成，不推进水位。没有自动从一种模式降级为另一种模式。指定 ID 的 paper batch 是另一个接口，本批不额外开发批量补齐、引文图谱或推荐系统。
+
+只请求论文标识、必要元数据及开放获取链接，不请求引用图谱、嵌套文献或全文。paperId 与 corpusId/CorpusId 是两个不同标识，分别保留；DOI、PubMed、PubMedCentral、ArXiv 外部标识进入既有规范化、可靠别名桥接与跨库去重，不按近似标题激进合并。保留日期精度、文献类型、预印本标记及开放获取来源；缺失日期但有年份时仅保留年份，不编造具体月日。
+
+正式增量使用 `publicationDateOrYear` 发表日期窗口和成功水位，默认首次回看10天、重叠3天。显式发表范围可由现有研究配置或 `sources.retrieval.semantic_scholar.publication_from/publication_to` 指定；保存成功窗口的结束日作为水位，失败、取消、token/offset 异常及任何截断均保留旧成功状态。这不是数据库变更同步，可能漏掉晚收录旧论文和历史元数据更新；官方对仅有年份的记录按年初参与日期过滤，日窗口可能遗漏这类记录，客户端不会将其显示成精确1月1日。重复查询通过现有标识去重，不无限历史重扫。
+
+Key 保存、更换、删除和配置重载均走现有 SecretService；受管本地凭据有既有权限、格式和原子写入检查，主配置、报告、URL、日志及 Git 不保存 Key。只向固定 `api.semanticscholar.org` 发送 **x-api-key** 请求头并拒绝重定向，不复用其他服务的 AI 凭据。界面不回显原值；删除本地 Key 后切换为匿名模式，外部环境管理的 Key 保持只读。连接测试读取当前已保存凭据，固定公开词、search limit=1、单请求，不启动科研/Zotero流程或写入检索状态；“已配置”不等于真实认证已通过。401 更换/清除 Key，403 检查服务权限，429 等待冷却后重试；真实 Key 未提供时仅用 mock 验证认证路径，不冒称真实认证成功。
+
 ### arXiv
 
 在 **Settings → 常用设置 → 文献数据库 → arXiv · 来源 API** 保存开关、普通研究词/布尔表达式、请求/页数/结果上限和有界更新检查设置。没有 Key 输入框；关闭后不触发 arXiv 请求，其他来源选择保持不变。连接测试只查询一个固定公开词、最多一条元数据，共用真实检索的限流协调，不启动科研/Zotero流程或推进检索水位。

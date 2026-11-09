@@ -1,3 +1,4 @@
+import { semanticScholarController, semanticScholarLimit, semanticScholarFailure, semanticScholarMessage } from '../lib/semantic_scholar_request_policy.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { workflowCancellationSignal } from '../lib/workflow_cancellation.mjs';
 import { crossrefController, crossrefContactValid, crossrefLimit, crossrefRate, crossrefFailure, crossrefMessage } from '../lib/crossref_request_policy.mjs';
@@ -139,6 +140,7 @@ export function normalizeSemanticScholarItem(paper = {}) {
   const external = paper.externalIds || {};
   const doi = normalizeDoi(external.DOI || external.doi || "");
   const title = text(paper.title);
+  const publicationDate = normalizePublicationDate(paper.publicationDate) || normalizePublicationDate([paper.year]);
   return {
     source: "semantic_scholar",
     source_channel: "semantic_scholar",
@@ -152,10 +154,15 @@ export function normalizeSemanticScholarItem(paper = {}) {
     pmcid: normalizeLiteratureIdentifier('pmcid', external.PubMedCentral || external.PMC).toUpperCase(),
     arxiv: normalizeLiteratureIdentifier('arxiv', external.ArXiv),
     semantic_scholar_id: text(paper.paperId),
-    corpus_id: text(paper.corpusId ?? external.CorpusId),
+    corpus_id: text(paper.corpusId ?? paper.CorpusId ?? external.CorpusId),
+    source_record_id: text(paper.paperId),
+    is_open_access: typeof paper.isOpenAccess === "boolean" ? paper.isOpenAccess : null,
+    open_access_url: text(paper.openAccessPdf?.url),
+    open_access_license: text(paper.openAccessPdf?.license),
     authors: authors(paper.authors),
     publication_year: Number(normalizePublicationDate([paper.year]).slice(0, 4)) || null,
-    publication_date: normalizePublicationDate(paper.publicationDate),
+    publication_date: publicationDate,
+    publication_date_precision: publicationDate ? ["year","month","day"][publicationDate.split("-").length-1] : "",
     journal: text(paper.venue),
     publicationTitle: text(paper.venue),
     retrieval_sources: ["semantic_scholar"],
@@ -227,81 +234,84 @@ export function normalizeEuropePmcItem(record = {}) {
   };
 }
 
-export async function fetchSemanticScholar(intent, config = {}, { profile = "weekly", stateRoot = "", fetchImpl = globalThis.fetch, now = new Date(), controller = null, apiKey = "" } = {}) {
-  const source = "semantic_scholar";
-  if (config.enabled !== true) return disabledResult(source, config);
-  const requestBudget = Math.max(1, Number(config.request_budget || 4));
-  const queryPlan = buildSemanticScholarQueryPlan(intent, {
-    maxEncodedUrlLength: Number(config.max_encoded_url_length || 3800),
-    maxQueryCharacters: Number(config.max_query_characters || 3500),
-    requestBudget,
-  });
-  const metrics = { ...emptyMetrics(source, queryPlan.variants.length), _latencies: [] };
-  if (!queryPlan.variants.length || queryPlan.errors.length) {
-    metrics.degraded = true;
-    metrics.errorCount = queryPlan.errors.length || 1;
-    metrics.zeroReason = "query_compiler_error";
-    delete metrics._latencies;
-    return { items: [], failed: [{ source, stage: "compiler", error: queryPlan.errors.join(",") || "empty_query" }], config, audit: [{ source, complete: false, queryCompilerDegraded: true }], stateUpdates: [], metrics };
-  }
-  const maximum = Math.max(1, Math.min(2, Number(config.concurrency || (apiKey ? 2 : 1))));
-  const limiter = controller || adapterController(source, maximum);
-  const items = [];
-  const failed = [];
-  let pagesCompleted = 0;
-  let totalReported = 0;
-  let budgetIncomplete = false;
+function semanticScholarRelevanceQuery(intent) {
+  if(intent.parseErrors?.length || /\b(?:AND|OR|NOT)\b|[()"\[\]:*?]/.test(intent.originalQuery || ''))throw new Error('SEMANTIC_SCHOLAR_QUERY_UNSUPPORTED');
+  const terms=[];const visit=node=>{if(node?.type==='term'&&!node.exact){terms.push(node.value);return;}if(node?.type==='and'){node.children.forEach(visit);return;}throw new Error('SEMANTIC_SCHOLAR_QUERY_UNSUPPORTED');};visit(intent.expression);
+  return terms.join(' ').replace(/([\p{L}\p{N}])-+(?=[\p{L}\p{N}])/gu,'$1 ');
+}
+export async function fetchSemanticScholar(intent, config = {}, { profile='weekly',stateRoot='',fetchImpl=globalThis.fetch,now=new Date(),apiKey='',signal=workflowCancellationSignal(),probeOnly=false,wait=ms=>sleep(ms,undefined,{signal}) }={}) {
+  const source='semantic_scholar',publicConfig={...config};for(const key of Object.keys(publicConfig))if(/key|token|secret|credential|authorization|headers/i.test(key))delete publicConfig[key];
+  if(config.enabled!==true)return disabledResult(source,publicConfig);
+  const mode=config.search_mode || 'bulk',formal=config.formal_source===true;
+  const requestBudget=semanticScholarLimit(config.request_budget,4,100),pageSize=semanticScholarLimit(config.per_page,25,100),maxPages=semanticScholarLimit(config.max_pages,8,100),maxResults=semanticScholarLimit(config.max_results,1000,10000);
+  const checkedAt=new Date(now).toISOString(),adapterVersion=formal?'semantic-scholar-formal-v1':SEMANTIC_SCHOLAR_ADAPTER_VERSION;
+  const metrics={...emptyMetrics(source),accessMode:apiKey?'key':'anonymous'},items=[],failed=[];
+  let compiled,previous=null,envelope=null,pagesCompleted=0,totalReported=0,window={...(intent?.dateRange || {})},retryAfterMs=0;
   try {
-    for (const [variantIndex, variant] of queryPlan.variants.entries()) {
-      let token = "";
-      let variantFetched = 0;
-      let variantTotal = 0;
-      do {
-        if (metrics.requestCount >= requestBudget) {
-          budgetIncomplete = true;
-          break;
+    if(!['search','bulk'].includes(mode))throw new Error('SEMANTIC_SCHOLAR_MODE_INVALID');
+    compiled=mode==='bulk'?buildSemanticScholarQueryPlan(intent,{maxEncodedUrlLength:Number(config.max_encoded_url_length || 3800),maxQueryCharacters:Number(config.max_query_characters || 3500),requestBudget}):{variants:[{query:semanticScholarRelevanceQuery(intent)}],errors:[],queryDegraded:false,degradedReasons:['relevance_plain_text_not_boolean',...(/[-]/.test(intent.originalQuery || '')?['relevance_hyphen_as_space']:[])]};
+    if(!compiled.variants.length||compiled.errors.length||compiled.variants.some(row=>!row.query))throw new Error('SEMANTIC_SCHOLAR_QUERY_INVALID');
+    envelope=stateEnvelope({stateRoot:probeOnly?'':stateRoot,profile,source,adapterVersion,semanticConfig:{queries:compiled.variants.map(row=>row.query),mode,dateRange:intent.dateRange},checkedAt});
+    previous=envelope.path?await loadSourceState(envelope.path):null;
+    if(formal&&!probeOnly){
+      const since=previous?.committed?.watermark?new Date(previous.committed.watermark).getTime()-semanticScholarLimit(config.overlap_days,3,30)*86400000:null;
+      const fallback=new Date(new Date(now).getTime()-semanticScholarLimit(config.days_back,10,366)*86400000).toISOString().slice(0,10);
+      const lower=since!==null?new Date(since).toISOString().slice(0,10):intent.dateRange?.from || fallback;
+      window={from:intent.dateRange?.from&&intent.dateRange.from>lower?intent.dateRange.from:lower,to:intent.dateRange?.to || checkedAt.slice(0,10)};
+      if(window.from>window.to)throw new Error('SEMANTIC_SCHOLAR_WINDOW_INVALID');
+    }
+    const limiter=semanticScholarController({signal,wait});
+    for(const variant of compiled.variants){
+      let token='',offset=0,fetched=0,variantTotal=0;const seenTokens=new Set(),seenPages=new Set();
+      while(true){
+        if(pagesCompleted>=maxPages)throw new Error('SEMANTIC_SCHOLAR_PAGE_LIMIT');
+        if(items.length>=maxResults)throw new Error('SEMANTIC_SCHOLAR_RESULT_LIMIT');
+        const url=new URL(`https://api.semanticscholar.org/graph/v1/paper/search${mode==='bulk'?'/bulk':''}`);url.searchParams.set('query',variant.query);
+        url.searchParams.set('fields',probeOnly?'paperId,title':formal?'paperId,corpusId,externalIds,url,title,abstract,venue,year,publicationDate,authors,publicationTypes,isOpenAccess,openAccessPdf':'paperId,externalIds,url,title,abstract,venue,year,publicationDate,authors,publicationTypes');
+        const range=dateRangeParameter({dateRange:window});if(range&&!probeOnly)url.searchParams.set('publicationDateOrYear',range);
+        if(mode==='bulk'){if(token)url.searchParams.set('token',token);}else{url.searchParams.set('offset',String(offset));url.searchParams.set('limit',String(Math.min(pageSize,maxResults-items.length,1000-offset)));}
+        const response=await fetchResponseWithRetry(url,{fetchImpl,signal,redirect:'error',headers:apiKey?{'x-api-key':apiKey}:{},timeoutMs:semanticScholarLimit(config.timeout_ms,15000,30000),concurrencyController:limiter,retrySleep:wait,retryDelayMs:1000,
+          beforeAttempt:()=>{if(signal?.aborted)throw new Error('SEMANTIC_SCHOLAR_CANCELED');if(metrics.requestCount>=requestBudget)throw new Error('SEMANTIC_SCHOLAR_REQUEST_BUDGET_EXCEEDED');metrics.requestCount++;},
+          shouldRetry:error=>!signal?.aborted&&metrics.requestCount<requestBudget&&Number(error.retryAfterMs || 0)<=10000&&(error.status===429||error.status>=500||!error.status&&!/^SEMANTIC_SCHOLAR_/.test(error.message)),
+          onAttemptFailure:({error})=>{metrics.errorCount++;retryAfterMs=Math.max(retryAfterMs,Number(error.retryAfterMs)||0);if(error.status===429)metrics['429Count']++;},
+          errorFromResponse:async response=>{try{await response.body?.cancel?.();}catch{}return new Error(response.status===401?'SEMANTIC_SCHOLAR_AUTHENTICATION':response.status===403?'SEMANTIC_SCHOLAR_FORBIDDEN':response.status===429?'SEMANTIC_SCHOLAR_RATE_LIMITED':response.status>=500?'SEMANTIC_SCHOLAR_SERVER':'SEMANTIC_SCHOLAR_HTTP');},
+        },3);
+        let json;try{json=JSON.parse(await response.text());}catch{throw new Error('SEMANTIC_SCHOLAR_RESULTS_INVALID');}
+        if(!Array.isArray(json?.data))throw new Error('SEMANTIC_SCHOLAR_RESULTS_INVALID');
+        const page=json.data,signature=canonicalQueryHash(page.map(row=>text(row?.paperId)?`paper:${text(row.paperId)}`:text(row?.corpusId)?`corpus:${text(row.corpusId)}`:text(row?.externalIds?.DOI)?`doi:${text(row.externalIds.DOI)}`:`title:${text(row?.title)}`).sort());
+        if(page.length&&seenPages.has(signature))throw new Error('SEMANTIC_SCHOLAR_NO_PROGRESS');seenPages.add(signature);
+        const remaining=maxResults-items.length;items.push(...page.map(normalizeSemanticScholarItem).filter(item=>item.title).slice(0,remaining));pagesCompleted++;fetched+=page.length;const reported=Math.max(variantTotal,Number(json.total)||0);totalReported+=reported-variantTotal;variantTotal=reported;
+        if(signal?.aborted)throw new Error('SEMANTIC_SCHOLAR_CANCELED');if(probeOnly)break;
+        if(page.length>remaining)throw new Error('SEMANTIC_SCHOLAR_RESULT_LIMIT');
+        if(mode==='bulk'){
+          const next=json.token;
+          if(!next){if(fetched<variantTotal)throw new Error('SEMANTIC_SCHOLAR_PAGINATION_TOKEN_MISSING');break;}
+          if(!page.length)throw new Error('SEMANTIC_SCHOLAR_NO_PROGRESS');
+          if(typeof next!=='string'||next===token||seenTokens.has(next))throw new Error('SEMANTIC_SCHOLAR_TOKEN_STALLED');seenTokens.add(token);token=next;
+        }else{
+          if(json.offset!==undefined&&json.offset!==offset)throw new Error('SEMANTIC_SCHOLAR_OFFSET_INVALID');
+          if(json.next==null){if(fetched<variantTotal)throw new Error('SEMANTIC_SCHOLAR_PAGINATION_OFFSET_MISSING');break;}
+          if(!page.length)throw new Error('SEMANTIC_SCHOLAR_NO_PROGRESS');
+          if(!Number.isInteger(json.next)||json.next!==offset+page.length)throw new Error('SEMANTIC_SCHOLAR_OFFSET_INVALID');
+          if(json.next>=1000)throw new Error('SEMANTIC_SCHOLAR_SEARCH_WINDOW_LIMIT');offset=json.next;
         }
-        const url = new URL("https://api.semanticscholar.org/graph/v1/paper/search/bulk");
-        url.searchParams.set("query", variant.query);
-        url.searchParams.set("fields", "paperId,externalIds,url,title,abstract,venue,year,publicationDate,authors,publicationTypes");
-        const range = dateRangeParameter(intent);
-        if (range) url.searchParams.set("publicationDateOrYear", range);
-        if (token) url.searchParams.set("token", token);
-        const headers = apiKey ? { "x-api-key": apiKey } : {};
-        const json = await fetchJson(url, { fetchImpl, headers, controller: limiter, metrics });
-        if (!Array.isArray(json?.data)) throw new Error("SEMANTIC_SCHOLAR_RESULTS_INVALID");
-        variantTotal = Math.max(variantTotal, Number(json.total || 0));
-        items.push(...json.data.map(normalizeSemanticScholarItem).filter((item) => item.title));
-        variantFetched += json.data.length;
-        pagesCompleted += 1;
-        token = String(json.token || "");
-        if (!token && variantFetched < variantTotal) throw new Error("SEMANTIC_SCHOLAR_PAGINATION_TOKEN_MISSING");
-      } while (token);
-      totalReported += variantTotal;
-      if (token || (metrics.requestCount >= requestBudget && variantIndex < queryPlan.variants.length - 1)) {
-        budgetIncomplete = true;
-        break;
       }
     }
-    if (budgetIncomplete || queryPlan.degradedReasons.includes("semantic_scholar_request_budget_truncated")) throw new Error("SEMANTIC_SCHOLAR_REQUEST_BUDGET_EXCEEDED");
-  } catch (error) {
-    failed.push({ source, stage: "paging", error: String(error.message || error) });
-  }
-  const normalized = uniqueItems(items);
-  metrics.totalReported = totalReported;
-  metrics.fetched = items.length;
-  metrics.normalized = normalized.length;
-  metrics.duplicateCount = Math.max(0, items.length - normalized.length);
-  metrics.errorCount = Math.max(metrics.errorCount, failed.length);
-  metrics.degraded = failed.length > 0 || queryPlan.queryDegraded;
-  metrics.zeroReason = normalized.length ? "" : failed.length ? "source_failure" : "healthy_zero";
-  metrics.latency = latencySummary(metrics._latencies);
-  delete metrics._latencies;
-  const checkedAt = new Date(now).toISOString();
-  const envelope = stateEnvelope({ stateRoot, profile, source, adapterVersion: SEMANTIC_SCHOLAR_ADAPTER_VERSION, semanticConfig: { queries: queryPlan.variants.map((variant) => variant.query), dateRange: intent.dateRange, requestBudget }, itemCount: normalized.length, complete: failed.length === 0, checkedAt, error: failed[0]?.error });
-  Object.assign(envelope, { profile, source, adapterVersion: SEMANTIC_SCHOLAR_ADAPTER_VERSION });
-  metrics.queryCompilerDegraded = queryPlan.queryDegraded;
-  return { items: normalized, failed, config, audit: [{ source, queryHash: envelope.queryHash, complete: failed.length === 0, pagesCompleted, itemCount: normalized.length, totalReported, queryVariantCount: queryPlan.variants.length, queryCompilerDegraded: queryPlan.queryDegraded, degradedReasons: queryPlan.degradedReasons }], stateUpdates: await finishState(envelope), metrics };
+    if(compiled.degradedReasons.includes('semantic_scholar_request_budget_truncated'))throw new Error('SEMANTIC_SCHOLAR_REQUEST_BUDGET_EXCEEDED');
+  }catch(error){failed.push({source,stage:'retrieval',error:semanticScholarFailure(error,signal)});}
+  const normalized=uniqueItems(items),complete=!failed.length;
+  Object.assign(metrics,{totalReported,fetched:items.length,normalized:normalized.length,duplicateCount:items.length-normalized.length,errorCount:Math.max(metrics.errorCount,failed.length),degraded:!complete||Boolean(compiled?.queryDegraded),queryCompilerDegraded:Boolean(compiled?.queryDegraded),queryVariantCount:compiled?.variants?.length || 0,zeroReason:normalized.length?'':complete?'healthy_zero':'source_failure'});
+  const audit=[{source,queryHash:envelope?.queryHash || '',complete,mode,accessMode:apiKey?'key':'anonymous',pagesCompleted,itemCount:normalized.length,totalReported,queryVariantCount:metrics.queryVariantCount,queryCompilerDegraded:metrics.queryCompilerDegraded,degradedReasons:compiled?.degradedReasons || [],publicationWindow:window,completeMetadataUpdateSync:false,retryAfterMs}];
+  const stateUpdates=envelope?.path?[{path:envelope.path,state:buildSourceState({previous,profile,source,queryHash:envelope.queryHash,adapterVersion,checkedAt,proposal:{complete,itemCount:normalized.length,...(complete?{committed:{completedAt:checkedAt,...(formal?{watermark:window.to}:{})}}:{failureStage:'retrieval',error:failed[0]?.error})}})}]:[];
+  return {items:normalized,failed,config:publicConfig,audit,stateUpdates,metrics};
+}
+export async function testSemanticScholarConnection({secrets,fetchImpl=globalThis.fetch,signal}={}) {
+  const metadata=(await secrets.list()).find(row=>row.id==='SEMANTIC_SCHOLAR_API_KEY');
+  if(!metadata||metadata.storageClass==='unknown')return {ok:false,status:'SEMANTIC_SCHOLAR_CREDENTIAL_UNAVAILABLE',message:semanticScholarMessage('SEMANTIC_SCHOLAR_CREDENTIAL_UNAVAILABLE')};
+  return secrets.withCredential('SEMANTIC_SCHOLAR_API_KEY',async apiKey=>{
+    const result=await fetchSemanticScholar({expression:{type:'term',value:'graphene'},dateRange:{}},{enabled:true,formal_source:true,search_mode:'search',per_page:1,max_pages:1,request_budget:1},{apiKey,fetchImpl,signal,probeOnly:true});const code=result.failed[0]?.error || '';
+    return {ok:!code,status:code || 'SEMANTIC_SCHOLAR_OK',message:semanticScholarMessage(code),accessMode:apiKey?'key':'anonymous',requestCount:result.metrics.requestCount,retryAfterMs:result.audit[0]?.retryAfterMs || 0,checkedAt:new Date().toISOString()};
+  });
 }
 
 export async function fetchCrossrefRescue(intent, config = {}, { profile = "weekly", stateRoot = "", fetchImpl = globalThis.fetch, now = new Date(), controller = null, signal = workflowCancellationSignal(), probeOnly = false, wait = ms => sleep(ms, undefined, {signal}) } = {}) {

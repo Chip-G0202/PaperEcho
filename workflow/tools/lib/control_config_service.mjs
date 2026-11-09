@@ -94,6 +94,17 @@ for(const [name,key,type,title,validation] of [
   ['update_checks_enabled','update_checks_enabled','boolean','有界检查已知论文及最新更新',{}],
   ['update_id_limit','update_id_limit','integer','每次轮查已知论文数量',{min:1,max:25}],
 ])setting(`arxiv.${name}`,'arXiv API','source_selection.json',`retrieval.arxiv.${key}`,type,title,validation);
+for(const [name,key,type,title,validation] of [
+  ['enabled','enabled','boolean','启用 Semantic Scholar',{}],
+  ['query','query','string','Semantic Scholar 检索词（留空复用现有研究词）',{maxLength:10000}],
+  ['search_mode','search_mode','enum','检索方式',{values:['bulk','search']}],
+  ['page_size','per_page','integer','search 每页数量（bulk 每页由服务端决定）',{min:1,max:100}],
+  ['request_budget','request_budget','integer','每次 HTTP 请求上限（含重试）',{min:1,max:100}],
+  ['max_pages','max_pages','integer','每次页数上限',{min:1,max:100}],
+  ['max_results','max_results','integer','每次结果上限',{min:1,max:10000}],
+  ['days_back','days_back','integer','首次发表日期回看天数',{min:1,max:366}],
+  ['overlap_days','overlap_days','integer','发表日期重叠窗口天数',{min:1,max:30}],
+])setting(`semantic_scholar.${name}`,'Semantic Scholar API','source_selection.json',`retrieval.semantic_scholar.${key}`,type,title,validation);
 setting('rss.sources', 'RSS', 'rss_sources.json', 'sources', 'rss', 'RSS 来源列表');
 for (const [id, key, type, description, validation] of [
   ['review.enabled', 'llm_review.grade_review_enabled', 'boolean', '启用等级复审'],
@@ -228,6 +239,7 @@ export class ConfigService {
         const owner = owners.get(definition.file);
         value = get(owner.value, definition.key) ?? (['translation.enabled', 'review.enabled', 'review.master', 'notification.radar', 'notification.weekly'].includes(definition.id) ? true : null);
         if (definition.id === 'sources.override') value ??= loadSourceSelectionConfig({ sourceConfig:owner.value }).enabled_sources;
+        if (definition.id.startsWith('semantic_scholar.')) value ??= ({'semantic_scholar.enabled':loadSourceSelectionConfig({sourceConfig:owner.value}).enabled_sources.includes('semantic_scholar'),'semantic_scholar.query':'','semantic_scholar.search_mode':'bulk','semantic_scholar.page_size':25,'semantic_scholar.request_budget':4,'semantic_scholar.max_pages':8,'semantic_scholar.max_results':1000,'semantic_scholar.days_back':10,'semantic_scholar.overlap_days':3})[definition.id];
         if (definition.id.startsWith('arxiv.')) value ??= ({'arxiv.enabled':loadSourceSelectionConfig({sourceConfig:owner.value}).enabled_sources.includes('arxiv'),'arxiv.query':'','arxiv.page_size':25,'arxiv.request_budget':5,'arxiv.max_pages':6,'arxiv.max_results':500,'arxiv.days_back':10,'arxiv.overlap_days':2,'arxiv.update_checks_enabled':true,'arxiv.update_id_limit':10})[definition.id];
         if (definition.id.startsWith('europe_pmc.')) value ??= ({'europe_pmc.enabled':loadSourceSelectionConfig({sourceConfig:owner.value}).enabled_sources.includes('europe_pmc'),'europe_pmc.query':'','europe_pmc.page_size':50,'europe_pmc.request_budget':4,'europe_pmc.max_pages':8,'europe_pmc.max_results':1000,'europe_pmc.days_back':10,'europe_pmc.overlap_days':2,'europe_pmc.include_preprints':false})[definition.id];
         if (definition.id.startsWith('crossref.')) value ??= ({'crossref.enabled':loadSourceSelectionConfig({sourceConfig:owner.value}).enabled_sources.includes('crossref'),'crossref.mailto':'','crossref.query':'','crossref.page_size':50,'crossref.request_budget':4,'crossref.max_pages':8,'crossref.max_results':1000,'crossref.days_back':10,'crossref.overlap_days':2})[definition.id];

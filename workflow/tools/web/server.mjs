@@ -1,6 +1,6 @@
 import { testArxivConnection } from '../stage1/arxiv_source.mjs';
 import { applicationConfigPath } from '../lib/application_config.mjs';
-import { testCrossrefConnection, testEuropePmcConnection } from '../stage1/retrieval_sources.mjs';
+import { testCrossrefConnection, testEuropePmcConnection, testSemanticScholarConnection } from '../stage1/retrieval_sources.mjs';
 import { testOpenAlexConnection } from '../stage1/retrieval_step.mjs';
 import { testModelConnection } from '../lib/model_transport.mjs';
 import http from 'node:http';
@@ -143,7 +143,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
         if (Object.keys(input).length) return send(400, { error: 'RUN_INPUT_INVALID' });
         return send(202, await services.manualRun.start());
       }
-      if (decoded === '/api/sources/openalex/test' || decoded === '/api/sources/crossref/test' || decoded === '/api/sources/europe-pmc/test' || decoded === '/api/sources/arxiv/test') {
+      if (decoded === '/api/sources/openalex/test' || decoded === '/api/sources/crossref/test' || decoded === '/api/sources/europe-pmc/test' || decoded === '/api/sources/arxiv/test' || decoded === '/api/sources/semantic-scholar/test') {
         if (url.search || Object.keys(input).length) return send(400, { error:'SOURCE_TEST_INPUT_INVALID' });
         const controller = new AbortController();
         const cancel = () => { if (!res.writableFinished) controller.abort(); };
@@ -154,7 +154,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
             const owner=await services.config?.readOwnerOrTemplate('paperecho.config.json');const configured=owner?.value?.common?.sourceState?.root;
             arxivStateRoot=env.PAPERECHO_SOURCE_STATE_ROOT || (configured?path.resolve(path.dirname(applicationConfigPath({root:services.config?.root || dataRoot,env,configPath:services.config?.configPath})),configured):path.join(dataRoot,'review_results','source_state'));
           }
-          const result = decoded.includes('/arxiv/') ? await testArxivConnection({root:dataRoot,stateRoot:arxivStateRoot,fetchImpl:sourceFetchImpl,signal:controller.signal}) : decoded.includes('/europe-pmc/') ? await testEuropePmcConnection({fetchImpl:sourceFetchImpl,signal:controller.signal}) : decoded.includes('/crossref/') ? await testCrossrefConnection({config:(await services.config.readOwner('source_selection.json')).retrieval?.crossref || {},fetchImpl:sourceFetchImpl,signal:controller.signal}) : await testOpenAlexConnection({ secrets:services.secrets, fetchImpl:sourceFetchImpl, signal:controller.signal });
+          const result = decoded.includes('/semantic-scholar/') ? await testSemanticScholarConnection({secrets:services.secrets,fetchImpl:sourceFetchImpl,signal:controller.signal}) : decoded.includes('/arxiv/') ? await testArxivConnection({root:dataRoot,stateRoot:arxivStateRoot,fetchImpl:sourceFetchImpl,signal:controller.signal}) : decoded.includes('/europe-pmc/') ? await testEuropePmcConnection({fetchImpl:sourceFetchImpl,signal:controller.signal}) : decoded.includes('/crossref/') ? await testCrossrefConnection({config:(await services.config.readOwner('source_selection.json')).retrieval?.crossref || {},fetchImpl:sourceFetchImpl,signal:controller.signal}) : await testOpenAlexConnection({ secrets:services.secrets, fetchImpl:sourceFetchImpl, signal:controller.signal });
           if (!controller.signal.aborted && !res.destroyed) return send(200, result);
           return;
         } finally { res.off('close', cancel); req.off('aborted', cancel); }

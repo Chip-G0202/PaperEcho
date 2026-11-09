@@ -70,6 +70,13 @@
       "semantic_rescue_max_results": 25
     },
     "semantic_scholar": {
+      "query": "",
+      "search_mode": "bulk",
+      "per_page": 25,
+      "max_pages": 8,
+      "max_results": 1000,
+      "days_back": 10,
+      "overlap_days": 3,
       "request_budget": 4,
       "concurrency": 1,
       "max_encoded_url_length": 3800,

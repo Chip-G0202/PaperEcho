@@ -83,9 +83,10 @@ test("Semantic Scholar records each 429 retry without exposing credentials", asy
       return jsonResponse({ message: "rate limited" }, 429, { "retry-after": "0" });
     },
   });
-  assert.equal(calls, 3);
-  assert.equal(result.metrics["429Count"], 3);
-  assert.equal(result.metrics.errorCount, 3);
+  // Retries consume HTTP budget too; a one-request budget permits one attempt.
+  assert.equal(calls, 1);
+  assert.equal(result.metrics["429Count"], 1);
+  assert.equal(result.metrics.errorCount, 1);
   assert.equal(result.metrics.degraded, true);
   assert.equal(JSON.stringify(result).includes("never-print-me"), false);
 });
@@ -105,7 +106,7 @@ test("Crossref rescue sends bounded high-information bibliographic anchors and d
   assert.equal(complete.failed.length, 0);
   assert.equal(complete.items[0].doi, "10.1000/crossref-1");
 
-  const incomplete = await fetchCrossrefRescue(intent, { enabled: true, query_budget: 1, request_budget: 1 }, {
+  const incomplete = await fetchCrossrefRescue(intent, { enabled: true, query_budget: 1, request_budget: 1, per_page: 1 }, {
     fetchImpl: async () => jsonResponse({ message: { "total-results": 2, "next-cursor": "more", items: [{ DOI: "10.1000/crossref-1", title: ["Crossref candidate"] }] } }),
   });
   assert.equal(incomplete.items.length, 1);
@@ -115,7 +116,7 @@ test("Crossref rescue sends bounded high-information bibliographic anchors and d
 
 test("Europe PMC uses cursor paging and preserves PubMed identity for canonical dedupe", async () => {
   const cursors = [];
-  const result = await fetchEuropePmcRescue(intent, { enabled: true, request_budget: 2, include_preprints: false }, {
+  const result = await fetchEuropePmcRescue(intent, { enabled: true, request_budget: 2, include_preprints: false, per_page: 1 }, {
     fetchImpl: async (rawUrl) => {
       const url = new URL(rawUrl);
       cursors.push(url.searchParams.get("cursorMark"));

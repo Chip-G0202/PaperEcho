@@ -825,6 +825,7 @@ export async function runSelectedRetrievalSources({
   openAlexConfig = null,
   searchIntent = null,
   semanticScholarConfig = {},
+  semanticScholarIntent = null,
   semanticScholarApiKey = "",
   openAlexApiKey = "",
   plan = {},
@@ -843,7 +844,7 @@ export async function runSelectedRetrievalSources({
     { key: "rss", enabled: rssEnabled, disabled: { items: [], failed: [], config: { enabled_count: 0, warnings: [] }, audit: [], stateUpdates: [] }, run: () => fetchRss(shared("rss")) },
     { key: "db", failureSource: "pubmed", enabled: pubmedEnabled, disabled: { items: [], failed: [], config: { databases: [], warnings: [] }, audit: [], stateUpdates: [] }, run: () => fetchPubmed(pubmedPmcConfig, shared("pubmed_pmc")) },
     { key: "openalex", enabled: openalexEnabled, disabled: { items: [], failed: [], config: { enabled: false, warnings: [] }, audit: [], stateUpdates: [], metrics: { source: "openalex", normalized: 0, degraded: false, zeroReason: "disabled" } }, run: () => fetchOpenalex({ ...(openAlexConfig || loadOpenAlexConfig({ root })), ...(searchIntent ? { search_intent: searchIntent } : {}) }, { ...shared("openalex"), apiKey:openAlexApiKey }) },
-    { key: "semanticScholar", failureSource: "semantic_scholar", enabled: semanticScholarEnabled, disabled: { items: [], failed: [], config: { enabled: false, warnings: [] }, audit: [], stateUpdates: [], metrics: { source: "semantic_scholar", normalized: 0, degraded: false, zeroReason: "disabled" } }, run: () => fetchSemanticScholar(searchIntent, { ...semanticScholarConfig, enabled: true }, { profile, stateRoot, now, controller: resolveSourceHttpController(null, "retrieval_semantic_scholar"), apiKey: semanticScholarApiKey }) },
+    { key: "semanticScholar", failureSource: "semantic_scholar", enabled: semanticScholarEnabled, disabled: { items: [], failed: [], config: { enabled: false, warnings: [] }, audit: [], stateUpdates: [], metrics: { source: "semantic_scholar", normalized: 0, degraded: false, zeroReason: "disabled" } }, run: () => fetchSemanticScholar(semanticScholarIntent || searchIntent, { ...semanticScholarConfig, enabled: true }, { profile, stateRoot, now, apiKey: semanticScholarApiKey }) },
   ];
   const settled = await Promise.allSettled(tasks.map(async (task) => task.enabled ? [task.key, await task.run()] : [task.key, task.disabled]));
   const result = {};
