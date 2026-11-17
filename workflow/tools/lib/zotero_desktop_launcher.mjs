@@ -26,9 +26,9 @@ function trunc(value, max = 500) {
 function windowsZoteroCandidatePaths(env = process.env) {
   return uniqueNonEmpty([
     env.ZOTERO_EXE,
-    env.ProgramFiles ? path.join(env.ProgramFiles, "Zotero", "zotero.exe") : "",
-    env["ProgramFiles(x86)"] ? path.join(env["ProgramFiles(x86)"], "Zotero", "zotero.exe") : "",
-    env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Programs", "Zotero", "zotero.exe") : "",
+    env.ProgramFiles ? path.win32.join(env.ProgramFiles, "Zotero", "zotero.exe") : "",
+    env["ProgramFiles(x86)"] ? path.win32.join(env["ProgramFiles(x86)"], "Zotero", "zotero.exe") : "",
+    env.LOCALAPPDATA ? path.win32.join(env.LOCALAPPDATA, "Programs", "Zotero", "zotero.exe") : "",
     "D:/Zotero/zotero.exe",
     "C:/Zotero/zotero.exe",
   ]);
@@ -89,8 +89,8 @@ function launchExecUsingSystemCommand(platform, zoteroExe = "", dependencies = {
       execFileSyncFn: dependencies.execFileSync || execFileSync,
     });
     const target = quotePowerShellSingleQuoted(resolvedTarget.target);
-    const workingDirectory = path.isAbsolute(resolvedTarget.target)
-      ? quotePowerShellSingleQuoted(path.dirname(resolvedTarget.target))
+    const workingDirectory = path.win32.isAbsolute(resolvedTarget.target)
+      ? quotePowerShellSingleQuoted(path.win32.dirname(resolvedTarget.target))
       : "";
     command = String((dependencies.env || process.env).PWSH_PATH || "pwsh.exe").trim();
     const blocked = () => ({ command, args: [], resolvedTarget, error: "POWERSHELL_7_CORE_REQUIRED" });
@@ -216,7 +216,7 @@ export async function launchZoteroDesktop(opts) {
       existsSync: dependencies.existsSync || fs.existsSync,
       execFileSyncFn: dependencies.execFileSync || execFileSync,
     });
-    if (!path.isAbsolute(resolvedTarget.target)) {
+    if (!path.win32.isAbsolute(resolvedTarget.target)) {
       return {
         method: "direct_executable_win32",
         command: resolvedTarget.target,
@@ -228,7 +228,7 @@ export async function launchZoteroDesktop(opts) {
     }
     try {
       const child = spawnFn(resolvedTarget.target, [], {
-        cwd: path.dirname(resolvedTarget.target),
+        cwd: path.win32.dirname(resolvedTarget.target),
         detached: true,
         stdio: "ignore",
       });

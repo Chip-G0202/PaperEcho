@@ -180,6 +180,64 @@ describe("ensureWorkflowStartupReady", () => {
   });
 });
 
+describe("Windows target path semantics", () => {
+  it("uses Windows absolute-path and dirname rules while preserving the explicit executable spelling", async () => {
+    const targets = [String.raw`C:\Program Files\Zotero\zotero.exe`, 'C:/Program Files/Zotero/zotero.exe',
+      String.raw`\\server\share\Zotero\zotero.exe`, String.raw`C:\Program Files/Zotero\zotero.exe`];
+    for (const target of targets) {
+      let seen, checks = 0;
+      const result = await launchZoteroDesktop({ platform: 'win32', zoteroExe: target, postStartDelayMs: 0, log: () => {}, dependencies: {
+        env: {}, existsSync: () => true, detectDesktopProcess: () => ({ running: ++checks > 1 }),
+        spawnSync: () => assert.fail('absolute executable must not require PowerShell fallback'),
+        spawn: (command, args, options) => { seen = {command, args, options};return {once(event, fn) {if (event === 'spawn') queueMicrotask(fn);return this;}, unref() {}}; },
+      }});
+      assert.equal(result.ok, true);assert.equal(seen.command, target);assert.deepEqual(seen.args, []);
+      assert.equal(seen.options.cwd, path.win32.dirname(target));
+      assert.equal(result.diagnostics.launchMethodsTried.length, 1);
+      assert.equal(result.diagnostics.launchMethodsTried[0].method, 'direct_executable_win32');
+    }
+  });
+  it("does not treat drive-relative or ordinary relative paths as absolute executables", async () => {
+    for (const target of [String.raw`C:Zotero\zotero.exe`, String.raw`.\Zotero\zotero.exe`, 'zotero.exe']) {
+      const result = await launchZoteroDesktop({ platform: 'win32', zoteroExe: target, postStartDelayMs: 0, log: () => {}, dependencies: {
+        env: {}, existsSync: () => false, detectDesktopProcess: () => ({running: false}),
+        spawnSync: () => ({status: 1}), spawn: () => assert.fail('must not spawn a relative direct target or unverified shell'),
+      }});
+      assert.equal(result.ok, false);assert.equal(result.diagnostics.launchMethodsTried[0].skipped, true);
+      assert.equal(result.diagnostics.launchMethodsTried[0].resolvedTarget.target, target);
+      assert.equal(result.diagnostics.launchMethodsTried.at(-1).error, 'POWERSHELL_7_CORE_REQUIRED');
+    }
+  });
+  it("discovers Windows install paths from ProgramFiles or LOCALAPPDATA, independently of host HOME", () => {
+    const cases = [
+      {env: {ProgramFiles: 'C:/Program Files/./'}, target: String.raw`C:\Program Files\Zotero\zotero.exe`},
+      {env: {'ProgramFiles(x86)': String.raw`C:\Program Files (x86)`}, target: String.raw`C:\Program Files (x86)\Zotero\zotero.exe`},
+      {env: {LOCALAPPDATA: String.raw`C:\Users\Fixture\AppData\Local`}, target: String.raw`C:\Users\Fixture\AppData\Local\Programs\Zotero\zotero.exe`},
+    ];
+    const ignored = {HOME: '/fixture-home-unused', USERPROFILE: String.raw`C:\FixtureProfileUnused`, APPDATA: String.raw`C:\FixtureRoamingUnused`};
+    for (const {env, target} of cases) {
+      const result = resolveZoteroLaunchTarget({ platform: 'win32', env: {...ignored, ...env}, existsSync: candidate => candidate === target,
+        execFileSyncFn: () => assert.fail('existing Windows path must precede PATH discovery') });
+      assert.deepEqual(result, {target, source: 'common_install_path', exists: true});
+    }
+    const inspected = [];
+    const result = resolveZoteroLaunchTarget({ platform: 'win32', env: ignored, existsSync: candidate => {inspected.push(candidate);return false;}, execFileSyncFn: () => '' });
+    assert.equal(result.source, 'bare_command_fallback');
+    assert.equal(inspected.some(candidate => Object.values(ignored).some(root => candidate.includes(root))), false);
+  });
+  it("keeps macOS and Linux launch commands independent of Windows profile and shell rules", async () => {
+    for (const [platform, command, args] of [['darwin', 'open', ['-a', 'Zotero']], ['linux', 'zotero', []]]) {
+      let seen, checks = 0;
+      const result = await launchZoteroDesktop({ platform, postStartDelayMs: 0, log: () => {}, dependencies: {
+        env: {LOCALAPPDATA: String.raw`C:\UnusedProfile`}, detectDesktopProcess: () => ({running: ++checks > 1}),
+        spawnSync: () => assert.fail('non-Windows launch must not probe PowerShell'),
+        spawn: (exe, values) => {seen = {exe, values};return {once(event, fn) {if (event === 'spawn') queueMicrotask(fn);return this;}, unref() {}};},
+      }});
+      assert.equal(result.ok, true);assert.deepEqual(seen, {exe: command, values: args});
+    }
+  });
+});
+
 describe("launchZoteroDesktop fallback", () => {
   it("uses system command launch on Windows", async () => {
     const launchMethods = [];
@@ -238,9 +296,13 @@ describe("launchZoteroDesktop fallback", () => {
   it("returns launch failure when system spawn emits an async error", async () => {
     const result = await launchZoteroDesktop({
       platform: "win32",
+      zoteroExe: "C:/Fixture/Zotero/zotero.exe",
       postStartDelayMs: 0,
       log: () => {},
       dependencies: {
+        env: {},
+        existsSync: () => true,
+        spawnSync: () => ({ status: 1, error: new Error("fixture PS7 unavailable") }),
         detectDesktopProcess: () => ({ running: false, method: "test" }),
         spawn: () => ({
           once(event, handler) {
