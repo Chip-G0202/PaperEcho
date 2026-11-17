@@ -133,3 +133,20 @@ review_results/文献评价/screening_standards.backup.docx
 output/
 workflow/tests/.control-test-tmp/
 docs/paperecho-architecture*
+
+# Additional dotenv variants remain local; the maintained example stays in source.
+/.env.*
+!/.env.example
+
+# Local worktrees and known Windows fixture residues on POSIX.
+/.worktrees/
+/C:/
+/Z:\\nonexistent\\drive\\report.json
+
+# Maintained test entrypoints covered by the historical tests/* rule.
+!/tests/config_consolidation.test.mjs
+!/tests/control_launcher.test.mjs
+!/tests/control_review_workspace.test.mjs
+!/tests/notification_channels.test.mjs
+!/tests/notification_content.test.mjs
+!/tests/notification_resume.test.mjs
