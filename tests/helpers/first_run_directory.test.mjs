@@ -104,19 +104,37 @@ test('preload exposes no caller-chosen paths, generic IPC or Node API and packag
 test('Wizard blocks competing edits while selecting, restores cancel/error state and never unlocks after save', async () => {
   const script = await fs.readFile('workflow/tools/web/static/app.js', 'utf8');
   const start = script.indexOf("const choose = button('选择数据目录…'");
-  const handler = script.slice(start, script.indexOf('section.append(choose, notice);', start)) + '\nchoose;';
-  for (const result of [{ status: 'cancelled' }, { error: 'STARTUP_TARGET_NOT_EMPTY' }, { status: 'restarting' }, { status: 'restart-required' }]) {
-    let finish; const next = { disabled: false }, protectedButton = { disabled: true }, notice = {};
-    const controls = [next, protectedButton];
-    const choose = vm.runInNewContext(handler, { document: { querySelectorAll: () => controls }, notice,
-      window: { paperEchoFirstRun: { choose: () => new Promise(resolve => { finish = resolve; }) } },
-      button: (_name, run) => ({ run, disabled: false }), section: {}, el: () => ({}) });
-    controls.push(choose);
+  const end = script.indexOf('section.append(choose, notice);', start);
+  const messagesStart = script.indexOf('const errorMessages = '), messagesEnd = script.indexOf(';\n', messagesStart);
+  assert.ok(start >= 0 && end > start && messagesStart >= 0 && messagesEnd > messagesStart);
+  const handler = script.slice(messagesStart, messagesEnd + 1) + '\n' + script.slice(start, end) + '\nchoose;';
+  for (const result of [{ status: 'cancelled' }, { error: 'STARTUP_TARGET_NOT_EMPTY' }, { status: 'restarting' }, { status: 'restart-required' }, { rejected: true }]) {
+    let finish, reject; const next = { disabled: false }, protectedButton = { disabled: true }, notice = { textContent: '' };
+    const controls = [next, protectedButton], anchor = { attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } };
+    const section = { children: [], replaceChildren(...nodes) { this.children = [...nodes]; } };
+    const choose = vm.runInNewContext(handler, { document: { querySelectorAll: selector => {
+      assert.ok(['button,input,select,textarea', 'button,input,select,textarea,a'].includes(selector));
+      return selector.endsWith(',a') ? [...controls, anchor] : controls;
+    } }, notice, section,
+      window: { paperEchoFirstRun: { choose: () => new Promise((resolve, fail) => { finish = resolve; reject = fail; }) } },
+      button: (_name, run) => ({ run, disabled: false }), el: (tag, text) => ({ tagName: tag.toUpperCase(), textContent: text }) });
+    controls.push(choose); section.children.push(choose, notice);
     const operation = choose.run();
     assert.equal(next.disabled, true); assert.equal(choose.disabled, true);
-    finish(result); await operation;
-    assert.equal(next.disabled, ['restarting', 'restart-required'].includes(result.status));
+    if (result.rejected) reject(new Error('fixture picker failure')); else finish(result);
+    await operation;
+    const saved = ['restarting', 'restart-required'].includes(result.status), locked = saved || Boolean(result.rejected);
+    assert.equal(next.disabled, locked); assert.equal(choose.disabled, locked);
     assert.equal(protectedButton.disabled, true);
+    assert.equal(anchor.attributes['aria-disabled'], saved ? 'true' : undefined);
+    if (result.rejected) {
+      assert.deepEqual(section.children.map(node => node.tagName), ['H2', 'P']);
+      assert.equal(section.children[0].textContent, '需要重新启动');
+      assert.match(section.children[1].textContent, /不要重复保存/);
+    } else {
+      assert.deepEqual(section.children, [choose, notice]);
+      assert.match(notice.textContent, result.status === 'cancelled' ? /已取消/ : saved ? /位置已保存/ : /目录未切换/);
+    }
     assert.equal(String(notice.textContent).includes('Ready'), false);
   }
 });
