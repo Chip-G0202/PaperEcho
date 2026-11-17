@@ -18,6 +18,49 @@ import {
 } from "../tools/lib/schedule_support.mjs";
 import { parseForceRun } from "../tools/stage0/interval_gate.mjs";
 
+describe("Windows Zotero fallback PowerShell safety", () => {
+  const probe = (version = '7.6.0', edition = 'Core') => ({ status: 0, stdout: JSON.stringify({ version, edition }) });
+  const options = (spawnSync, spawn) => ({ platform: 'win32', postStartDelayMs: 0, log: () => {}, dependencies: {
+    env: {}, existsSync: () => false, execFileSync: () => { throw new Error('fixture: not on PATH'); },
+    detectDesktopProcess: () => ({ running: false, method: 'fixture' }), wait: async () => {}, spawnSync, spawn,
+  } });
+  it('blocks missing, old, Desktop and malformed PowerShell without launching a process', async () => {
+    const samples = [{ status: 1, error: new Error('fixture missing') }, probe('5.1.0', 'Desktop'), probe('7.6.0', 'Desktop'), probe('6.2.0'), { status: 0, stdout: 'not-json' }];
+    for (const response of samples) {
+      let launches = 0;
+      const result = await launchZoteroDesktop(options(() => response, () => { launches++; throw new Error('must not launch'); }));
+      assert.equal(result.ok, false); assert.equal(launches, 0);
+      assert.equal(result.diagnostics.launchMethodsTried.at(-1).error, 'POWERSHELL_7_CORE_REQUIRED');
+    }
+  });
+  it('uses only verified PowerShell 7 Core with explicit startup flags and bounded probe', async () => {
+    const calls = [];
+    const result = await launchZoteroDesktop(options((command, args, opts) => { calls.push({ command, args, opts }); return probe(); }, (command, args) => {
+      calls.push({ command, args }); return { once(event, fn) { if (event === 'spawn') queueMicrotask(fn); return this; }, unref() {} };
+    }));
+    assert.equal(result.ok, true); assert.equal(calls.length, 2);
+    for (const call of calls) { assert.equal(call.command, 'pwsh.exe'); assert.deepEqual(call.args.slice(0, 3), ['-NoLogo', '-NoProfile', '-NonInteractive']); }
+    assert.equal(calls[0].opts.timeout, 5000); assert.equal(calls[0].opts.maxBuffer, 1024);
+    assert.match(calls[1].args.at(-1), /PSVersionTable.*Start-Process/s);
+    assert.doesNotMatch(calls[1].args.at(-1), /WinPSCompatSession|UseWindowsPowerShell/);
+  });
+  it('honors an explicit private PS7 path without changing the runtime environment', async () => {
+    const commands = [], opts = options((command) => { commands.push(command); return probe('7.0.0'); }, (command) => {
+      commands.push(command); return { once(event, fn) { if (event === 'spawn') queueMicrotask(fn); return this; }, unref() {} };
+    });
+    opts.dependencies.env.PWSH_PATH = 'C:\\Fixture Runtime\\pwsh.exe';
+    const before = JSON.stringify(opts.dependencies.env), result = await launchZoteroDesktop(opts);
+    assert.equal(result.ok, true); assert.deepEqual(commands, [opts.dependencies.env.PWSH_PATH, opts.dependencies.env.PWSH_PATH]);
+    assert.equal(JSON.stringify(opts.dependencies.env), before);
+  });
+  it('rejects an explicitly configured legacy shell without probing or launching it', async () => {
+    const opts = options(() => assert.fail('must not probe legacy executable'), () => assert.fail('must not launch legacy executable'));
+    opts.dependencies.env.PWSH_PATH = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+    const result = await launchZoteroDesktop(opts); assert.equal(result.ok, false);
+    assert.equal(result.diagnostics.launchMethodsTried.at(-1).error, 'POWERSHELL_7_CORE_REQUIRED');
+  });
+});
+
 // ── Tests: workflow startup bootstrap ───────────────────────────────────────
 
 function startupOk(name, extra = {}) {

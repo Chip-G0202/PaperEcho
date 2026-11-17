@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { wait } from "./async_utils.mjs";
+import { evaluatePwshGate } from "../stage1/pwsh_gate.mjs";
 
 const DEFAULT_POST_START_DELAY_MS = 5000;
 
@@ -91,13 +92,24 @@ function launchExecUsingSystemCommand(platform, zoteroExe = "", dependencies = {
     const workingDirectory = path.isAbsolute(resolvedTarget.target)
       ? quotePowerShellSingleQuoted(path.dirname(resolvedTarget.target))
       : "";
-    command = "powershell";
+    command = String((dependencies.env || process.env).PWSH_PATH || "pwsh.exe").trim();
+    const blocked = () => ({ command, args: [], resolvedTarget, error: "POWERSHELL_7_CORE_REQUIRED" });
+    // Never invoke the legacy shell, even to discover its version.
+    if (path.win32.basename(command).toLowerCase() !== "pwsh.exe") return blocked();
+    try {
+      const probe = (dependencies.spawnSync || spawnSync)(command, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+        "[pscustomobject]@{version=$PSVersionTable.PSVersion.ToString();edition=$PSVersionTable.PSEdition}|ConvertTo-Json -Compress"],
+      { env: dependencies.env || process.env, encoding: "utf8", windowsHide: true, timeout: 5000, maxBuffer: 1024 });
+      const engine = JSON.parse(probe.stdout || "{}");
+      if (probe.error || engine.edition !== "Core" || !evaluatePwshGate({ rawVersionOutput: engine.version, commandStatus: probe.status ?? 1 }).ok) return blocked();
+    } catch { return blocked(); }
+    const engineGuard = "if($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion.Major -lt 7){throw 'POWERSHELL_7_CORE_REQUIRED'}; ";
     args = [
-      "-NoProfile",
+      "-NoLogo", "-NoProfile", "-NonInteractive",
       "-Command",
       workingDirectory
-        ? `Start-Process -FilePath ${target} -WorkingDirectory ${workingDirectory} -WindowStyle Hidden`
-        : `Start-Process -FilePath ${target} -WindowStyle Hidden`,
+        ? `${engineGuard}Start-Process -FilePath ${target} -WorkingDirectory ${workingDirectory} -WindowStyle Hidden`
+        : `${engineGuard}Start-Process -FilePath ${target} -WindowStyle Hidden`,
     ];
   } else if (platform === "darwin") {
     command = "open";
@@ -252,6 +264,7 @@ export async function launchZoteroDesktop(opts) {
 
   const startWithSystemCommandFn = dependencies.startWithSystemCommand || async function() {
     const info = launchExecUsingSystemCommand(platform, zoteroExe, dependencies);
+    if (info.error) return { method: `system_command_${platform}`, command: info.command, resolvedTarget: info.resolvedTarget, success: false, error: info.error };
     try {
       const child = spawnFn(info.command, info.args, { detached: true, stdio: "ignore" });
       const spawnResult = await new Promise((resolve) => {
