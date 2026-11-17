@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { resolveApplicationRuntimeContext } from '../tools/lib/runtime_config.mjs';
+import { resolveApplicationRuntimeContext, resolveRuntimePaths } from '../tools/lib/runtime_config.mjs';
 import { createControlServices } from '../tools/lib/control_application_services.mjs';
 import { DoctorService } from '../tools/lib/control_doctor_service.mjs';
 import { main } from '../tools/runner/main.mjs';
@@ -15,6 +15,7 @@ import { readBoundedJson } from '../tools/lib/atomic_json.mjs';
 import { createNotificationReceipt } from '../tools/stage5/email_receipt.mjs';
 import { RuntimeLog } from '../tools/lib/runtime_logging.mjs';
 import { WindowsTaskScheduler } from '../tools/lib/windows_task_scheduler.mjs';
+import { scheduleSpec } from '../tools/lib/os_scheduler.mjs';
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 async function write(file, value) { await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, JSON.stringify(value)); }
 async function snapshot(root) {
@@ -45,7 +46,7 @@ async function fixture(t, layout = 'installed', mode = 'local') {
   return { root, app, data, env, context, services };
 }
 const check = (report, id) => report.checks.find(x => x.checkId === id);
-function diagnostic(f, overrides = {}) { return new DoctorService({ ...f.services, context: f.context, env: f.env,
+function diagnostic(f, overrides = {}) { return new DoctorService({ ...f.services, context: f.context, env: f.env, scheduleSpecImpl: f.scheduleSpecImpl,
   secrets: { health: async () => ({ filePresent: false, aclRuntime: true, credentials: [] }) }, ...overrides }); }
 test('healthy local preflight preserves platform evidence, optional WARN and zero writes across layouts', async t => {
   const platformStatus = process.platform === 'win32' ? 'PASS' : 'UNKNOWN';
@@ -197,10 +198,34 @@ async function schedulerFixture(t, layout = 'installed') {
   const file = path.join(f.data, 'config/paperecho.config.json');
   f.value = { ...JSON.parse(await fs.readFile(file)), schemaVersion: 6, profile: 'standard',
     scheduler: { schemaVersion: 1, enabled: true, time: '15:00', timezone: 'Asia/Shanghai' } };
-  await write(file, f.value); return f;
+  await write(file, f.value);
+  // Only the scheduler's pure plan uses Windows paths; all real files remain in f.root.
+  const windowsRoot = path.win32.join('C:/PaperEcho-Doctor-Fixture', createHash('sha256').update(f.root).digest('hex').slice(0, 24));
+  const windowsApp = path.win32.join(windowsRoot, '程序 & 目录');
+  f.schedulerPaths = resolveRuntimePaths({ platform: 'win32', applicationRoot: windowsApp, homeDir: 'C:/FixtureHome',
+    env: { PAPERECHO_LAYOUT: layout, ...(layout === 'dev' ? {} : { PAPERECHO_DATA_ROOT: layout === 'portable' ? path.win32.join(windowsApp, 'data') : path.win32.join(windowsRoot, '数据 目录') }) } });
+  f.scheduleSpecImpl = ({ paths, platform, config }) => {
+    assert.equal(platform, 'win32'); assert.equal(paths.applicationRoot, f.app); assert.equal(paths.userDataRoot, f.data);
+    assert.equal(paths.cacheRoot, f.context.cacheRoot); assert.equal(paths.layout, layout);
+    return scheduleSpec({ paths: f.schedulerPaths, platform, config });
+  };
+  return f;
 }
 const schedulerResponse = (extra = {}) => ({ schemaVersion: 1, status: 'PASS', exists: true, currentUser: true,
   leastPrivilege: true, interactiveToken: true, enabled: true, definitionMatches: true, ...extra });
+
+test('Windows scheduler fixture plans are pure and reject POSIX or UNC task roots', async t => {
+  const f = await schedulerFixture(t), before = await snapshot(f.root);
+  const paths = resolveRuntimePaths({ applicationRoot: f.app, env: f.env });
+  const plan = f.scheduleSpecImpl({ paths, platform: 'win32', config: f.value });
+  assert.equal(plan.userDataRoot, f.schedulerPaths.userDataRoot);
+  assert.equal(plan.executable, path.win32.join(f.schedulerPaths.applicationRoot, 'PaperEcho.exe'));
+  for (const root of ['/fixture-posix', '//fixture-host/share']) {
+    assert.throws(() => scheduleSpec({ platform: 'win32', config: f.value, paths: { layout: 'installed',
+      applicationRoot: root + '/app', userDataRoot: root + '/data', cacheRoot: root + '/cache' } }), /SCHEDULER_LOCAL_DRIVE_REQUIRED/);
+  }
+  assert.deepEqual(await snapshot(f.root), before);
+});
 
 test('OS scheduler diagnostics query only the canonical task, remain advisory and preserve business checks (mock OS)', async t => {
   const cases = [
@@ -222,7 +247,10 @@ test('OS scheduler diagnostics query only the canonical task, remain advisory an
         schedulerTransport: async request => {
           queries++; assert.equal(request.operation, 'query'); assert.equal(request.definition, undefined);
           assert.equal(request.sandboxOnly, false); assert.equal(request.triggerEnabled, enabled);
-          assert.ok(request.arguments.includes('--scheduled-daily')); assert.ok(request.arguments.includes(f.data));
+          assert.ok(request.arguments.includes('--scheduled-daily')); assert.ok(request.arguments.includes(f.schedulerPaths.userDataRoot));
+          assert.equal(request.executable, path.win32.join(f.schedulerPaths.applicationRoot, 'PaperEcho.exe'));
+          assert.equal(request.workingDirectory, f.schedulerPaths.applicationRoot);
+          assert.equal(request.taskId, scheduleSpec({ paths: f.schedulerPaths, platform: 'win32', config: f.value }).taskId);
           return extra === null ? null : schedulerResponse({ ...extra, xml: 'dummy-private-secret', path: f.root });
         } }).status();
       const result = check(report, 'scheduler.os');
@@ -240,10 +268,11 @@ test('OS scheduler diagnostics query only the canonical task, remain advisory an
 test('OS scheduler query failures are UNKNOWN without private exception details or business blocking (mock OS)', async t => {
   const f = await schedulerFixture(t);
   for (const code of ['EACCES', 'SCHEDULER_OS_OPERATION_FAILED', 'ETIMEDOUT']) {
-    const before = await snapshot(f.root);
+    const before = await snapshot(f.root); let queries = 0;
     const report = await diagnostic(f, { platform: 'win32', schedulerTransport: async request => {
-      assert.equal(request.operation, 'query'); throw Object.assign(new Error(`dummy-private-token ${f.root}`), { code });
+      queries++; assert.equal(request.operation, 'query'); throw Object.assign(new Error(`dummy-private-token ${f.root}`), { code });
     } }).status();
+    assert.equal(queries, 1);
     const result = check(report, 'scheduler.os'); assert.equal(result.status, 'UNKNOWN'); assert.equal(result.blocking, false);
     assert.ok(!JSON.stringify(result).includes(f.root)); assert.doesNotMatch(JSON.stringify(result), /dummy-private|EACCES|ETIMEDOUT/);
     assert.deepEqual(await snapshot(f.root), before);

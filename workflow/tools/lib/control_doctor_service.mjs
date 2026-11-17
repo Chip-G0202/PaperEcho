@@ -63,8 +63,8 @@ async function bounded(task, milliseconds) {
 
 // Only summaries cross this boundary. Never return owner objects or exception text.
 export class DoctorService {
-  constructor({ config, secrets, research, review, context, env, fsApi = fs, preflight = runPreflight, schedulerTransport, platform = process.platform }) {
-    Object.assign(this, { config, secrets, research, review, context, env, fsApi, preflight, schedulerTransport, platform });
+  constructor({ config, secrets, research, review, context, env, fsApi = fs, preflight = runPreflight, schedulerTransport, platform = process.platform, scheduleSpecImpl = scheduleSpec }) {
+    Object.assign(this, { config, secrets, research, review, context, env, fsApi, preflight, schedulerTransport, platform, scheduleSpecImpl });
   }
   async configuration() { return { configurationIssues: modelConfigurationIssues(await this.config.list(), await this.secrets.list()) }; }
   async status({ signal, queryOsScheduler = true } = {}) {
@@ -175,7 +175,7 @@ export class DoctorService {
       if (resolved.options.mode === 'local' || paths.layout === 'dev') {
         add('scheduler.os', 'PASS', '当前运行路径或开发布局不适用正式 OS 调度；未查询任务'); return;
       }
-      const spec = scheduleSpec({ paths, platform: this.platform,
+      const spec = this.scheduleSpecImpl({ paths, platform: this.platform,
         config: { ...resolved.config, mode: resolved.options.mode, profile: resolved.options.profile } });
       const state = await new WindowsTaskScheduler({ env: this.env, transport: this.schedulerTransport }).execute('query', spec).catch(() => null);
       if (!state || state.exists && (typeof state.definitionMatches !== 'boolean' || typeof state.enabled !== 'boolean')) {
