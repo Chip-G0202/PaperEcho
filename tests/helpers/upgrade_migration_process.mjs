@@ -7,10 +7,11 @@ import tls from 'node:tls';
 import http from 'node:http';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
+import { createIsolatedTestChild } from './isolated_child_environment.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const sourceService = new URL('../../workflow/tools/lib/upgrade_migration_service.mjs', import.meta.url).href;
-export const migrationChildEnvironment = () => Object.fromEntries(['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'USERPROFILE', 'PWSH_PATH'].filter(k => process.env[k]).map(k => [k, process.env[k]]));
+export const migrationChildEnvironment = (f, env = {}) => createIsolatedTestChild(f.root, { applicationRoot: f.hostEnv.PAPERECHO_APPLICATION_ROOT, runtimeEnv: { ...f.hostEnv, ...env } });
 export function blockMigrationNetwork() {
   let calls = 0;
   const slots = [[globalThis, 'fetch'], [net, 'connect'], [net, 'createConnection'], [tls, 'connect'], [http, 'request'], [http, 'get'], [https, 'request'], [https, 'get']];
@@ -20,9 +21,11 @@ export function blockMigrationNetwork() {
   return { get calls() { return calls; }, restore() { slots.forEach(([owner, key], i) => { owner[key] = original[i]; }); syncBuiltinESMExports(); } };
 }
 export async function recoverMigrationInFreshProcess(f, { rollback = false } = {}) {
-  const encoded = Buffer.from(JSON.stringify({ env: f.hostEnv, workspace: f.root })).toString('base64');
+  const scope = migrationChildEnvironment(f);
+  scope.validate();
+  const encoded = Buffer.from(JSON.stringify({ env: scope.env, workspace: f.root })).toString('base64');
   const child = spawn(process.execPath, [self, sourceService, encoded, 'RECOVER_ONLY', rollback ? 'rollback' : ''],
-    { env: migrationChildEnvironment(), windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    { env: scope.env, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
   const messages = []; child.on('message', value => messages.push(value));
   const closed = once(child, 'close'); const timer = setTimeout(() => child.kill('SIGKILL'), 90000);
   try {
@@ -30,7 +33,7 @@ export async function recoverMigrationInFreshProcess(f, { rollback = false } = {
     assert.equal(signal, null, 'fresh recovery must exit normally'); assert.equal(code, 0, messages[0]?.error);
     assert.equal(messages.length, 1); assert.equal(messages[0].externalCalls, 0);
     await waitExited(child.pid); return messages[0].result;
-  } finally { clearTimeout(timer); }
+  } finally { clearTimeout(timer); scope.cleanup(); }
 }
 export async function waitExited(pid) {
   const until = Date.now() + 5000;
@@ -40,16 +43,18 @@ export async function waitExited(pid) {
     await new Promise(resolve => setTimeout(resolve, 25));
   }
 }
-export async function terminateMigrationAt(f, phase, { runtime = process.execPath, serviceURL = sourceService, env = migrationChildEnvironment(), fault = '', cwd } = {}) {
-  const encoded = Buffer.from(JSON.stringify({ env: f.hostEnv, workspace: f.root })).toString('base64');
-  const child = spawn(runtime, [self, serviceURL, encoded, phase, fault], { env, cwd, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+export async function terminateMigrationAt(f, phase, { runtime = process.execPath, serviceURL = sourceService, env = {}, fault = '', cwd } = {}) {
+  const scope = migrationChildEnvironment(f, env);
+  scope.validate();
+  const encoded = Buffer.from(JSON.stringify({ env: scope.env, workspace: f.root })).toString('base64');
+  const child = spawn(runtime, [self, serviceURL, encoded, phase, fault], { env: scope.env, cwd, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
   const closed = once(child, 'close'); let timer, message;
   try {
     message = await Promise.race([once(child, 'message').then(([value]) => value), closed.then(([code, signal]) => { throw new Error('MIGRATION_CHILD_EXIT_' + code + '_' + signal); }),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('MIGRATION_CHILD_TIMEOUT')), 90000); })]);
     assert.equal(message.phase, phase, message.error || 'MIGRATION_CHILD_PHASE_MISSING');
     assert.equal(message.guardPids.length, 2); assert.ok(message.guardPids.every(Number.isInteger));
-  } finally { clearTimeout(timer); child.kill('SIGKILL'); await closed; }
+  } finally { clearTimeout(timer); child.kill('SIGKILL'); try { await closed; if (message?.guardPids) await Promise.all(message.guardPids.map(waitExited)); } finally { scope.cleanup(); } }
   await waitExited(child.pid); await Promise.all(message.guardPids.map(waitExited));
   return message.runtime;
 }

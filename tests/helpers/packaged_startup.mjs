@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { createIsolatedTestChild } from './isolated_child_environment.mjs';
 
 const self = fileURLToPath(import.meta.url), mode = process.argv[2];
 const load = (core, file) => import(pathToFileURL(path.join(core, file)).href);
@@ -51,10 +52,13 @@ if (['--crash', '--recover'].includes(mode)) {
   const root = await fs.mkdtemp(path.join(base, 'packaged-startup-')), pids = [], results = [];
   console.log('PACKAGED_STARTUP_FIXTURE ' + path.basename(root));
   const outside = path.parse(repo).root;
-  const safeEnv = { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, COMSPEC: process.env.COMSPEC, USERPROFILE: process.env.USERPROFILE, LOCALAPPDATA: process.env.LOCALAPPDATA, PATH: '', PAPERECHO_SKIP_DOTENV: '1' };
+  const safeEnv = { PATH: '', PAPERECHO_SKIP_DOTENV: '1' };
   async function run(exe, args, env, crash = false) {
     if (args.includes('--smoke')) args = ['--force-device-scale-factor=1', ...args];
-    const child = spawn(exe, args, { cwd: outside, env, windowsHide: true, shell: false, stdio: crash ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'] }); pids.push(child.pid);
+    const scope = createIsolatedTestChild(root, { applicationRoot: path.dirname(exe), runtimeEnv: env });
+    scope.validate();
+    try {
+    const child = spawn(exe, args, { cwd: outside, env: scope.env, windowsHide: true, shell: false, stdio: crash ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'] }); pids.push(child.pid);
     let text = '', timer;
     child.stdout.on('data', b => { text = (text + b).slice(-32768); }); child.stderr.on('data', b => { text = (text + b).slice(-32768); });
     const closed = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', code => resolve({ code, text })); });
@@ -63,6 +67,7 @@ if (['--crash', '--recover'].includes(mode)) {
       if (crash) { await Promise.race([new Promise(resolve => child.once('message', m => { assert.equal(m.step, 'persisted'); resolve(); })), closed.then(() => assert.fail('CRASH_BOUNDARY_NOT_REACHED')), timeout]); child.kill(); }
       return await Promise.race([closed, timeout]);
     } finally { clearTimeout(timer); if (child.exitCode === null && child.signalCode === null) { child.kill(); await closed; } }
+    } finally { scope.cleanup(); }
   }
   async function businessSnapshot(data) {
     const hashes = {};
