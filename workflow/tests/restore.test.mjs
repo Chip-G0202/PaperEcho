@@ -198,7 +198,8 @@ test('concurrent services publish only one complete root and reject same-instanc
   const firstSettled = Promise.allSettled([first]);
   let firstOutcome, secondOutcome, activeWhileGated;
   try {
-    await waiting; mark('first-gated'); activeWhileGated = service.active;
+    // Surface a pre-gate rejection (including unsupported platforms) instead of hanging forever.
+    await Promise.race([waiting, first.then(() => { throw new Error('RESTORE_GATE_NOT_REACHED'); })]); mark('first-gated'); activeWhileGated = service.active;
     await assert.rejects(service.restore({ input: f.input, target: f.target, password: password() }), /RESTORE_BUSY/);
     mark('second-start'); [secondOutcome] = await Promise.allSettled([observe('second', f.restore())]);
   } finally { mark('gate-release'); release(); [firstOutcome] = await firstSettled; }

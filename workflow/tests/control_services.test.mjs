@@ -276,7 +276,7 @@ test('v2.3 model config paths and review master switch use the same formal owner
   const env = { TITLE_TRANSLATION_CONFIG_PATH: translation, PREFERENCE_LEARNING_CONFIG_PATH: preference };
   const service = new ConfigService({ root, env });
   const listed = await service.list();
-  assert.equal(listed.find((entry) => entry.id === 'translation.model').value, 'legacy-translation');
+  assert.equal(listed.find((entry) => entry.id === 'translation.model').value, 'legacy-preference');
   assert.equal(listed.find((entry) => entry.id === 'preference.model').value, 'legacy-preference');
   assert.equal(listed.find((entry) => entry.id === 'review.master').value, false);
   await service.updateMany([
@@ -286,8 +286,10 @@ test('v2.3 model config paths and review master switch use the same formal owner
     { id: 'review.enabled', value: true },
     { id: 'preference.enabled', value: true },
   ]);
-  assert.equal(getTranslationConfig({ env }).model, 'saved-translation');
+  assert.equal(getTranslationConfig({ env }).model, 'saved-preference');
   assert.equal(getPreferenceLearningConfig({ env }).model, 'saved-preference');
+  assert.equal(JSON.parse(await fs.readFile(translation, 'utf8')).model, 'saved-translation');
+  assert.equal(JSON.parse(await fs.readFile(preference, 'utf8')).model, 'saved-preference');
   const workflowRules = JSON.parse(await fs.readFile(review, 'utf8')).llm_review;
   assert.equal(workflowRules.enabled && workflowRules.grade_review_enabled && workflowRules.preference_learning_enabled, true);
   await assert.rejects(fs.access(path.join(root, 'config', 'title_translation.config.json')), { code: 'ENOENT' });
@@ -317,6 +319,29 @@ test('failed first runner settings write removes the newly initialized owner', a
   let calls = 0; const service = new ConfigService({ root, verify: async () => { if (++calls === 2) throw new Error('post-write'); } });
   await assert.rejects(service.update('runtime.mode', 'desktop'), /post-write/);
   await assert.rejects(fs.access(path.join(root, 'config', 'paperecho.config.json')), { code: 'ENOENT' });
+});
+test('first Settings migration verifies the requested edit before publication and preserves legacy owners on failure', async t => {
+  const root=await fixture(t),target=path.join(root,'config/paperecho.config.json');
+  const legacy=path.join(root,'config/title_translation.config.json'),original='{"model":"legacy-unchanged"}\n';await fs.writeFile(legacy,original);
+  let staged=false;
+  const service=new ConfigService({root,env:{},atomicOptions:{validateTemporary:async temporary=>{
+    const candidate=JSON.parse(await fs.readFile(temporary,'utf8'));assert.equal(candidate.mode,'desktop');assert.equal(candidate.weekly.intervalDays,9);staged=true;throw new Error('staged-rejected');
+  }}});
+  await assert.rejects(service.updateMany([{id:'runtime.mode',value:'desktop'},{id:'weekly.interval',value:9}]),/staged-rejected/);
+  assert.equal(staged,true);await assert.rejects(fs.access(target),{code:'ENOENT'});assert.equal(await fs.readFile(legacy,'utf8'),original);
+  assert.equal((await fs.readdir(path.dirname(target))).some(name=>name.endsWith('.tmp')),false);
+});
+test('failed Settings edit during an existing schema upgrade preserves the original canonical bytes',async t=>{
+  const root=await fixture(t),target=path.join(root,'config/paperecho.config.json');
+  const original=JSON.stringify({schemaVersion:3,mode:'local',profile:'standard',common:{},desktop:{},web:{},local:{input:'input.json',outputRoot:'output'}})+'\n';await fs.writeFile(target,original);
+  const service=new ConfigService({root,env:{},atomicOptions:{validateTemporary:async()=>{throw new Error('upgrade-edit-rejected');}}});
+  await assert.rejects(service.update('runtime.mode','desktop'),/upgrade-edit-rejected/);assert.equal(await fs.readFile(target,'utf8'),original);
+});
+test('first Settings edit migrates only the explicitly selected canonical owner',async t=>{
+  const root=await fixture(t),target=path.join(root,'selected-owner.json');
+  const service=new ConfigService({root,env:{PAPERECHO_APPLICATION_CONFIG:target}});
+  await service.update('runtime.mode','desktop');assert.equal(JSON.parse(await fs.readFile(target,'utf8')).mode,'desktop');
+  await assert.rejects(fs.access(path.join(root,'config/paperecho.config.json')),{code:'ENOENT'});
 });
 test('suggestion accept/reject/revise use formal owner; high-risk add applies and unverified targets fail closed', async (t) => {
   const root = await fixture(t);

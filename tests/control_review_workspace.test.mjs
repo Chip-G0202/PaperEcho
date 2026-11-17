@@ -171,7 +171,7 @@ for (const configured of [true, false]) test(`credential ${configured ? 'configu
   assert.equal(app.calls.length, 1); assert.equal(app.calls[0].value === typed, true, 'submit without trimming');
   assert.equal(app.input.value, ''); assert.equal(editor.hidden, true); assert.equal(app.save.disabled, true);
   assert.equal(app.document.activeElement, byText(app.row, '修改'));
-  assert.equal(app.notice.dataset.kind, 'success'); assert.match(app.notice.textContent, /已保存到本地.*外部环境仍优先.*进程需重启/);
+  assert.equal(app.notice.dataset.kind, 'success'); assert.equal(app.notice.textContent, '凭据已保存。');
   assert.equal(app.main.textContent.includes(typed), false); assert.equal(byText(app.row, '修改').hidden, false);
   await byText(app.row, '清除凭据').click(); assert.equal(app.calls.at(-1).action, 'clear');
   assert.equal(app.calls.at(-1).value, undefined); assert.equal(editor.hidden, false); assert.equal(app.input.value, ''); assert.equal(app.save.disabled, true);
@@ -508,7 +508,7 @@ test('unapplied rule responses never count a click as terminal and remain visibl
 test('route parser restores L1/L2/L3 state and Settings keeps credentials write-only', async () => {
   const app = ui(); app.setApi(async (url) => url === '/api/credentials' ? [{ id: 'SMTP_PASS', configured: true, writable: true, storageClass: 'local-managed' }] : [{ category: 'General', available: true, id: 'mode', description: '运行模式', type: 'enum', value: 'local', validation: { values: ['local', 'desktop'] } }, { category: 'Sources', available: true, id: 'source', description: '启用来源', type: 'boolean', value: true, validation: {} }]);
   assert.deepEqual({ ...app.parseRoute('#feedback/rating/manual') }, { page: 'feedback', feedbackView: 'rating', reviewSection: 'manual', settingsGroup: 'common', settingsView: 'databases' });
-  assert.equal(app.parseRoute('#feedback/suggestions').feedbackView, 'rules'); assert.equal(app.parseRoute('#settings/models/preference').settingsView, 'preference');
+  assert.equal(app.parseRoute('#feedback/suggestions').feedbackView, 'rules'); assert.equal(app.parseRoute('#settings/models/preference').settingsView, 'ai');
   assert.equal(app.parseRoute('#settings/runtime/path').settingsGroup, 'runtime');
   await app.settings('connections', 'credentials');
   assert.equal(app.main.querySelectorAll('input').find((node) => node.type === 'password').value, ''); assert.match(app.main.textContent, /连接测试尚未开放/);
@@ -588,9 +588,11 @@ test('completion plans route to remaining queues and end only when all work is d
   app.showCompletionModal(app.completionPlan('normal', { normal: 0, manual: 1, rules: 1 })); app.showCompletionModal(app.completionPlan('normal', { normal: 0, manual: 1, rules: 1 }));
   assert.equal(app.body.querySelectorAll('.completion-backdrop').length, 1); assert.match(app.body.textContent, /1 篇文献需要人工复核.*1 条规则建议等待处理.*前往人工复核.*前往规则建议.*稍后处理/);
 });
+const idleNativeRun=()=>({status:'idle',runId:null,stages:[],current:-1,elapsed:0,products:[]});
 test('delivery pages contain no demo entry points or bundled demo data', async () => {
   assert.doesNotMatch(script, /demoMode|demoPapers|demoRuleSuggestions|radar-demo|weekly-demo|体验示例|查看[^'\n]*示例|示例模式|演示内容/);
   const app = ui(); app.setApi(async (url) => {
+    if (url === '/api/run') return idleNativeRun();
     if (url === '/api/status') return {};
     if (url === '/api/schedule-status') return { status: 'before_slot', scheduledTime: '15:00', today: { plannedSlot: '2026-09-23T07:00:00.000Z', selectedFlow: 'radar' }, weekly: { lastSuccessfulPlannedSlot: '2026-09-21T07:00:00.000Z', nextDuePlannedSlot: '2026-09-28T07:00:00.000Z' } };
     if (url === '/api/settings' || url === '/api/credentials' || url === '/api/suggestions') return [];
@@ -605,21 +607,23 @@ test('delivery pages contain no demo entry points or bundled demo data', async (
 test('Overview places its single action row after today task and before statistics without changing routes', async () => {
   const app=ui();
   app.setApi(async url => {
+    if (url === '/api/run') return idleNativeRun();
     if (url === '/api/status') return {pendingSuggestions:3,needsReview:2,lastRun:{status:'completed'},integrity:{newlyConfirmedRetractions:1,newCorrections:2,newExpressionsOfConcern:3}};
     if (url === '/api/schedule-status') return {status:'ready',scheduledTime:'15:00',today:{selectedFlow:'radar'},weekly:{lastSuccessfulPlannedSlot:'2026-10-01T07:00:00Z'}};
     return {runId:'overview-fixture',total:2,items:papers(2)};
   });
   await app.home();
   const task=app.main.querySelector('.daily-plan'), actions=app.main.querySelector('.quick-links'), grid=app.main.querySelector('.grid');
-  assert.equal(app.main.children.indexOf(actions),app.main.children.indexOf(task)+1);
-  assert.equal(app.main.children.indexOf(grid),app.main.children.indexOf(actions)+1);
+  assert.equal(actions.parentElement,task);
+  assert.equal(task.children.at(-1),actions);
+  assert.equal(app.main.children.indexOf(grid),app.main.children.indexOf(task)+1);
   assert.equal(app.main.querySelectorAll('.quick-links').length,1);
   for (const name of ['开始文献评级','提交研究方向反馈']) assert.equal(app.main.querySelectorAll('button').filter(node=>node.textContent===name).length,1);
   const [review,research]=actions.querySelectorAll('button');
   assert.equal(review.className,'primary');assert.notEqual(research.className,'primary');
   await review.click();assert.equal(app.location.hash,'feedback/rating/normal');
   await research.click();assert.equal(app.location.hash,'feedback/research');
-  assert.match(app.main.textContent,/今日任务.*开始文献评级.*提交研究方向反馈.*最近周报.*最近 Radar.*本次文献数量.*待确认规则建议.*A级.*最近运行.*需人工复核.*完整性提醒/);
+  assert.match(app.main.textContent,/今日任务.*开始文献评级.*提交研究方向反馈.*最近研究简报.*最近每日雷达.*本次文献数量.*待确认规则建议.*A级.*最近运行.*需人工复核.*完整性提醒/);
   assert.equal(grid.children[2].querySelector('.metric').textContent,'2');
   assert.equal(grid.children[3].querySelector('.metric').textContent,'3');
 });
@@ -630,25 +634,25 @@ test('Overview condenses scheduled status and keeps every actionable exception v
   const baseline = { lastSuccessfulPlannedSlot: '2026-09-21T07:00:00.000Z', nextDuePlannedSlot: '2026-09-28T07:00:00.000Z' };
   const normal = { status: 'ready', scheduledTime: '15:00', today: { plannedSlot: slot, selectedFlow: 'radar' }, weekly: baseline, currentRun: null };
   const cases = [
-    [normal, /今日任务.*Daily Radar.*今天 15:00 · 北京时间.*下次周报/],
-    [{ ...normal, today: { ...normal.today, selectedFlow: 'weekly' } }, /今日任务.*周报.*今天 15:00/],
+    [normal, /今日任务.*每日雷达.*今天 15:00 · 北京时间.*下次研究简报/],
+    [{ ...normal, today: { ...normal.today, selectedFlow: 'weekly' } }, /今日任务.*研究简报.*今天 15:00/],
     [{ ...normal, status: 'before_slot' }, /尚未到时间/],
-    [{ ...normal, weekly: { lastSuccessfulPlannedSlot: null, nextDuePlannedSlot: slot } }, /尚未建立周报周期.*首次计划任务将生成周报.*首次周报/],
+    [{ ...normal, weekly: { lastSuccessfulPlannedSlot: null, nextDuePlannedSlot: slot } }, /尚未建立研究简报周期.*首次计划任务将生成研究简报.*首次研究简报/],
     [{ ...normal, status: 'unsupported', runtimePath: 'local' }, /本地运行路径不支持定时任务.*前往运行路径/],
     [{ ...normal, status: 'invalid', reason: 'SCHEDULE_STATE_INVALID:missing_weekly_success' }, /计划状态异常.*计划记录格式或内容不一致.*查看运行状态/],
     [{ ...normal, status: 'recovery_required', currentRun: { flow: 'radar', state: 'recovery_required', business: 'not_completed' } }, /需要恢复上次运行.*查看运行状态/],
-    [{ ...normal, status: 'recovery_required', currentRun: { flow: 'weekly', state: 'recovery_required', business: 'not_completed' } }, /周报未完成，等待恢复.*周期尚未推进/],
-    [{ ...normal, status: 'recovery_required', currentRun: { flow: 'weekly', state: 'recovery_required', business: 'completed' }, notification: 'pending' }, /周报已完成，通知待恢复.*周报主体已成功/],
-    [{ ...normal, currentRun: { flow: 'weekly', state: 'completed', business: 'completed' }, notification: 'pending' }, /周报已完成，通知待恢复.*周报主体已成功/],
-    [{ ...normal, status: 'radar_disabled' }, /Daily Radar 未启用.*今日任务无法运行.*前往 Radar 设置/],
+    [{ ...normal, status: 'recovery_required', currentRun: { flow: 'weekly', state: 'recovery_required', business: 'not_completed' } }, /研究简报未完成，等待恢复.*周期尚未推进/],
+    [{ ...normal, status: 'recovery_required', currentRun: { flow: 'weekly', state: 'recovery_required', business: 'completed' }, notification: 'pending' }, /研究简报已完成，通知待恢复.*研究简报主体已成功/],
+    [{ ...normal, currentRun: { flow: 'weekly', state: 'completed', business: 'completed' }, notification: 'pending' }, /研究简报已完成，通知待恢复.*研究简报主体已成功/],
+    [{ ...normal, status: 'radar_disabled' }, /每日雷达 未启用.*今日任务无法运行.*前往自动化设置/],
   ];
-  app.setApi(async (url) => url === '/api/status' ? {} : url === '/api/schedule-status' ? app.scheduleFixture : { runId: null, total: 0, items: [] });
+  app.setApi(async (url) => url === '/api/run' ? idleNativeRun() : url === '/api/status' ? {} : url === '/api/schedule-status' ? app.scheduleFixture : { runId: null, total: 0, items: [] });
   for (const [schedule, expected] of cases) {
     app.scheduleFixture = schedule; app.main.replaceChildren(); await app.home();
     assert.match(app.main.textContent, expected);
-    assert.doesNotMatch(app.main.textContent, /Weekly 周报|外部 Agent|运行机制|查看每日计划/);
+    assert.doesNotMatch(app.main.textContent, /Weekly 研究简报|外部 Agent|运行机制|查看每日计划/);
   }
-  assert.deepEqual(JSON.parse(JSON.stringify(app.settingViews.automation.map(([key, title]) => [key, title]))), [['radar', 'Daily Radar'], ['weekly', '周报']]);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.settingViews.automation.map(([key, title]) => [key, title]))), [['radar', '自动化']]);
   assert.equal(app.parseRoute('#settings/automation/plan').page, 'home');
 });
 test('Settings separates databases and RSS, colocates review toggles and preserves real values', async () => {
@@ -780,11 +784,13 @@ test('notification UI saves event preferences separately and protects test in-fl
   release(); await pending; assert.equal(button.disabled, false); assert.equal(button.textContent, '发送测试通知'); assert.match(modal.textContent, /发送成功/);
 });
 test('automation switch saves through its owner and updates visible state', async () => {
-  const app = ui(); const calls = []; const settings = [{ category: 'Radar', available: true, id: 'radar.enabled', description: '启用 Daily Radar', type: 'boolean', value: false, validation: {} }];
-  app.setApi(async (url, value) => { if (url === '/api/credentials') return []; if (!value) return settings; calls.push(value); return { saved: true }; });
-  await app.settings('automation', 'radar'); assert.match(app.main.textContent, /非周报日运行.*当前已关闭/);
-  const toggle = app.main.querySelectorAll('input').find((input) => input.type === 'checkbox'); toggle.checked = true; await byText(app.main, '保存本组').click();
-  assert.equal(calls[0].updates[0].id, 'radar.enabled'); assert.match(app.main.textContent, /当前已开启/);
+  const app = ui(); const calls = []; const settings = [{ category: 'Radar', available: true, id: 'radar.enabled', description: '启用每日雷达', type: 'boolean', value: false, validation: {} }];
+  app.setApi(async (url, value) => { if (url === '/api/credentials') return []; if (!value) return settings; calls.push(value); return { saved: true, scheduling: {state:'registered',time:'15:00'} }; });
+  await app.settings('automation', 'radar'); assert.match(app.main.textContent, /每日雷达.*在研究简报间隔期间运行每日检索/);
+  const row=app.main.querySelector('[data-setting="radar.enabled"]');const toggle=row.querySelector('input');assert.equal(toggle.checked,false);
+  toggle.checked=true;await byText(row,'保存').click();assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{id:'radar.enabled',value:true}]);
+  assert.equal(settings[0].value,true);assert.equal(toggle.checked,true);assert.match(app.notice.textContent,/每日雷达配置已保存.*系统任务已注册/);
+  app.main.replaceChildren();await app.settings('automation','radar');assert.equal(app.main.querySelector('[data-setting="radar.enabled"]').querySelector('input').checked,true);
 });
 test('Settings uses real state and exposes no demo controls', async () => {
   const app = ui(); const calls = []; const settings = [

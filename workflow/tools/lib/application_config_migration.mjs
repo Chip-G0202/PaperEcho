@@ -43,13 +43,14 @@ export function upgradeOutboundChannelsConfig(config, now = () => new Date()) {
   next.migration = { fromSchema: config.schemaVersion, toSchema: 6, success: true, timestamp: now().toISOString() };
   return next;
 }
-export async function migrateApplicationConfig({ root, env = {}, configPath, atomicOptions = {}, now = () => new Date() } = {}) {
+export async function migrateApplicationConfig({ root, env = {}, configPath, atomicOptions = {}, now = () => new Date(), prepare } = {}) {
   const target = applicationConfigPath({ root, env: {}, configPath });
   return withAtomicJsonLock(target, async () => {
     const old = await read(target);
     if (old) validateRunnerConfigObject(old);
     if ([3, 4, 5, 6].includes(old?.schemaVersion)) {
       const candidate = normalizeNotificationPreferences(upgradeOutboundChannelsConfig(old, now));
+      await prepare?.(candidate);
       if (JSON.stringify(candidate) === JSON.stringify(old)) return { migrated: false, schemaVersion: 6 };
       validateRunnerConfigObject(candidate);
       const backup = `${target}.v${old.schemaVersion}-backup`;
@@ -128,6 +129,7 @@ export async function migrateApplicationConfig({ root, env = {}, configPath, ato
     candidate.common.notifications.weekly = { enabled: true };
     candidate.common.notifications.channels = Object.fromEntries(['qq','wechat','feishu','wecom'].map(id => [id, { enabled: false }]));
     candidate.migration = { fromSchema: old?.schemaVersion || 0, toSchema: 6, success: true, sourceKinds: sources, timestamp: now().toISOString() };
+    await prepare?.(candidate);
     validateRunnerConfigObject(candidate);
     // The original unified config is retained separately; domain files are never rewritten.
     if (old) {

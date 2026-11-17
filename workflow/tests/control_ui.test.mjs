@@ -26,7 +26,7 @@ test('System renders application metadata version and an honest unknown fallback
     assert.ok(nodes.some(node => node.tag === 'dd' && node.text === (version ? `PaperEcho v${version}` : 'PaperEcho（版本未标定）')));
   }
   assert.doesNotMatch(source, /PaperEcho v2\.5/);
-  assert.match(app, /PaperEcho v2\.5 的 Web 路径使用个人文库/);
+  assert.match(app, /PaperEcho 的 Web 路径使用个人文库/);
 });
 test('support download selects a destination before POST and handles cancellation, permissions and size safely', async () => {
   const source = app.slice(app.indexOf('async function downloadSupportBundle()'), app.indexOf('async function system()'));
@@ -138,8 +138,8 @@ test('Settings exposes product controls while hiding internal LLM request batchi
   assert.match(css, /\.source-options label:has\(input:checked\)/);
   assert.match(css, /\.source-options label:has\(input:focus-visible\)/);
   assert.match(app, /featureToggleIds/); assert.match(app, /container\.dataset\.featureCollapsed/); assert.match(app, /row\.hidden = !expanded/); assert.match(app, /input\.placeholder = settingPlaceholder/);
-  assert.match(app, /writeIds: \['review\.master', 'review\.enabled', 'preference\.enabled'\]/); assert.doesNotMatch(app, /\['rating', '评级设置'/);
-  assert.match(app, /translation\.enabled/); assert.match(app, /updates: values\.map/); assert.doesNotMatch(app, /查看完整设置示例|renderAdvancedSettingsDemo|advanced-demo/);
+  assert.match(app, /async function appendAiService/); assert.match(app, /id: 'ai\.enabled', value: true/); assert.match(app, /preference\.enabled/); assert.doesNotMatch(app, /\['rating', '评级设置'/);
+  assert.match(app, /translation\.enabled/); assert.match(app, /const updates = values\.map/); assert.match(app, /featureOptions\.mapUpdates/); assert.doesNotMatch(app, /查看完整设置示例|renderAdvancedSettingsDemo|advanced-demo/);
   assert.doesNotMatch(app, /input\.disabled = true; row\.append\(label\(setting\.description, input\)/);
   assert.match(app, /Zotero Web 配置/); assert.match(app, /个人文库/); assert.doesNotMatch(app, /群组文库|Group ID/); assert.match(app, /Zotero 数字 User ID/); assert.match(app, /API v3/); assert.match(app, /写入权限/); assert.match(app, /button\('修改'/); assert.match(app, /button\('保存'/); assert.match(app, /清除/);
   assert.doesNotMatch(app, /runtimePathFields[\s\S]{0,400}web\.apiBase/); assert.match(app, /PaperEcho 本地工作区/);

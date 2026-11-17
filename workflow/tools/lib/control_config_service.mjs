@@ -328,37 +328,49 @@ export class ConfigService {
     const notificationEdit = resolved.some(({ id }) => /^(email\.|smtp\.|notification\.|qq\.|wechat\.|feishu\.|wecom\.)/.test(id));
     const outboundEdit = resolved.some(({ id }) => /^(wechat\.|feishu\.|wecom\.)/.test(id));
     const qqEdit = resolved.some(({ id }) => id.startsWith('qq.'));
+    const prepareCanonical = async candidate => {
+      const priorBinding = resolved.some(row => ['ai.endpoint', 'ai.provider'].includes(row.id)) ? await this.serviceBinding() : '';
+      for (const { id, value, definition } of resolved) {
+        const section = DOMAIN_SECTIONS[definition.file];
+        const owner = section ? (candidate[section] ||= {}) : candidate;
+        if (id === 'pubmed.query' && owner.keyword_groups) throw new Error('SEARCH_KEYWORD_OWNER_REQUIRED');
+        if (['ai.endpoint', 'ai.provider'].includes(id) && priorBinding && !owner.shared_service?.credential_service) {
+          (owner.shared_service ||= {}).credential_service = priorBinding;
+        }
+        put(owner, definition.key, value);
+        if (id === 'weekly.interval') { owner.weekly.enabled = true; if (owner.profile === 'radar') owner.profile = 'standard'; }
+        if (definition.key.startsWith('keyword_groups.')) owner.query = buildPubMedQueryFromKeywordGroups(owner.keyword_groups);
+        await this.verify(owner, definition);
+      }
+      if (automationEdit) candidate.scheduler = schedulerConfig(automationEnabled(candidate), candidate.scheduler?.time);
+      validateRunnerConfigObject(candidate);
+      return candidate;
+    };
+    const verifyCanonical = async temporary => {
+      const readback = JSON.parse(await fs.readFile(temporary, 'utf8'));
+      validateRunnerConfigObject(readback);
+      for (const { definition } of resolved) await this.verify(DOMAIN_SECTIONS[definition.file] ? readback[DOMAIN_SECTIONS[definition.file]] : readback, definition);
+      await this.atomicOptions?.validateTemporary?.(temporary);
+    };
+    const receipt = () => ({ saved: true, results: resolved.map(({ id, definition }) => ({ id, saved: true, reload: definition.reload })) });
     if ((notificationEdit || automationEdit) && (readApplicationConfig({ root: this.root, env: this.env, configPath: this.configPath })?.schemaVersion || 0) < 6) {
-      await migrateApplicationConfig({ root: this.root, env: this.env, configPath: this.configPath, atomicOptions: this.atomicOptions });
+      // First migration and the requested edit share one lock and one verified publication.
+      await migrateApplicationConfig({ root: this.root, env: this.env, configPath: applicationConfigPath({ root: this.root, env: this.env, configPath: this.configPath }), prepare: prepareCanonical,
+        atomicOptions: { ...this.atomicOptions, validateTemporary: verifyCanonical } });
+      return receipt();
     }
     if (readApplicationConfig({ root: this.root, env: this.env, configPath: this.configPath })) {
       const target = applicationConfigPath({ root: this.root, env: this.env, configPath: this.configPath });
       return withAtomicJsonLock(target, async () => {
         const current = readApplicationConfig({ root: this.root, env: this.env, configPath: target });
         const candidate = outboundEdit ? upgradeOutboundChannelsConfig(current) : qqEdit ? upgradeNotificationChannelsConfig(current) : notificationEdit ? upgradeNotificationConfig(current) : current;
-        const priorBinding = resolved.some(row => ['ai.endpoint', 'ai.provider'].includes(row.id)) ? await this.serviceBinding() : '';
-        for (const { id, value, definition } of resolved) {
-          const section = DOMAIN_SECTIONS[definition.file];
-          const owner = section ? (candidate[section] ||= {}) : candidate;
-          if (id === 'pubmed.query' && owner.keyword_groups) throw new Error('SEARCH_KEYWORD_OWNER_REQUIRED');
-          if (['ai.endpoint', 'ai.provider'].includes(id) && priorBinding && !owner.shared_service?.credential_service) {
-            (owner.shared_service ||= {}).credential_service = priorBinding;
-          }
-          put(owner, definition.key, value);
-          if (id === 'weekly.interval') { owner.weekly.enabled = true; if (owner.profile === 'radar') owner.profile = 'standard'; }
-          if (definition.key.startsWith('keyword_groups.')) owner.query = buildPubMedQueryFromKeywordGroups(owner.keyword_groups);
-          await this.verify(owner, definition);
-        }
-        if (automationEdit) candidate.scheduler = schedulerConfig(automationEnabled(candidate), candidate.scheduler?.time);
-        validateRunnerConfigObject(candidate);
-        await writeAtomicJson(target, candidate, { ...this.atomicOptions, validateTemporary: async (temporary) => {
+        await prepareCanonical(candidate);
+        await writeAtomicJson(target, candidate, { ...this.atomicOptions, validateTemporary: async temporary => {
           const readback = JSON.parse(await fs.readFile(temporary, 'utf8'));
-          validateRunnerConfigObject(readback);
           if (JSON.stringify(readback) !== JSON.stringify(candidate)) throw new Error('SETTING_VERIFY_FAILED');
-          for (const { definition } of resolved) await this.verify(DOMAIN_SECTIONS[definition.file] ? readback[DOMAIN_SECTIONS[definition.file]] : readback, definition);
-          await this.atomicOptions?.validateTemporary?.(temporary);
+          await verifyCanonical(temporary);
         } });
-        return { saved: true, results: resolved.map(({ id, definition }) => ({ id, saved: true, reload: definition.reload })) };
+        return receipt();
       });
     }
     const withLocks = (index, operation) => index >= ownerFiles.length
