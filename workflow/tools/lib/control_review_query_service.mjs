@@ -10,7 +10,8 @@ import { buildLocalStage4ExportSource } from '../stage4/export_source_step.mjs';
 import { getWeeklyReviewEvidence } from '../stage4/spreadsheet_adapter.mjs';
 import { readPendingPaperReview, matchPendingPaperRecord } from './pending_paper_review.mjs';
 import { isActiveRuleSuggestion } from './unified_pending_rule_suggestions.mjs';
-import { getReviewDisplayMetadata } from './review_display_metadata.mjs';
+import { ConfigService } from './control_config_service.mjs';
+import { getReviewDisplayMetadata, buildRssPublicationLookup } from './review_display_metadata.mjs';
 import { normalizeTitleCacheKey } from './title_translation_support.mjs';
 import { readBoundedJson, boundedDirectory } from './atomic_json.mjs';
 import { validateOperationLedger, inspectWorkflowLease } from '../recovery/operation_ledger.mjs';
@@ -44,8 +45,9 @@ export function getCurrentReviewLifecycle(item, current = []) {
   };
 }
 export class ReviewQueryService {
-  constructor({ root, context = buildRuntimeConfig({ cwd: root, env: {}, argv: [] }), reviewRoot = context.reviewRoot, feedback, rules }) {
+  constructor({ root, context = buildRuntimeConfig({ cwd: root, env: {}, argv: [] }), reviewRoot = context.reviewRoot, feedback, rules, config }) {
     Object.assign(this, { root: path.resolve(root), reviewRoot, feedback, rules });
+    this.config = config || new ConfigService({root:this.root, env:context.env || {}, configPath:context.configPath});
     this.researchRoot = path.resolve(context.researchRoot);
     this.localRepository = context.localRepository;
     this.runRoot = context.runRoot || path.join(reviewRoot, 'runs');
@@ -215,6 +217,10 @@ export class ReviewQueryService {
     const current = await this.feedback.current();
     const rawCache = await this.read(path.join(this.researchRoot,'translation_cache.json'));
     const translationCache = new Map(Object.entries(rawCache || {}).filter(([,entry]) => entry?.ok === true).map(([title,entry]) => [normalizeTitleCacheKey(title),entry]));
+    let rss;
+    try { rss = await this.config.readOwner('rss_sources.json'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const rssPublicationLookup = buildRssPublicationLookup(Array.isArray(rss) ? rss : rss?.sources || []);
     const items = data.items.slice(offset, offset + limit).map((item, index) => {
       let keys = [];
       try { keys = feedbackIdentity(item); } catch {}
@@ -223,7 +229,7 @@ export class ReviewQueryService {
       const pendingReview = item._heldReview === true;
       return {
         id, feedbackAllowed: keys.length > 0 && ['feedback', 'manual'].includes(evidence.reviewBucket),
-        ...getReviewDisplayMetadata(item._activeManualItem ? {...item,...item._activeManualItem} : item,{translationCache}),
+        ...getReviewDisplayMetadata(item._activeManualItem ? {...item,...item._activeManualItem} : item,{translationCache,rssPublicationLookup}),
         authors: (Array.isArray(item.authors) ? item.authors : [item.authors || '']).map((author) => typeof author === 'string' ? author : [author?.firstName, author?.lastName].filter(Boolean).join(' ')),
         doi: String(item.doi || item.DOI || ''), pmid: String(item.pmid || ''), url: String(item.url || item.URL || ''),
         ...evidence,

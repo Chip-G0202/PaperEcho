@@ -1,3 +1,4 @@
+import { getPublicationVenue } from '../lib/journal_name_cleaner.mjs';
 import { hashText } from "../lib/llm_json_support.mjs";
 import { getLiteratureIdentityKeys, getLiteratureDedupeFingerprints, isCompatibleLiteratureMatch } from "../lib/literature_identity.mjs";
 
@@ -36,6 +37,18 @@ export function dedupWithDiagnostics(items = []) {
   const duplicateGroups = [];
   const skippedByKeyType = {};
   function mergeRecord(kept, item) {
+    // Fill a missing venue together with its Feed provenance; never replace
+    // another source's existing journal or mix a name with a different Feed.
+    if (!getPublicationVenue(kept)) {
+      if (getPublicationVenue(item)) {
+        kept.publicationTitle = getPublicationVenue(item);
+        kept.journal = kept.publicationTitle;
+        if (item.rss_publication_title_origin) kept.rss_publication_title_origin = item.rss_publication_title_origin;
+        if (item.feed_url) for (const field of ['feed_url','feed_title','feed_name']) kept[field] = item[field] || '';
+      } else if (!kept.feed_url && item.feed_url) {
+        for (const field of ['feed_url','feed_title','feed_name']) kept[field] = item[field] || '';
+      }
+    }
     kept.dedupe_duplicate_count = Number(kept.dedupe_duplicate_count || 0) + 1 + Number(item.dedupe_duplicate_count || 0);
     const sources = [...new Set([...provenanceSources(kept), ...provenanceSources(item)])];
     if (sources.length) { kept.retrieval_sources = sources; kept.dedupe_merged_sources = sources; }

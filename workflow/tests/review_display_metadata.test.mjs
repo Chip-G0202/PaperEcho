@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseRssItems } from '../tools/stage1/retrieval_step.mjs';
-import { getReviewDisplayMetadata } from '../tools/lib/review_display_metadata.mjs';
+import { dedupWithDiagnostics } from '../tools/stage1/dedupe_step.mjs';
+import { getReviewDisplayMetadata, buildRssPublicationLookup } from '../tools/lib/review_display_metadata.mjs';
 import { enrichManualReviewTitles } from '../tools/stage1/manual_review_translation_step.mjs';
 import { generateLiteratureTitleTranslations } from '../tools/lib/title_translation_generation.mjs';
 import { buildFinalExportPayload, isManualReviewReachable } from '../tools/stage4/finalize_exports_support.mjs';
@@ -73,4 +74,39 @@ test('disabled, unsuccessful and throwing translation never remove Manual action
     assert.equal(result.failures.length,1);assert.equal(getReviewDisplayMetadata(result.items[0]).translatedTitle,'');
     assert.equal(result.items[0].title,item.title);assert.equal(isManualReviewReachable(result.items[0]),true);
   }
+});
+
+
+test('RSS Feed lookup uses exact stable URLs, rejects ambiguous redactions and never uses Feed aliases', () => {
+  const lookup=buildRssPublicationLookup([
+    {url:'https://example.org/rss?b=2&a=1',publicationTitle:'Configured A'},
+    {url:'https://example.org/rss?b=3',publicationTitle:'Configured B',enabled:false},
+    {url:'https://example.org/no-name',name:'Alias is not a journal'},
+    {url:'https://example.org/private?token=one',publicationTitle:'Private A'},
+    {url:'https://example.org/private?token=two',publicationTitle:'Private B'},
+  ]);
+  const display=item=>getReviewDisplayMetadata({source_platform:'rss',...item},{rssPublicationLookup:lookup}).journal;
+  assert.equal(display({feed_url:'https://example.org/rss?a=1&b=2'}),'Configured A');
+  assert.equal(display({feed_url:'https://example.org/rss?b=3'}),'Configured B');
+  for (const feed_url of ['https://example.org/no-name','https://example.org/private','https://example.org/rss?b=4','']) assert.equal(display({feed_url,feed_name:'Configured A'}),'');
+  assert.equal(display({feed_url:'https://example.org/rss?a=1&b=2',publicationTitle:'Intrinsic Journal'}),'Intrinsic Journal');
+  assert.equal(display({feed_url:'https://example.org/rss?a=1&b=2',publicationTitle:'Old configured title',rss_publication_title_origin:'config'}),'Configured A');
+  assert.equal(display({feed_url:'https://example.org/no-name',publicationTitle:'Cleared title',rss_publication_title_origin:'config'}),'');
+});
+
+test('cross-source dedupe preserves a missing RSS venue together with its original Feed provenance', () => {
+  const [rss]=parseRssItems(feed('Latest Results'),'https://example.org/rss',{name:'Feed alias',publicationTitle:'Configured Journal'});
+  rss.doi='10.1234/merge';
+  for (const source_platform of ['rss','openalex','crossref','pubmed','europe_pmc','semantic_scholar','local_import']) {
+    const primary={source_platform,title:rss.title,doi:rss.doi};
+    const {items}=dedupWithDiagnostics([primary,rss]);
+    assert.equal(items.length,1); assert.equal(items[0].source_platform,source_platform);
+    assert.equal(items[0].publicationTitle,'Configured Journal'); assert.equal(items[0].feed_url,rss.feed_url);
+    assert.equal(items[0].rss_publication_title_origin,'config');
+    const {items:preserved}=dedupWithDiagnostics([{...primary,publicationTitle:'Primary Journal'},rss]);
+    assert.equal(preserved[0].publicationTitle,'Primary Journal');
+  }
+  assert.equal(dedupWithDiagnostics([{source_platform:'arxiv',title:rss.title,doi:rss.doi},rss]).items.length,2); // Preserve preprint/publication separation.
+  const intrinsic=parseRssItems(feed('Latest Results','<prism:publicationName>Article Journal</prism:publicationName>'),'https://example.org/rss',{publicationTitle:'Configured Journal'})[0];
+  assert.equal(intrinsic.publicationTitle,'Article Journal'); assert.equal(intrinsic.rss_publication_title_origin,'item');
 });

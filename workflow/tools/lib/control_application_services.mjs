@@ -28,7 +28,7 @@ export function createControlServices({ root, reviewRoot, env = process.env, llm
     ruleDecision: (input) => rules.decideWithReceipt(input),
     researchEvaluation: input => research.submit(input),
   });
-  const review = new ReviewQueryService({ root, reviewRoot, feedback, rules, context });
+  const review = new ReviewQueryService({ root, reviewRoot, feedback, rules, context, config });
   const automation = new ControlAutomationService({ config, context, env });
   config.afterSave = updates => automation.changed(updates);
   const schedule = new ControlScheduleStatusService({ context: { ...context, reviewRoot }, config });

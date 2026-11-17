@@ -14,7 +14,10 @@ import { RuleSuggestionService } from '../workflow/tools/lib/control_rule_sugges
 import { ruleSuggestionsLogPath } from '../workflow/tools/lib/screening_standards_paths.mjs';
 import { ConfigService } from '../workflow/tools/lib/control_config_service.mjs';
 import { SecretService } from '../workflow/tools/lib/control_credentials_service.mjs';
-import { testOpenAlexConnection } from '../workflow/tools/stage1/retrieval_step.mjs';
+import { loadRssSources } from '../workflow/tools/lib/literature_config.mjs';
+import { LocalRepository } from '../workflow/tools/local/local_repository.mjs';
+import { dedupWithDiagnostics } from '../workflow/tools/stage1/dedupe_step.mjs';
+import { fetchRssAll, testOpenAlexConnection } from '../workflow/tools/stage1/retrieval_step.mjs';
 
 const script = await fs.readFile(new URL('../workflow/tools/web/static/app.js', import.meta.url), 'utf8');
 const aiCapabilities = await fs.readFile(new URL('../workflow/tools/lib/ai_capabilities.cjs', import.meta.url), 'utf8');
@@ -1082,4 +1085,81 @@ test('Semantic Scholar Settings UI saves/reloads mode and source, replaces/clear
   for(const key of ['fixture-ui-first','fixture-ui-second']){const row=keyRow();if((await secrets.list()).find(item=>item.id==='SEMANTIC_SCHOLAR_API_KEY').configured)await action(row,'修改').click();const input=row.querySelector('input');input.value=key;input.oninput();await action(row,'保存').click();assert.equal(keyRow().querySelector('input').value,'');assert.ok(!app.main.textContent.includes(key));}
   await action(card(),'测试 Semantic Scholar 连接').click();assert.match(card().textContent,/Key：Semantic Scholar 连接成功/);assert.deepEqual(modes,['fixture-ui-second']);await action(keyRow(),'清除凭据').click();await action(card(),'测试 Semantic Scholar 连接').click();assert.match(card().textContent,/匿名：Semantic Scholar 连接成功/);assert.deepEqual(modes,['fixture-ui-second',undefined]);
   await card().querySelectorAll('input').find(node=>node.type==='checkbox').click();await action(card(),'保存 Semantic Scholar').click();assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref','europe_pmc','arxiv']);assert.ok(!(await fs.readFile(path.join(root,'config/paperecho.config.json'),'utf8')).includes('fixture-ui-second'));
+});
+
+
+test('RSS configured journals survive collection, Local reload, weekly API and real workbench cards', async t => {
+  await fs.mkdir('tests/runs', {recursive:true});
+  const root = await fs.mkdtemp(path.resolve('tests/runs/rss-workbench-'));
+  t.after(() => fs.rm(root, {recursive:true,force:true}));
+  await fs.mkdir(path.join(root,'config'));
+  const template = JSON.parse(await fs.readFile('config/paperecho.config.example.json','utf8'));
+  const sources = [
+    {name:'Feed alias A',url:'https://example.org/feed?a=1',enabled:true,publicationTitle:'Journal A'},
+    {name:'Feed alias B',url:'https://example.org/feed?a=2',enabled:true,publicationTitle:'Journal B'},
+    {name:'Combined feed',url:'https://example.org/combined',enabled:true},
+  ];
+  template.schemaVersion = 6;
+  template.rss = {sources};
+  await fs.writeFile(path.join(root,'config/paperecho.config.json'),JSON.stringify(template));
+  const config = new ConfigService({root,env:{}});
+  assert.deepEqual(loadRssSources({root}).sources.map(s=>s.publicationTitle || ''),['Journal A','Journal B','']);
+  let requests = 0;
+  const collected = await fetchRssAll({root,fetchImpl:async url=>{
+    requests++;
+    const index=sources.findIndex(s=>s.url===url);
+    return {ok:true,status:200,headers:{get:()=>null},text:async()=>`<rss><channel><title>Latest Results</title><item><title>Collected ${index}</title><link>https://example.org/paper/${index}</link></item></channel></rss>`};
+  }});
+  assert.equal(requests,3); assert.deepEqual(collected.failed,[]);
+  const records = collected.items.map(item=>({...item,rule_grade:'B',llm_review_grade:'B',final_grade:'B',semantic_stage_status:'completed'}));
+  records.push(
+    {...records[0],title:'Historical A',url:'https://example.org/history-a',journal:'',publicationTitle:'',rss_publication_title_origin:undefined},
+    {...records[1],title:'Historical manual B',url:'https://example.org/history-b',journal:'',publicationTitle:'',rss_publication_title_origin:undefined,rule_grade:'A'},
+    {...records[0],title:'Unknown feed',url:'https://example.org/unknown',feed_url:'',journal:'',publicationTitle:'',rss_publication_title_origin:undefined},
+    {...records[0],title:'Intrinsic venue',url:'https://example.org/intrinsic',journal:'Article Journal',publicationTitle:'Article Journal',rss_publication_title_origin:'item'},
+  );
+  const merged = dedupWithDiagnostics(records).items;
+  const local = new LocalRepository(path.join(root,'local'),{sharedIndexPath:path.join(root,'index.json')});
+  await local.load(); local.upsertPapers(merged,{runId:'rss-display'}); await local.save();
+  const original = await fs.readFile(local.papersPath,'utf8');
+  const loaded = await new LocalRepository(local.root,{sharedIndexPath:path.join(root,'index.json')}).load();
+  const reviewRoot=path.join(root,'review'), context={researchRoot:reviewRoot,reviewRoot,runRoot:path.join(reviewRoot,'runs'),localRepository:loaded,env:{}};
+  const runDir=path.join(context.runRoot,'rss-display'); await fs.mkdir(runDir,{recursive:true});
+  await fs.writeFile(path.join(runDir,'run_group.json'),JSON.stringify({schemaVersion:1,runId:'rss-display',startedAt:'2026-11-17T00:00:00Z',status:'completed',pipelineMode:'local',artifacts:[{kind:'weekly_export'}]}));
+  let query=new ReviewQueryService({root,context,config,feedback:{current:async()=>[]},rules:{list:async()=>[]}});
+  const check = async (a,b) => {
+    const data=await query.weekly({limit:200}), byTitle=new Map(data.items.map(item=>[item.title,item]));
+    assert.equal(byTitle.get('Historical A').journal,a);
+    assert.equal(byTitle.get('Historical manual B').journal,b);
+    assert.equal(byTitle.get('Collected 0').journal,a); assert.equal(byTitle.get('Collected 1').journal,b);
+    assert.equal(byTitle.get('Collected 2').journal,''); assert.equal(byTitle.get('Unknown feed').journal,'');
+    assert.equal(byTitle.get('Intrinsic venue').journal,'Article Journal');
+    assert.equal(byTitle.get('Historical manual B').needsReview,true);
+    assert.equal(byTitle.get('Historical A').needsReview,false);
+    for (const [section,title,journal] of [['normal','Collected 0',a],['normal','Collected 1',b],['normal','Historical A',a],['manual','Historical manual B',b]]) {
+      const app=ui(); app.setApi(async url=> {
+        if (url==='/api/pending-summary') return query.pendingSummary();
+        const page=await query.weekly({limit:200});
+        return {...page,total:1,items:page.items.filter(item=>item.title===title)};
+      });
+      await app.paperReview(true,section);
+      const card=app.main.querySelectorAll('article').find(node=>node.querySelector('h3')?.textContent===title);
+      assert.ok(card,title); assert.ok(card.textContent.includes(journal)); assert.match(card.textContent,/RSS/);
+    }
+  };
+  await check('Journal A','Journal B');
+  await config.update('rss.sources',sources.map((source,i)=>({...source,...(i===0?{publicationTitle:'Journal A Updated'}:{}),enabled:i!==1})));
+  assert.equal(loadRssSources({root}).sources.length,2);
+  await check('Journal A Updated','Journal B'); // Disabled sources still identify historical papers.
+  // Exercise the Desktop/Web persisted artifact reader as well, without any Zotero access.
+  const pipeline=path.join(reviewRoot,'pipeline/rss-display'); await fs.mkdir(pipeline,{recursive:true});
+  const admitted=loaded.papers.map((item,i)=>({...item,itemKey:`RSSKEY${i}`}));
+  await fs.writeFile(path.join(pipeline,'desktop_daily_review_source.json'),JSON.stringify({triaged:admitted}));
+  await fs.writeFile(path.join(pipeline,'zotero_writeback_summary.json'),JSON.stringify({writeback_items:admitted}));
+  await fs.writeFile(path.join(pipeline,'triaged_items.json'),JSON.stringify(admitted));
+  await fs.writeFile(path.join(pipeline,'run_report.json'),JSON.stringify({run_id:'rss-display',steps:{med_weekly_synthesis:{completed:true}}}));
+  await fs.writeFile(path.join(runDir,'run_group.json'),JSON.stringify({schemaVersion:1,runId:'rss-display',startedAt:'2026-11-17T00:00:00Z',status:'completed',pipelineMode:'desktop',artifacts:[{kind:'weekly_export'},{kind:'pipeline',rootKey:'research',path:'pipeline/rss-display'}]}));
+  query=new ReviewQueryService({root,context:{...context,localRepository:null},config,feedback:{current:async()=>[]},rules:{list:async()=>[]}});
+  await check('Journal A Updated','Journal B');
+  assert.equal(await fs.readFile(local.papersPath,'utf8'),original); // Read-only projection, no historical rewrite.
 });

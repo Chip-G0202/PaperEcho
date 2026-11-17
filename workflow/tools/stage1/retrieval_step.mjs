@@ -193,8 +193,13 @@ export function parseRssItems(xml, sourceUrl, source = {}) {
     const identityText = [abstract, xmlText(rssField(entry,'identifier')), xmlText(rssField(entry,'id')), link].join(" ");
     const doi = (identityText.match(/10\.\d{4,9}\/[-._;()/:A-Z0-9]+/i) || [])[0]?.replace(/[.,;)]+$/, "") || "";
     const journal = rssField(entry,'journal');
-    const publicationTitle = [rssField(entry,'publicationName'), rssField(journal,'title') || journal, rssPublicationSource(entry,root,feed), source.publicationTitle, rssField(feed,'publicationName')]
-      .map(xmlText).filter(value => !/^https?:\/\//i.test(value)).map(cleanJournalName).find(Boolean) || inferJournalFromUrlSync(link) || "";
+    const venue = [
+      ['item',rssField(entry,'publicationName')], ['item',rssField(journal,'title') || journal],
+      ['item',rssPublicationSource(entry,root,feed)], ['config',source.publicationTitle], ['feed',rssField(feed,'publicationName')],
+    ].map(([origin,value]) => ({origin,title:xmlText(value)}))
+      .filter(value => !/^https?:\/\//i.test(value.title))
+      .map(value => ({...value,title:cleanJournalName(value.title)})).find(value => value.title);
+    const publicationTitle = venue?.title || inferJournalFromUrlSync(link) || "";
     return [{
       source_channel: "rss",
       source_platform: "rss",
@@ -203,6 +208,7 @@ export function parseRssItems(xml, sourceUrl, source = {}) {
       feed_name: source.name || '',
       journal: publicationTitle,
       publicationTitle,
+      rss_publication_title_origin: venue?.origin || (publicationTitle ? 'url' : ''),
       item_type_hint: "journalArticle",
       title,
       url: link,
