@@ -34,20 +34,34 @@ async function fixture(t, version = 2) {
   return { root, write, env, configPath };
 }
 
-test('shared resolver preserves separate capabilities and Settings wins over legacy model env after migration', async (t) => {
+test('shared resolver preserves capability resources and Settings wins over legacy model env after migration', async (t) => {
   const f = await fixture(t);
   const env = { ...f.env, PREFERENCE_LEARNING_MODEL: 'legacy-model', TITLE_TRANSLATION_TEMPERATURE: '0.7', SMTP_PASS: 'fake-secret' };
+  const originalT = await fs.readFile(f.env.TITLE_TRANSLATION_CONFIG_PATH, 'utf8');
+  const originalR = await fs.readFile(f.env.PREFERENCE_LEARNING_CONFIG_PATH, 'utf8');
   const beforeT = getTranslationConfig({ env });
   const beforeR = getPreferenceLearningConfig({ env });
+  assert.equal(beforeT.model, 'legacy-model'); assert.equal(beforeR.model, 'legacy-model');
+  assert.equal(beforeT.temperature, 0.3); assert.equal(beforeR.temperature, 0.3);
   await migrateApplicationConfig({ root: f.root, env });
+  const migratedTranslation = JSON.parse(await fs.readFile(f.configPath, 'utf8')).translation;
   assert.equal(getPreferenceLearningConfig({ env }).model, beforeR.model);
   assert.equal(getTranslationConfig({ env }).temperature, beforeT.temperature);
   const service = new ConfigService({ root: f.root, env });
   await service.updateMany([{ id: 'preference.model', value: 'model-A' }, { id: 'preference.endpoint', value: 'https://a.example/v1/chat/completions' }]);
   assert.equal(getPreferenceLearningConfig({ env }).model, 'model-A');
-  assert.equal(getTranslationConfig({ env }).model, 'model-T');
+  assert.equal(getTranslationConfig({ env }).model, 'model-A');
+  const staleEnv = { ...env, PREFERENCE_LEARNING_MODEL: 'stale-model', TITLE_TRANSLATION_MODEL: 'stale-model', PREFERENCE_LEARNING_ENDPOINT: 'https://stale.example/v1', TITLE_TRANSLATION_TEMPERATURE: '0.9' };
+  for (const config of [getTranslationConfig({ env: staleEnv }), getPreferenceLearningConfig({ env: staleEnv })]) {
+    assert.equal(config.model, 'model-A'); assert.equal(config.endpoint, 'https://a.example/v1/chat/completions'); assert.equal(config.temperature, 0.3);
+  }
+  assert.equal(getTranslationConfig({ env }).prompt_file, beforeT.prompt_file);
+  assert.equal(getPreferenceLearningConfig({ env }).promptFile, beforeR.promptFile);
   const raw = await fs.readFile(f.configPath, 'utf8');
   assert.ok(!raw.includes('fake-secret'));
+  assert.deepEqual(JSON.parse(raw).translation, migratedTranslation);
+  assert.equal(await fs.readFile(f.env.TITLE_TRANSLATION_CONFIG_PATH, 'utf8'), originalT);
+  assert.equal(await fs.readFile(f.env.PREFERENCE_LEARNING_CONFIG_PATH, 'utf8'), originalR);
   assert.equal(JSON.parse(await fs.readFile(f.env.PREFERENCE_LEARNING_CONFIG_PATH, 'utf8')).model, 'model-R');
 });
 

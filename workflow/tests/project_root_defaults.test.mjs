@@ -9,11 +9,14 @@ import { getTranslationConfig } from "../tools/lib/title_translation_support.mjs
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-test("translation config defaults to project config root", () => {
+test("translation config defaults to project config root and the shared preference service", () => {
   const config = getTranslationConfig({ env: {} });
   assert.equal(config.prompt_file, path.join(repoRoot, "config", "prompt-title-translation.md").replace(/\\/g, "/"));
   assert.equal(config.batchSize ?? config.batch_size, 64);
-  assert.equal(config.temperature, 0);
+  assert.equal(config.temperature, 0.1);
+  const preference = getPreferenceLearningConfig({ env: {} });
+  assert.equal(config.model, preference.model); assert.equal(config.endpoint, preference.endpoint);
+  assert.equal(preference.provider, "compatible"); assert.equal(config.temperature, preference.temperature);
   assert.deepEqual(config.rate_limit, { rpm: 100, tpm: 10000000 });
 });
 
