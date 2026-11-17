@@ -47,13 +47,30 @@ async function fixture(t, layout = 'installed', mode = 'local') {
 const check = (report, id) => report.checks.find(x => x.checkId === id);
 function diagnostic(f, overrides = {}) { return new DoctorService({ ...f.services, context: f.context, env: f.env,
   secrets: { health: async () => ({ filePresent: false, aclRuntime: true, credentials: [] }) }, ...overrides }); }
-test('healthy PASS, optional WARN, no system Node requirement and zero writes across layouts', async t => {
+test('healthy local preflight preserves platform evidence, optional WARN and zero writes across layouts', async t => {
+  const platformStatus = process.platform === 'win32' ? 'PASS' : 'UNKNOWN';
+  const unknownChecks = process.platform === 'win32' ? [] : ['runtime.platform', 'scheduler.os'];
   for (const layout of ['installed', 'portable', 'dev']) {
     const f = await fixture(t, layout); const before = await snapshot(f.root);
-    const healthy = await diagnostic(f, { preflight: async () => ({ canRun: true, requiredMissing: [], optionalMissing: [], featureMissing: [] }) }).status();
-    assert.equal(healthy.status, 'PASS'); assert.equal(healthy.canRun, true); assert.equal(check(healthy, 'runtime.node').status, 'PASS');
-    const optional = await diagnostic(f).status(); assert.equal(optional.status, 'WARN'); assert.equal(optional.canRun, true);
+    const forbidOsQuery = async () => assert.fail('Local Doctor must not query an OS task');
+    const preflight = async () => ({ canRun: true, requiredMissing: [], optionalMissing: [], featureMissing: [] });
+    const healthy = await diagnostic(f, { preflight, schedulerTransport: forbidOsQuery }).status();
+    assert.equal(healthy.status, platformStatus); assert.equal(healthy.canRun, true);
+    assert.equal(check(healthy, 'runtime.node').status, 'PASS'); assert.equal(check(healthy, 'preflight').status, 'PASS');
+    assert.equal(check(healthy, 'runtime.platform').status, platformStatus);
+    assert.equal(check(healthy, 'runtime.platform').blocking, false);
+    assert.deepEqual(healthy.checks.filter(item => item.status === 'UNKNOWN').map(item => item.checkId).sort(), unknownChecks);
+    assert.equal(healthy.checks.some(item => item.status === 'FAIL'), false);
+    const optional = await diagnostic(f, { schedulerTransport: forbidOsQuery }).status();
+    assert.equal(optional.status, process.platform === 'win32' ? 'WARN' : 'UNKNOWN'); assert.equal(optional.canRun, true);
     assert.equal(check(optional, 'preflight.optional').status, 'WARN');
+    assert.equal(check(optional, 'preflight.optional').blocking, false);
+    assert.deepEqual(optional.checks.filter(item => item.status === 'UNKNOWN').map(item => item.checkId).sort(), unknownChecks);
+    // Mocking the OS scheduler platform must never certify the actual host platform.
+    const simulated = await diagnostic(f, { platform: 'win32', preflight, schedulerTransport: forbidOsQuery }).status();
+    assert.equal(simulated.status, platformStatus); assert.equal(simulated.canRun, true);
+    assert.equal(check(simulated, 'runtime.platform').status, platformStatus);
+    assert.equal(check(simulated, 'scheduler.os').status, 'PASS');
     assert.deepEqual(await snapshot(f.root), before);
   }
 });
