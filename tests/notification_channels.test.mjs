@@ -33,7 +33,7 @@ async function fixture(t, { enabled = true, complete = true, env = {}, transport
 }
 const channel = async (f) => (await f.services.notifications.settings()).channels[0];
 
-test('v3 to v5 migration preserves Email/other configuration and never reads legacy inputs', async (t) => {
+test('v3 to v6 migration preserves Email/other configuration and never reads legacy inputs', async (t) => {
   const f = await fixture(t, { enabled: false, schemaVersion: 3 });
   await fs.writeFile(path.join(f.root, '.env'), 'BROKEN legacy input must not be read');
   assert.equal((await migrateApplicationConfig({ root: f.root })).schemaVersion, 6);
@@ -82,15 +82,25 @@ test('Settings preserves SMTP transport defaults when optional port/TLS are abse
 test('canonical Settings save migrates v3 and legacy Email alias without dual writes', async (t) => {
   const f = await fixture(t, { schemaVersion: 3 });
   const legacy = path.join(f.root, 'config/title_translation.config.json');
+  const originalSecretFile = await fs.readFile(path.join(f.root, '.env'), 'utf8');
   await fs.writeFile(legacy, '{"model":"legacy-unchanged"}');
   await f.services.config.updateMany([{ id: 'weekly.email', value: false }, { id: 'notification.radar', value: false }, { id: 'notification.weekly', value: true }, { id: 'smtp.host', value: 'mail.example.test' }]);
   const result = await f.read();
-  assert.equal(result.schemaVersion, 4); assert.equal(result.common.email.enabled, false);
+  assert.equal(result.schemaVersion, 6); assert.equal(result.common.email.enabled, false);
+  assert.doesNotThrow(() => validateRunnerConfigObject(result));
+  assert.equal(result.migration.fromSchema, 3); assert.equal(result.migration.toSchema, 6);
+  assert.deepEqual(result.common.notifications.channels, Object.fromEntries(['qq','wechat','feishu','wecom'].map(id => [id, { enabled: false }])));
+  assert.deepEqual(result.common.email.smtp, { ...smtp, host: 'mail.example.test' });
+  assert.equal(await fs.readFile(path.join(f.root, '.env'), 'utf8'), originalSecretFile);
   assert.equal(result.common.notifications.radar.enabled, false); assert.equal(result.common.notifications.weekly.enabled, true);
   assert.equal(result.common.email.smtp.host, 'mail.example.test'); assert.equal(result.weekly?.email, undefined);
   assert.equal(await fs.readFile(legacy, 'utf8'), '{"model":"legacy-unchanged"}');
   assert.equal((await f.services.config.list()).some((entry) => entry.id === 'weekly.email'), false);
+  const saved = await fs.readFile(f.configPath, 'utf8');
+  assert.equal((await migrateApplicationConfig({ root: f.root })).migrated, false);
+  assert.equal(await fs.readFile(f.configPath, 'utf8'), saved);
   await assert.rejects(f.services.config.updateMany([{ id: 'weekly.email', value: true }, { id: 'email.enabled', value: false }]), /BATCH_INVALID/);
+  assert.equal(await fs.readFile(f.configPath, 'utf8'), saved);
 });
 test('invalid/unknown Settings are rejected atomically, preserving saved configuration', async (t) => {
   const f = await fixture(t); const before = await fs.readFile(f.configPath, 'utf8');
