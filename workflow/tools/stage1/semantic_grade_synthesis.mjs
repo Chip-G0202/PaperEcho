@@ -1,5 +1,5 @@
 import { loadWorkflowRules } from "../lib/literature_config.mjs";
-import { normalizeGradeLetter } from "../lib/grade_primitives.mjs";
+import { normalizeGradeLetter, LABELS } from "../lib/grade_primitives.mjs";
 import { normalizeIdentifier, normalizeTitleForDedupe as normTitle } from "../lib/dedupe_key.mjs";
 
 const WORKFLOW_RULES = loadWorkflowRules().config;
@@ -208,37 +208,57 @@ export function deriveSemanticGradeFromStandards({
 }
 // D is an exclusion boundary. Classification does not grant writeback/export
 // eligibility and never turns a raw Stage1 hold into a user-facing task.
+function decisionGrade(value) {
+  const raw = String(value ?? '').trim();
+  if (/^[ABCD]$/i.test(raw)) return raw.toUpperCase();
+  return Object.entries(LABELS).find(([, label]) => label === raw)?.[0] || '';
+}
 export function classifyLiterature(item = {}, { semanticStageStatus } = {}) {
-  const rule = normalizeGradeLetter(item.rule_grade || item.ruleGrade || item.original_grade || item.initial_grade || item.grade || item.final_grade);
-  const semantic = normalizeGradeLetter(item.llm_review?.llm_review_grade || item.llm_review_grade || item.llmReviewGrade || item.semantic_grade || item.semanticGrade || item.semantic_review?.grade || item.semanticPreference?.grade);
-  const confirmed = normalizeGradeLetter(item.manual_confirmed_grade);
+  item ||= {};
+  const rule = decisionGrade(item.rule_grade || item.ruleGrade || item.original_grade || item.initial_grade || item.grade || item.final_grade);
+  const semantic = decisionGrade(item.llm_review?.llm_review_grade || item.llm_review_grade || item.llmReviewGrade || item.semantic_grade || item.semanticGrade || item.semantic_review?.grade || item.semanticPreference?.grade);
+  const confirmed = decisionGrade(item.manual_confirmed_grade || (['manual_abc','manual_d'].includes(item.manual_review_state) ? item.final_grade || item.grade : ''));
   const result = (finalGrade, reviewBucket, classificationReason, disagreementType = '') => ({ finalGrade, reviewBucket, classificationReason, needsHumanReview: reviewBucket === 'manual', disagreementType });
   if (confirmed) return result(confirmed, confirmed === 'D' ? 'excluded' : 'feedback', 'canonical_manual');
   const stageStatus = item.semantic_stage_status || semanticStageStatus;
   if (stageStatus === 'failed' || item.semantic_source === 'llm_title_review_failed') return result(rule, null, 'semantic_stage_failure');
   if (!rule) return result('', null, 'invalid_rule_grade');
-  // Old pending persistence synthesized this marker from queue membership.
-  // Its preserved LLM request remains evidence; the inferred boolean does not.
-  const inferred = item.review_consensus_required === true && item.manual_review_state === 'pending';
-  const explicitRequest = item.review_required || item.reviewRequired || item.semantic_review?.review_required || item.llm_review?.needs_human_review;
-  const explicitMarker = !inferred && (item.needs_human_review || item.needsHumanReview || item.semantic_review?.needs_human_review);
+  // review_required is an independent upstream hold. Derived queue/LLM booleans
+  // cannot veto a complete consensus or an automatic semantic-D exclusion.
+  const explicitRequest = item.review_required === true || item.reviewRequired === true || item.semantic_review?.review_required === true;
   if (explicitRequest) return result(rule, 'manual', 'explicit_manual_request', 'llm_requested_review');
-  const automatic = (finalGrade, bucket, reason, disagreement = '') => explicitMarker
-    ? result(rule, 'manual', 'explicit_manual_request', 'llm_requested_review') : result(finalGrade, bucket, reason, disagreement);
   if (!semantic) {
     if (stageStatus === 'completed' || item.semantic_source === 'llm_title_review_missing') return result(rule, 'manual', 'semantic_unavailable', 'semantic_unavailable');
-    if (explicitMarker) return result(rule, 'manual', 'explicit_manual_request', 'llm_requested_review');
+    if (!(item.review_consensus_required === true && item.manual_review_state === 'pending') && (item.needs_human_review === true || item.needsHumanReview === true)) return result(rule, 'manual', 'semantic_unavailable', 'semantic_unavailable');
     return result(rule, null, 'semantic_stage_unverified');
   }
-  if (item.llm_review?.confidence === 'low' && semantic !== rule) return result(rule, 'manual', 'low_confidence_conflict', 'llm_low_confidence_conflict');
-  if (rule === semantic) return automatic(rule, rule === 'D' ? 'excluded' : 'feedback', rule === 'D' ? 'double_d' : 'consensus');
-  if (rule === 'D' && semantic === 'C') return automatic('C', 'feedback', 'soft_rescue', 'semantic_upgrade');
-  if (rule === 'D' || semantic === 'D') {
-    const reason = rule === 'C' ? 'semantic_downgrade_review' : `semantic_${Math.abs(GRADE_NUMERIC[rule] - GRADE_NUMERIC[semantic]) === 3 ? 'extreme' : 'major'}_divergence`;
-    return result(rule, 'manual', 'exclusion_conflict', reason);
-  }
+  if (semantic === 'D') return result('D', 'excluded', rule === 'D' ? 'double_d' : 'semantic_d_exclusion');
+  if (rule === semantic) return result(rule, 'feedback', 'consensus');
+  if (item.llm_review?.confidence === 'low') return result(rule, 'manual', 'low_confidence_conflict', 'llm_low_confidence_conflict');
+  if (rule === 'D') return result(rule, 'manual', 'exclusion_conflict', 'semantic_upgrade_review');
   if ((rule === 'A' && semantic === 'C') || (rule === 'C' && semantic === 'A')) return result(rule, 'manual', 'large_grade_gap', 'semantic_major_divergence');
-  return automatic(semantic, 'feedback', 'adjacent_adjustment', `semantic_${GRADE_NUMERIC[semantic] < GRADE_NUMERIC[rule] ? 'upgrade' : 'downgrade'}`);
+  return result(rule, 'manual', 'grade_disagreement', `semantic_${GRADE_NUMERIC[semantic] < GRADE_NUMERIC[rule] ? 'upgrade' : 'downgrade'}_review`);
+}
+
+// Recompute derived fields on owned runtime objects or read-only copies, never
+// rewrite historical artifacts just to update queue membership.
+export function projectLiteratureClassification(item, context = {}) {
+  const decision = classifyLiterature(item, context);
+  const projected = { ...item, final_grade: decision.finalGrade, grade: decision.finalGrade,
+    needs_human_review: decision.needsHumanReview, disagreement_type: decision.disagreementType,
+    classification_reason: decision.classificationReason, review_consensus_required: false };
+  if (decision.classificationReason === 'canonical_manual') {
+    projected.manual_confirmed_grade = decision.finalGrade;
+    projected.manual_review_state = decision.finalGrade === 'D' ? 'manual_d' : 'manual_abc';
+  } else if (decision.reviewBucket === 'manual') {
+    projected.manual_review_state = 'pending'; projected.pre_llm_skip_writeback = true;
+  } else if (decision.reviewBucket === 'excluded') {
+    projected.manual_review_state = 'auto_d'; projected.pre_llm_skip_writeback = true;
+  } else if (decision.reviewBucket === 'feedback' && ['pending','auto_d'].includes(item.manual_review_state)) {
+    delete projected.manual_review_state;
+    if (!item.pre_llm_zotero_existing_duplicate) delete projected.pre_llm_skip_writeback;
+  }
+  return projected;
 }
 
 export function synthesizeFinalGrade({ ruleGrade, semanticGrade, semanticStageStatus = 'completed' } = {}) {

@@ -131,7 +131,9 @@ export function buildFinalExportPayload({
   const admittedManualKeys = new Set(membership.manual.flatMap(feedbackIdentity));
   const triaged = normalItems.filter(item => {
     if (reviewContext.semanticStageStatus === 'failed') return false;
-    if (classifyLiterature(item, reviewContext).reviewBucket !== 'manual') return true;
+    const bucket = classifyLiterature(item, reviewContext).reviewBucket;
+    if (bucket === 'excluded') return false;
+    if (bucket !== 'manual') return true;
     try { return feedbackIdentity(item).some(key => admittedManualKeys.has(key)); } catch { return false; }
   });
   triaged.push(...membership.manual.filter(item => !feedbackIdentity(item).some(key => normalKeys.has(key)))

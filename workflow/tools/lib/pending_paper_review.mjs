@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { getLiteratureIdentityKeys } from './literature_identity.mjs';
 import { readCanonicalFeedback, currentPaperFeedback } from './control_feedback_service.mjs';
 import { withAtomicJsonLock, writeAtomicJson } from './atomic_json.mjs';
-import { isManualReviewEligible } from '../stage1/semantic_grade_synthesis.mjs';
+import { classifyLiterature, projectLiteratureClassification } from '../stage1/semantic_grade_synthesis.mjs';
 
 const STRONG = /^(doi|pmid|pmcid|arxiv|openalex|semantic_scholar|corpus|url):/;
 const GRADES = new Set(['A', 'B', 'C', 'D']);
@@ -14,6 +14,7 @@ const PAPER_FIELDS = [
   'pubdate', 'source', 'source_channel', 'source_platform', 'item_type_hint',
   'semantic_scholar_id', 'corpus_id', 'publication_type', 'is_preprint',
   'rule_grade', 'llm_review_grade', 'final_grade', 'grade', 'grade_reason', 'semantic_reason',
+  'semantic_grade', 'semantic_source', 'semantic_stage_status', 'review_required', 'reviewRequired', 'semantic_review',
 ];
 
 export const pendingPaperReviewPath = (reviewRoot) => path.join(reviewRoot, 'pending_paper_review.json');
@@ -112,25 +113,26 @@ export async function finalizePendingPaperReview({ reviewRoot, items, now = new 
   const current = currentPaperFeedback(await readCanonicalFeedback(reviewRoot));
   const candidates = [];
   for (const item of items) {
-    const rule = String(item.rule_grade || item.grade || '').slice(0, 1).toUpperCase();
-    const semantic = String(item.llm_review_grade || '').slice(0, 1).toUpperCase();
-    const confirmed = item.pending_review_id
-      ? manualDecisionForRecord({ id: item.pending_review_id, keys: getLiteratureIdentityKeys(item) }, current)
-      : '';
+    const prior = classifyLiterature(item);
+    const confirmed = manualDecisionForRecord({ id: item.pending_review_id || '', keys: getLiteratureIdentityKeys(item) }, current)
+      || (prior.classificationReason === 'canonical_manual' ? prior.finalGrade : '');
     if (confirmed) {
       item.manual_confirmed_grade = confirmed;
       item.final_grade = confirmed;
       item.grade = confirmed;
       item.needs_human_review = false;
       item.manual_review_state = confirmed === 'D' ? 'manual_d' : 'manual_abc';
+      item.disagreement_type = '';
       if (confirmed === 'D') item.pre_llm_skip_writeback = true;
+      else if (!item.pre_llm_zotero_existing_duplicate) delete item.pre_llm_skip_writeback;
       continue;
     }
-    const bothD = rule === 'D' && semantic === 'D';
-    const pending = isManualReviewEligible(item);
-    // Compatibility only: grade equality no longer gates automatic adjustments.
+    Object.assign(item, projectLiteratureClassification(item));
+    const automaticD = classifyLiterature(item).reviewBucket === 'excluded';
+    const pending = classifyLiterature(item).needsHumanReview;
+    // Persist only pending/excluded state, using the shared decision owner.
     item.review_consensus_required = false;
-    if (!bothD && !pending) {
+    if (!automaticD && !pending) {
       item.needs_human_review = false;
       if (item.manual_review_state === 'pending') {
         delete item.manual_review_state;
@@ -183,5 +185,5 @@ export async function listPendingPaperReview({ reviewRoot, current }) {
     pending_review_id: record.id,
     needs_human_review: true,
     manual_confirmed_grade: manualDecisionForRecord(record, current),
-  }));
+  })).filter(item => classifyLiterature(item).reviewBucket === 'manual');
 }

@@ -272,7 +272,7 @@ async function key(workspace, value, target = workspace, extra = {}) {
   const event = { key: value, target, preventDefault() { this.defaultPrevented = true; }, ...extra };
   workspace.listeners.keydown(event); await new Promise((resolve) => setImmediate(resolve)); return event;
 }
-test('Weekly view model reuses exporter grade precedence and every legacy manual-review alias', async () => {
+test('Weekly view model reuses unified decisions ahead of stale final grades and legacy aliases', async () => {
   const source = papers(10).map((item, i) => ({ ...item, title: `paper-${i}`, rule_grade: 'B专题相关', final_grade: 'C领域相关', llm_review_grade: 'A', semantic_grade: 'D', semantic_reason: '原有依据', doi: `10.1234/${i}` }));
   const flags = [{ needs_human_review: true }, { needsHumanReview: true }, { review_required: true }, { reviewRequired: true }, { semantic_review: { needs_human_review: true } }, { semantic_review: { review_required: true } }, { semantic_mismatch: true }, { semantic_rescue: true }];
   source.forEach((item, i) => Object.assign(item, flags[i] || {}));
@@ -280,20 +280,20 @@ test('Weekly view model reuses exporter grade precedence and every legacy manual
   query.latestWeeklyData = async () => ({ run: { runId: 'fixture' }, items: source });
   const data = await query.weekly();
   assert.deepEqual(data.items.map((item) => item.needsReview), source.map((item) => getWeeklyReviewEvidence(item).needsReview));
-  assert.equal(data.items.filter((item) => item.needsReview).length, 6);
+  assert.equal(data.items.filter((item) => item.needsReview).length, 10);
   assert.equal(data.items.filter((item) => item.legacyReviewEvidence).length, 2);
-  assert.equal(data.items[0].ruleGrade, 'B'); assert.equal(data.items[0].semanticGrade, 'A'); assert.equal(data.items[0].finalGrade, 'C'); assert.equal(data.items[0].grade, 'C');
+  assert.equal(data.items[0].ruleGrade, 'B'); assert.equal(data.items[0].semanticGrade, 'A'); assert.equal(data.items[0].finalGrade, 'B'); assert.equal(data.items[0].grade, 'B');
   assert.equal(data.items[0].reviewReason, '原有依据'); assert.equal(JSON.stringify(source), before);
   query.rules = { list: async () => [{ status: 'pending' }, { status: 'candidate' }, { status: 'accepted' }] };
-  assert.equal(data.items.filter((item) => item.manualReviewPending).length, 6);
-  assert.deepEqual({ ...(await query.pendingSummary()) }, { normal: 4, manual: 6, rules: 2 });
+  assert.equal(data.items.filter((item) => item.manualReviewPending).length, 10);
+  assert.deepEqual({ ...(await query.pendingSummary()) }, { normal: 0, manual: 10, rules: 2 });
 });
 test('manual queue scopes history to current items and retains completed results across reload', async (t) => {
   const base = new URL('./runs/control-review/', import.meta.url); await fs.mkdir(base, { recursive: true });
   const root = await fs.mkdtemp(path.join(fileURLToPath(base), 'pending-queue-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const feedback = new FeedbackService({ reviewRoot: root });
-  const source = papers(142).map((item, i) => ({ ...item, final_grade: 'B', rule_grade: 'B', llm_review_grade: 'A', semantic_mismatch: i % 2 === 0, semantic_rescue: i % 2 === 1, needsHumanReview: i < 10 }));
+  const source = papers(142).map((item, i) => ({ ...item, final_grade: 'B', rule_grade: 'B', llm_review_grade: i < 10 ? 'A' : 'B', semantic_mismatch: i % 2 === 0, semantic_rescue: i % 2 === 1, needsHumanReview: i < 10 }));
   await finalizePendingPaperReview({ reviewRoot: root, items: source.map((item) => ({ ...item, review_required: true })) });
   await feedback.submitPaperBatch(source.slice(0, 10).map((paper, i) => ({ kind: 'manual_grade', paper, manualGrade: 'B', requestId: `historic-${i}` })));
   const held = ['first', 'second', 'processed'].map((name) => ({ title: `Synthetic pending ${name}`, doi: `10.1234/pending-${name}`, grade: 'C', final_grade: 'C', rule_grade: 'C', llm_review_grade: 'C', review_required: true }));

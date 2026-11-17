@@ -139,7 +139,7 @@ export function getWeeklyReviewEvidence(item) {
   return {
     ruleGrade: extractGradeLetter(item, ["rule_grade", "ruleGrade", "original_grade", "initial_grade", "grade"]),
     semanticGrade: extractGradeLetter(item, ["llm_review_grade", "llmReviewGrade", "semantic_grade", "semanticGrade", "semantic_review.grade", "semanticPreference.grade"]),
-    finalGrade: extractGradeLetter(item, ["final_grade", "finalGrade", "adjusted_grade", "grade"]),
+    finalGrade: classification.finalGrade || extractGradeLetter(item, ["final_grade", "finalGrade", "adjusted_grade", "grade"]),
     needsReview: classification.needsHumanReview,
     reviewBucket: classification.reviewBucket,
     classificationReason: classification.classificationReason,

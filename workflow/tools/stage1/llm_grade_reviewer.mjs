@@ -184,6 +184,12 @@ export function applyReviewToItems(reviewItems, llmItems, { failedReviewItemIds 
   const applied = [];
   for (const reviewItem of reviewItems) {
     const target = reviewItem._item;
+    const confirmed = classifyLiterature(target);
+    if (confirmed.classificationReason === 'canonical_manual') {
+      target.final_grade = confirmed.finalGrade; target.grade = confirmed.finalGrade;
+      target.needs_human_review = false; target.disagreement_type = '';
+      continue;
+    }
     const llm = byId.get(reviewItem.id);
     target.rule_grade = reviewItem.rule_grade;
     target.semantic_stage_status = failedReviewItemIds.has(reviewItem.id) ? 'failed' : 'completed';

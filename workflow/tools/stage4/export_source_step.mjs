@@ -1,3 +1,4 @@
+import { projectLiteratureClassification } from '../stage1/semantic_grade_synthesis.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -151,13 +152,15 @@ export async function prepareStage4ExportSource({
 }
 
 export function buildLocalStage4ExportSource({ papers = [], runReport = {}, preferenceLearningAudit = {}, runId = '' } = {}) {
-  const normalItems = (Array.isArray(papers) ? papers : []).filter((paper) => {
-    const grade = String(paper?.final_grade || paper?.grade || paper?.rule_grade || "").slice(0, 1).toUpperCase();
-    return grade && grade !== "D";
-  }).map((paper) => ({ ...paper }));
-  const reviewContext = buildReviewProjectionContext(runReport, { manualCandidates: papers, currentRunId: runId });
+  const candidates = (Array.isArray(papers) ? papers : []).filter(paper => paper && typeof paper === 'object');
+  const reviewContext = buildReviewProjectionContext(runReport, { manualCandidates: candidates, currentRunId: runId });
+  // Project derived grades on copies before admission; old final_grade/queue flags
+  // are evidence, not a second grading policy. Canonical human decisions still win.
+  const normalItems = candidates
+    .map(paper => projectLiteratureClassification(paper, reviewContext))
+    .filter(paper => paper.final_grade && paper.final_grade !== 'D');
   const membership = buildFinalReviewMembership(normalItems, reviewContext);
-  const admitted = new Set([...membership.feedback, ...membership.manual, ...membership.excluded, ...membership.blocked]);
+  const admitted = new Set([...membership.feedback, ...membership.manual, ...membership.blocked]);
   const triaged = reviewContext.semanticStageStatus === 'failed' ? [] : [...normalItems.filter(item => admitted.has(item)), ...membership.manual.filter(item => !normalItems.includes(item)).map(item => ({ ...item }))];
   for (const paper of triaged) {
     delete paper.itemKey;

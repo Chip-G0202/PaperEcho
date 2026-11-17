@@ -60,15 +60,16 @@ describe("spreadsheet_adapter llm_review_grade compatibility", () => {
     ]);
 
     assert.deepEqual(exported.headers, ["英文标题", "标题翻译", "规则等级", "语义等级", "最终等级", "期刊/来源", "反馈", "评价"]);
-    assert.deepEqual(exported.dailyRows.map((row) => row[3]), ["B", "B"]);
-    assert.deepEqual(exported.reviewRows.map((row) => row[5]), ["A", "A"]); // C→A is a large grade gap.
+    assert.deepEqual(exported.dailyRows, []);
+    assert.deepEqual(exported.reviewRows.map((row) => row[5]), ["B", "A", "B", "A"]);
+    assert.deepEqual(exported.reviewRows.map((row) => row[6]), ["C", "C", "C", "C"]);
   });
 
   it("keeps explicit review separate from legacy disagreement evidence", async () => {
     const exported = await exportRows([
-      { title: "daily item", rule_grade: "C", llm_review_grade: "B", final_grade: "B", semantic_source: "llm_title_review_grade", journal: "Journal A" },
-      { title: "explicit review", rule_grade: "C", llm_review_grade: "D", final_grade: "C", needs_human_review: true, disagreement_type: "semantic_downgrade_review", journal: "Journal B" },
-      { title: "legacy mismatch", rule_grade: "B", llm_review_grade: "A", final_grade: "B", semantic_mismatch: true, journal: "Journal C" },
+      { title: "daily item", rule_grade: "B", llm_review_grade: "B", final_grade: "B", semantic_source: "llm_title_review_grade", journal: "Journal A" },
+      { title: "explicit review", rule_grade: "C", llm_review_grade: "D", final_grade: "C", review_required: true, needs_human_review: true, disagreement_type: "semantic_downgrade_review", journal: "Journal B" },
+      { title: "legacy mismatch", rule_grade: "B", llm_review_grade: "B", final_grade: "B", semantic_mismatch: true, journal: "Journal C" },
     ]);
 
     const dailyTitles = exported.dailyRows.map((row) => row[0]);

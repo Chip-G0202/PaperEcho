@@ -1,3 +1,4 @@
+import { classifyLiterature, projectLiteratureClassification } from './semantic_grade_synthesis.mjs';
 import { hashInput } from "../lib/llm_json_support.mjs";
 import {
   getLiteratureDedupeFingerprints,
@@ -162,6 +163,7 @@ export function classificationSnapshotComplete(snapshot = {}) {
 }
 
 export function applyClassificationSnapshot(item, snapshot = {}) {
+  if (classifyLiterature(item).classificationReason === 'canonical_manual') return Object.assign(item, projectLiteratureClassification(item));
   item.rule_grade = grade(snapshot.ruleGrade);
   item.llm_review_grade = grade(snapshot.llmGrade);
   item.semantic_grade = grade(snapshot.llmGrade);
@@ -171,7 +173,7 @@ export function applyClassificationSnapshot(item, snapshot = {}) {
   item.semantic_source = clean(snapshot.semanticSource) || "llm_title_review_grade";
   item.needs_human_review = Boolean(snapshot.needsHumanReview);
   item.disagreement_type = clean(snapshot.disagreementType);
-  return item;
+  return Object.assign(item, projectLiteratureClassification(item));
 }
 
 export function hasReliableLlmClassification(item = {}) {

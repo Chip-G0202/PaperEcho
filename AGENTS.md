@@ -231,8 +231,8 @@ The stable three-path architecture, Stage1-Stage5 contracts, Stage5 notification
      - 语义等级: semantic review suggested grade
      - 最终等级: system-adopted final grade
      - All three columns output only grade letters (A/B/C/D), no explanatory text like "C领域相关"
-   - `周报.xlsx` "需人工复核" sheet only contains written-back items where `needs_human_review=true`; candidates with semantic grade D remain in Stage1 audit and are held before Zotero writeback
-     - Auto-adopted adjustments (B→A, C→B, B→C) are visible in 每日反馈 via 规则等级/语义等级/最终等级 columns but do NOT enter 人工复核
+   - `周报.xlsx` "需人工复核" follows the shared classification and existing manual-reachability contract; automatic semantic-D items remain audit-only, with final D and no manual task. Normal Feedback still requires its existing admission evidence.
+     - A/A、B/B、C/C 自动确认进入既有反馈流程；语义非D且规则/语义不一致均进入人工复核，最终等级暂保留规则等级。
      - Users fill "人工确认等级" column; rule/semantic grades are read-only evidence
      - Only one review sheet; no separate "语义捞回" or "语义降权提醒" sheets
    - `周报.xlsx` "反馈" column (renamed from `feedback`) and "评价" column (renamed from `comment`)
@@ -529,8 +529,9 @@ node workflow/tools/stage0/check_zotero_backend_ready.mjs
 - **D** items are not reviewed, including those with `flags.uncertain=true`.
 - The eligibility check is: `ruleGrade === "B" || ruleGrade === "C"`.
 - 周报 and human review still operate on all ABC items; D items are excluded from daily review as before.
-- C→D semantic downgrade does **not** auto-adopt: `final_grade` stays C, `needs_human_review=true`, `disagreement_type=semantic_downgrade_review`. Any ABC candidate reviewed as D remains in Stage1 audit but is held from Zotero writeback and the writeback-derived Weekly review.
-- All other 1-level adjustments (C→B, B→A, B→C) auto-adopt. 2+ level differences keep `rule_grade` and flag `needs_human_review=true`.
+- 合并任何已有的有效 A/B/C/D 评级对时（不改变上游评级范围）：语义D自动最终D、无人工任务；A/A、B/B、C/C自动确认；其余非D分歧保留规则等级并进入人工复核。
+- 人工确认/锁定结果优先；独立 `review_required` 强制条件保持既有阻塞。`needs_human_review` 与 LLM同名标志是派生状态，不能覆盖完整一致评级或自动D；缺失、无效及失败评级不得伪装为一致。
+- 缓存与旧记录通过统一只读投影重算派生状态，不批量改写真实历史。尚未入库的旧挂起文献需正常授权重跑，不能假装已写回或直接授予反馈资格。
 
 ## 脚本入口与验证约定
 
