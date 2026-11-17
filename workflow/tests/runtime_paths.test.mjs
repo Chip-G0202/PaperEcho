@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {isolatedFixture,childPermissionArgs} from '../../tests/helpers/isolated_runtime_fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
@@ -29,18 +30,18 @@ test('packaged resources stay inside the application boundary and are pinned sep
 import { canonicalQueryHash } from '../tools/stage1/source_state.mjs';
 import { scheduleDayDecisionPath } from '../tools/lib/schedule_support.mjs';
 import { receiptPathFor } from '../tools/stage5/email_receipt.mjs';
-const base = fileURLToPath(new URL('../../tests/runs/runtime-paths/', import.meta.url));
 const inside = (root, file) => { const r = path.relative(root, file); assert.ok(!r.startsWith('..') && !path.isAbsolute(r)); };
 async function fixture(t, layout = 'portable') {
-  await fs.mkdir(base, { recursive: true });
-  const root = await fs.mkdtemp(path.join(base, '目录 空格 '));
-  t.after(async () => { inside(base, root); await fs.rm(root, { recursive: true, force: true, maxRetries: 2 }); });
-  const app = path.join(root, '程序'); await fs.mkdir(app);
-  await fs.writeFile(path.join(app, 'program.txt'), 'immutable program');
-  const env = { PAPERECHO_LAYOUT: layout, PAPERECHO_APPLICATION_ROOT: app, PAPERECHO_SKIP_DOTENV: '1', LOCALAPPDATA: path.join(root, 'Local AppData'), PAPERECHO_WORKSPACE_ID: 'research-a' };
-  return { root, app, env, paths: resolveRuntimePaths({ env }) };
+  const guard=isolatedFixture(t),root=guard.root,app=guard.check(path.join(root,'程序'));
+  const bareEnv={...guard.env,PAPERECHO_LAYOUT:layout,PAPERECHO_APPLICATION_ROOT:app,PAPERECHO_WORKSPACE_ID:'research-a'};
+  const planned=guard.paths(resolveRuntimePaths({env:bareEnv,homeDir:guard.env.HOME}));
+  const env=layout==='installed'?{...bareEnv,PAPERECHO_DATA_ROOT:planned.userDataRoot,PAPERECHO_CACHE_ROOT:planned.cacheRoot}:bareEnv;
+  const paths=guard.paths(resolveRuntimePaths({env}));
+  await fs.mkdir(app);await fs.writeFile(guard.check(path.join(app,'program.txt')),'immutable program');
+  return {root,app,env,bareEnv,paths,guard};
 }
 async function seed(f, mode = 'local') {
+  f.guard.paths(f.paths);
   prepareRuntimePaths(f.paths);
   const config = { schemaVersion: 2, mode, common: { projectRoot: '..', llm: { enabled: false }, email: { enabled: false } } };
   if (mode === 'local') {
@@ -67,7 +68,7 @@ test('Installed roots use explicit workspace identity, isolate workspaces and ne
   const f = await fixture(t, 'installed'); await seed(f);
   const before = await fs.readdir(f.app);
   const a = await resolveApplicationRuntimeContext({ cwd: f.app, env: f.env });
-  const bPaths = resolveRuntimePaths({ env: { ...f.env, PAPERECHO_WORKSPACE_ID: 'research-b' } });
+  const bPaths = f.guard.paths(resolveRuntimePaths({ env: { ...f.bareEnv, PAPERECHO_WORKSPACE_ID: 'research-b' }, homeDir:f.env.HOME }));
   assert.notEqual(a.userDataRoot, bPaths.userDataRoot);
   const other = resolveRuntimePaths({ env: { ...f.env, PAPERECHO_APPLICATION_ROOT: path.join(f.root, 'new-version') } });
   assert.equal(a.userDataRoot, other.userDataRoot);
@@ -118,6 +119,7 @@ test('runtime, preflight, claim, ledger, receipt and recovery keep the same data
   const plan = buildExecutionPlan(resolved.options, { env: resolved.env });
   const claim = scheduleDayDecisionPath(path.join(runtime.researchRoot, 'schedule_decisions'), '2026-10-15');
   const hash = canonicalQueryHash({ dummy: true });
+  f.guard.check(plan.runRoot);f.guard.check(claim);
   const store = await OperationLedgerStore.create({ runRoot: plan.runRoot, runId: 'path-fixture', mode: 'desktop', profile: 'standard', launcherId: 'desktop-fixed-launcher/runner', configHash: hash, inputHash: hash, stages: ['stage1'] });
   const reloaded = await OperationLedgerStore.load({ runRoot: plan.runRoot, runId: 'path-fixture' });
   assert.equal(store.filePath, reloaded.filePath);
@@ -169,7 +171,7 @@ test('platform contracts and concurrent directory creation do not guess a root',
   const p = resolveRuntimePaths({ platform: 'darwin', homeDir: '/Users/dummy', applicationRoot: '/Applications/PaperEcho.app/Contents/Resources/app.asar', env: { PAPERECHO_LAYOUT: 'installed', PAPERECHO_WORKSPACE_ID: 'lab' } });
   assert.equal(p.userDataRoot, '/Users/dummy/Library/Application Support/PaperEcho/lab');
   assert.equal(p.cacheRoot, '/Users/dummy/Library/Caches/PaperEcho/lab');
-  assert.throws(() => resolveRuntimePaths({ env: { ...f.env, PAPERECHO_WORKSPACE_ID: '' } }), /RUNTIME_WORKSPACE_ID_REQUIRED/);
+  assert.throws(() => resolveRuntimePaths({ env: { ...f.bareEnv, PAPERECHO_WORKSPACE_ID: '' }, homeDir:f.env.HOME }), /RUNTIME_WORKSPACE_ID_REQUIRED/);
   assert.throws(() => resolveRuntimePaths({ env: { ...f.env, PAPERECHO_DATA_ROOT: 'relative' } }), /RUNTIME_DATA_ROOT_ABSOLUTE_REQUIRED/);
   if (process.platform === 'win32') {
     assert.throws(() => resolveRuntimePaths({ env: { ...f.env, PAPERECHO_APPLICATION_ROOT: '\\program' } }), /RUNTIME_APPLICATION_ROOT_ABSOLUTE_REQUIRED/);
@@ -178,7 +180,7 @@ test('platform contracts and concurrent directory creation do not guess a root',
     assert.throws(() => resolveRuntimePaths({ env: { ...f.env, PAPERECHO_DATA_ROOT: '\\\\?\\C:\\program\\data' } }), /RUNTIME_DATA_ROOT_ABSOLUTE_REQUIRED/);
   }
   const script = `import { resolveRuntimePaths, prepareRuntimePaths } from ${JSON.stringify(new URL('../tools/lib/runtime_config.mjs', import.meta.url).href)}; prepareRuntimePaths(resolveRuntimePaths({ env: JSON.parse(process.argv[1]) }));`;
-  await Promise.all(Array.from({ length: 4 }, () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, JSON.stringify(f.env)], { windowsHide: true })));
+  await Promise.all(Array.from({ length: 4 }, () => promisify(execFile)(process.execPath, [...childPermissionArgs(f.root),'--input-type=module', '-e', script, JSON.stringify(f.env)], { windowsHide: true })));
   assert.equal((await fs.readdir(f.paths.tempRoot)).length, 0);
 });
 for (const layout of ['portable', 'installed']) test(`${layout} HTTP smoke uses only its selected data root and never starts external work`, async t => {

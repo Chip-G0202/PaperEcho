@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {isolatedFixture,childPermissionArgs} from '../../tests/helpers/isolated_runtime_fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -11,16 +12,16 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
 async function fixture(t) {
-  const base = path.resolve('tests/runs/startup-location'); await fs.mkdir(base, { recursive: true });
-  const root = await fs.mkdtemp(path.join(base, '首次 空间-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const applicationRoot = path.join(root, 'program'), target = path.join(root, '选定 数据');
-  await fs.mkdir(applicationRoot); await fs.mkdir(target);
-  const env = { LOCALAPPDATA: path.join(root, 'profile'), PAPERECHO_SKIP_DOTENV: '1' };
-  const currentPaths = resolveRuntimePaths({ applicationRoot, env: { ...env, PAPERECHO_LAYOUT: 'installed', PAPERECHO_WORKSPACE_ID: 'default' } });
-  prepareRuntimePaths(currentPaths);
-  const options = { applicationRoot, env, currentPaths, target };
-  return { ...options, save: more => saveFirstRunLocation({ ...options, ...more }), load: more => resolveStartupEnvironment({ applicationRoot, env, ...more }) };
+  const guard=isolatedFixture(t),root=guard.root;
+  const applicationRoot=guard.check(path.join(root,'program')),target=guard.check(path.join(root,'选定 数据'));
+  const env={...guard.env};
+  const currentPaths=guard.paths(resolveRuntimePaths({applicationRoot,env:{...env,PAPERECHO_LAYOUT:'installed',PAPERECHO_WORKSPACE_ID:'default'},homeDir:env.HOME}));
+  guard.check(startupLocationFile(env));
+  await fs.mkdir(applicationRoot);await fs.mkdir(target);prepareRuntimePaths(currentPaths);
+  const options={applicationRoot,env,currentPaths,target};
+  const runtimeEnv={...env,PAPERECHO_LAYOUT:'installed',PAPERECHO_WORKSPACE_ID:'default',PAPERECHO_DATA_ROOT:currentPaths.userDataRoot,PAPERECHO_CACHE_ROOT:currentPaths.cacheRoot};
+  guard.paths(resolveRuntimePaths({applicationRoot,env:runtimeEnv}));
+  return {...options,guard,runtimeEnv,save:more=>saveFirstRunLocation({...options,...more}),load:more=>resolveStartupEnvironment({applicationRoot,env,platform:'win32',...more})};
 }
 test('missing record preserves Installed default; explicit layout, workspace and root override the shared record', async t => {
   const f = await fixture(t);
@@ -32,7 +33,7 @@ test('missing record preserves Installed default; explicit layout, workspace and
   const gui = await f.load(), headless = await f.load();
   assert.deepEqual(gui, headless); assert.equal(gui.PAPERECHO_DATA_ROOT, f.target);
   const module = pathToFileURL(path.resolve('workflow/tools/lib/startup_location.mjs')).href;
-  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `import {resolveStartupEnvironment} from ${JSON.stringify(module)};console.log(JSON.stringify(await resolveStartupEnvironment(${JSON.stringify({ applicationRoot: f.applicationRoot, env: f.env })})));`], { env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, PWSH_PATH: process.env.PWSH_PATH }, windowsHide: true });
+  const { stdout } = await promisify(execFile)(process.execPath, [...childPermissionArgs(f.guard.root),'--input-type=module', '-e', `import {resolveStartupEnvironment} from ${JSON.stringify(module)};console.log(JSON.stringify(await resolveStartupEnvironment(${JSON.stringify({ applicationRoot: f.applicationRoot, env: f.env, platform:'win32' })})));`], { env: { ...f.env, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, PWSH_PATH: process.env.PWSH_PATH }, windowsHide: true });
   assert.deepEqual(JSON.parse(stdout), gui); // Cold process, no inherited selected root.
   const paths = resolveRuntimePaths({ applicationRoot: f.applicationRoot, env: { ...gui, PAPERECHO_LAYOUT: 'installed' } });
   assert.equal(paths.userDataRoot, f.target); assert.equal(paths.layout, 'installed');
@@ -41,7 +42,7 @@ test('missing record preserves Installed default; explicit layout, workspace and
 });
 test('GUI-only startup logs and empty config are distinguishable from real or unknown data', async t => {
   const f = await fixture(t);
-  const log = new RuntimeLog({ applicationRoot: f.applicationRoot, env: { ...f.env, PAPERECHO_LAYOUT: 'installed', PAPERECHO_WORKSPACE_ID: 'default' }, warning: code => assert.fail(code) });
+  const log = new RuntimeLog({ applicationRoot: f.applicationRoot, env: f.runtimeEnv, warning: code => assert.fail(code) });
   await log.write('GUI_STARTED', { subsystem: 'gui' }); await log.write('GUI_READY', { subsystem: 'gui' });
   await assertFirstRunBlank(f.currentPaths);
   const bytes = await fs.readFile(path.join(f.currentPaths.logsRoot, 'runtime.jsonl'));

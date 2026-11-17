@@ -723,6 +723,8 @@ Run targeted checks first; test counts are not a contract. If the first key fail
 ### 测试隔离与完整负载基准约定
 
 - 新测试脚本、fixture、snapshot、manifest、日志和报告默认位于仓库根目录 `tests/`；运行产物仅放在 `tests/runs/` 且不得 commit，不得遗留到业务目录。
+- 路径 fixture 必须在写入前核验最终数据、缓存、日志、配置和 Secret 路径；仅设置 `LOCALAPPDATA` 或 `HOME` 不能证明跨平台隔离。可复用 `tests/helpers/isolated_runtime_fixture.mjs`，使用独立临时 HOME 和显式数据根，拒绝越界及链接路径，并仅按本次创建目录的身份清理。
+- `node tests/helpers/test_isolation_preflight.mjs` 是无写入预检；macOS 下 `node tests/helpers/verify_test_isolation.mjs` 在系统写入沙箱中运行两组路径 fixture 及隔离回归，仅允许写入 `tests/runs/`。此入口不运行完整回归，也不证明其他测试已完成隔离；不要用禁用 fsync 的 Node 权限模式替代原子写入验证。
 - 性能测试必须明确区分 smoke test 与完整负载测试；完整负载不得无说明抽样或截断候选。
 - 双后端完整验收使用 `node tests/full_workflow_benchmark/run_dual_backend_benchmark.mjs`；使用同一完整 input snapshot/hash、配置、LLM/翻译模式、通知禁用状态和缓存基线。
 - 输入捕获耗时、每端 production entry/Stage1-Stage5、cleanup、restore 和总墙钟分别报告；嵌套耗时不得直接相加。
