@@ -103,11 +103,16 @@ describe("Emergency orchestrator report write", () => {
     });
   });
 
-  it("survives write failure gracefully", async () => {
-    let threw = false;
-    try {
-      fs.writeFileSync("Z:\\nonexistent\\drive\\report.json", "{}", "utf8");
-    } catch { threw = true; }
-    assert.ok(threw);
+  it("rejects report writes to a missing parent without changing existing data", async () => {
+    await withTempDir(async (dir) => {
+      const existing = path.join(dir, "existing.json"), missing = path.join(dir, "missing-parent");
+      const report = path.join(missing, "orchestrator_report.json");
+      fs.writeFileSync(existing, '{"preserved":true}', "utf8");
+      assert.equal(path.isAbsolute(report), true); assert.equal(fs.existsSync(missing), false);
+      assert.throws(() => fs.writeFileSync(report, "{}", "utf8"), { code: "ENOENT" });
+      assert.equal(fs.existsSync(missing), false); assert.equal(fs.existsSync(report), false);
+      assert.equal(fs.readFileSync(existing, "utf8"), '{"preserved":true}');
+      assert.deepEqual(await fsPromises.readdir(dir), ["existing.json"]);
+    });
   });
 });
