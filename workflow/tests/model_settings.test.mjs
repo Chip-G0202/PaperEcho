@@ -40,6 +40,47 @@ test('read-only legacy resolution prefers learning key, preserves old values and
   await fs.writeFile(env.PREFERENCE_LEARNING_CONFIG_PATH, JSON.stringify({ ...original, api_key_env_fallback_order: ['CUSTOM_API_KEY'] }));
   assert.equal(getPreferenceLearningConfig({ env: { ...env, TITLE_TRANSLATION_API_KEY: 'dummy-a', CUSTOM_API_KEY: 'dummy-custom' } }).apiKey, 'dummy-a');
 });
+test('placeholder model credentials cannot enable calls or shadow a usable legacy fallback', async t => {
+  const { env } = await fixture(t);
+  const cases = [
+    { keys: { PAPERECHO_MODEL_API_KEY: 'your_shared_key_here', PREFERENCE_LEARNING_API_KEY: 'placeholder', TITLE_TRANSLATION_API_KEY: 'changeme' }, key: '', source: '' },
+    { keys: { PAPERECHO_MODEL_API_KEY: ' Your-model-key ', PREFERENCE_LEARNING_API_KEY: 'dummy-learning', TITLE_TRANSLATION_API_KEY: 'example' }, key: 'dummy-learning', source: 'PREFERENCE_LEARNING_API_KEY' },
+    { keys: { PREFERENCE_LEARNING_API_KEY: 'your_preference_learning_api_key_here', TITLE_TRANSLATION_API_KEY: 'dummy-translation' }, key: 'dummy-translation', source: 'TITLE_TRANSLATION_API_KEY' },
+    { keys: { PAPERECHO_MODEL_API_KEY: 'dummy-shared', PREFERENCE_LEARNING_API_KEY: 'test' }, key: 'dummy-shared', source: SHARED_MODEL_KEY },
+  ];
+  for (const { keys, key, source } of cases) {
+    const input = { ...env, ...keys }, before = JSON.stringify(input), result = modelCredentials(input);
+    assert.equal(result.preference, key); assert.equal(result.translation, key); assert.equal(result.source, source);
+    assert.equal(result.sharedConfigured, Boolean(keys.PAPERECHO_MODEL_API_KEY === 'dummy-shared'));
+    assert.equal(result.effectiveShared, Boolean(key)); assert.equal(result.conflict, false);
+    const learning = getPreferenceLearningConfig({ env: input }), translation = getTranslationConfig({ env: input });
+    assert.equal(learning.apiKeyConfigured, Boolean(key)); assert.equal(translation.apiKeyConfigured, Boolean(key));
+    assert.equal(learning.apiKey, key); assert.equal(Object.hasOwn(translation, 'apiKey'), false); assert.equal(JSON.stringify(input), before);
+    const separated = modelCredentials({ ...input, TITLE_TRANSLATION_ENDPOINT: 'https://other.invalid/v1' });
+    // The effective service remains preference's: reject only the now-foreign translation key.
+    const retained = source === 'TITLE_TRANSLATION_API_KEY' ? '' : key;
+    assert.equal(separated.preference, retained); assert.equal(separated.translation, retained);
+    assert.equal(separated.source, retained ? source : '');
+    assert.equal(separated.effectiveShared, Boolean(retained));
+    assert.equal(separated.serviceIdentity, 'compatible|https://provider.invalid/v1');
+  }
+  for (const value of ['', ' ', 'YOUR_KEY_HERE', 'your-key-here', 'changeme', 'change_me', 'change-me', 'placeholder', 'example', 'test']) {
+    const result = modelCredentials({ ...env, [SHARED_MODEL_KEY]: value, PREFERENCE_LEARNING_API_KEY: value, TITLE_TRANSLATION_API_KEY: value });
+    assert.equal(result.preference, ''); assert.equal(result.source, ''); assert.equal(result.sharedConfigured, false);
+  }
+});
+test('placeholder legacy endpoint/model overrides preserve configured service and matching key binding', async t => {
+  const { env } = await fixture(t);
+  const input = { ...env, PREFERENCE_LEARNING_ENDPOINT: 'https://your-api-endpoint.com/v1/chat/completions',
+    PREFERENCE_LEARNING_MODEL: 'your-model-name', TITLE_TRANSLATION_ENDPOINT: 'your_endpoint_here',
+    TITLE_TRANSLATION_MODEL: 'your-model-name', TITLE_TRANSLATION_API_KEY: 'dummy-matching-key' }, before = JSON.stringify(input);
+  const preference = getPreferenceLearningConfig({ env: input }), translation = getTranslationConfig({ env: input });
+  for (const config of [preference, translation]) {
+    assert.equal(config.model, 'dummy'); assert.equal(config.endpoint, 'https://provider.invalid/v1/chat/completions');
+    assert.equal(config.apiKeyConfigured, true);
+  }
+  assert.equal(preference.apiKey, 'dummy-matching-key'); assert.equal(JSON.stringify(input), before);
+});
 test('shared secure storage never modifies legacy values and redacts the new key', async t => {
   const { root, env } = await fixture(t); const file = path.join(root, '.env');
   const before = 'TITLE_TRANSLATION_API_KEY="dummy-old-a"\nPREFERENCE_LEARNING_API_KEY="dummy-old-b"\nUNKNOWN=keep\n';

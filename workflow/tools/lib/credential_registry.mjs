@@ -4,6 +4,12 @@ export const CONTROL_SECRET_NAMES = Object.freeze([
   'TITLE_TRANSLATION_API_KEY', 'PREFERENCE_LEARNING_API_KEY', 'EASYSCHOLAR_SECRET_KEY', 'SEMANTIC_SCHOLAR_API_KEY',
   'SMTP_PASS', 'ZOTERO_API_KEY', 'QQ_BOT_APP_SECRET', 'WXPUSHER_APP_TOKEN', 'FEISHU_WEBHOOK_URL', 'FEISHU_SIGNING_SECRET', 'WECOM_WEBHOOK_URL',
 ]);
+// Existing AI capability placeholder policy, shared before credential/settings precedence.
+export function isPlaceholderValue(value) {
+  const normalized = String(value ?? '').trim().toLowerCase();
+  return !normalized || /^your[_-]/.test(normalized) || normalized.includes('your-api-endpoint') || normalized.includes('your_api_endpoint')
+    || ['changeme', 'change_me', 'change-me', 'placeholder', 'example', 'test'].includes(normalized);
+}
 const origins = new WeakMap();
 export function credentialOrigin(env, name) {
   return origins.get(env)?.get(name) || { kind: Object.hasOwn(env, name) ? 'external-managed' : 'unconfigured' };

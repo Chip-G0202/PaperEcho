@@ -1,7 +1,10 @@
 import { fileURLToPath } from 'node:url';
 import { resolveCapabilityInput } from './application_config.mjs';
+import { isPlaceholderValue } from './credential_registry.mjs';
 
 export const SHARED_MODEL_KEY = 'PAPERECHO_MODEL_API_KEY';
+// Match the existing capability placeholder policy before choosing a shared/legacy key.
+function usableKey(value) { return isPlaceholderValue(value) ? '' : String(value).trim(); }
 // Reuse capability owners, including canonical/invocation config precedence.
 export function modelCredentials(env = process.env) {
   const inputs = Object.fromEntries(['translation', 'preference'].map(name => { try { return [name, resolveCapabilityInput(name, {
@@ -12,8 +15,8 @@ export function modelCredentials(env = process.env) {
     const value = input.env[name === 'translation' ? 'TITLE_TRANSLATION_ENDPOINT' : 'PREFERENCE_LEARNING_ENDPOINT'] || input.value?.endpoint;
     try { const url = new URL(value); return url.username || url.password || url.search || url.hash || url.protocol !== 'https:' ? null : url.href.replace(/\/+$/, '').replace(/\/chat\/completions$/, ''); } catch { return null; }
   };
-  const a = String(inputs.translation.env.TITLE_TRANSLATION_API_KEY || '').trim(), b = String(inputs.preference.env.PREFERENCE_LEARNING_API_KEY || '').trim();
-  const shared = String(inputs.preference.env[SHARED_MODEL_KEY] || '').trim();
+  const a = usableKey(inputs.translation.env.TITLE_TRANSLATION_API_KEY), b = usableKey(inputs.preference.env.PREFERENCE_LEARNING_API_KEY);
+  const shared = usableKey(inputs.preference.env[SHARED_MODEL_KEY]);
   const compatible = Boolean(endpoint('translation') && endpoint('translation') === endpoint('preference'));
   const conflict = Boolean(a && b && a !== b);
   const effective = compatible ? shared || b || a : '';

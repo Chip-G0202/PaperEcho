@@ -1,4 +1,5 @@
 import modelPolicy from './ai_capabilities.cjs';
+import { isPlaceholderValue } from './credential_registry.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { validateRunnerConfigObject } from '../runner/config_loader.mjs';
@@ -125,13 +126,15 @@ export function resolveCapabilityInput(capability, options = {}) {
   const owner = name => resolveLegacyCapabilityInput(name, { env, legacyPath: env[name === 'translation' ? 'TITLE_TRANSLATION_CONFIG_PATH' : 'PREFERENCE_LEARNING_CONFIG_PATH'] || path.join(directory, name === 'translation' ? 'title_translation.config.json' : 'preference_learning.config.json') });
   const translation = owner('translation'), preference = owner('preference');
   const existing = translation.value?.shared_service;
+  const legacyValue = (value, fallback) => isPlaceholderValue(value) ? fallback : value;
+  const endpointOf = (owner, prefix) => legacyValue(owner.env[prefix + '_ENDPOINT'], owner.value?.endpoint || '');
   // Prefer the preference service; do not combine parameters from different providers.
-  const selected = preference.value?.endpoint || preference.env.PREFERENCE_LEARNING_ENDPOINT ? preference : translation;
+  const selected = endpointOf(preference, 'PREFERENCE_LEARNING') ? preference : translation;
   const prefix = selected === preference ? 'PREFERENCE_LEARNING' : 'TITLE_TRANSLATION';
   const shared = existing?.enabled === true ? existing : {
     ...selected.value,
-    endpoint: selected.env[prefix + '_ENDPOINT'] || selected.value?.endpoint || '',
-    model: selected.env[prefix + '_MODEL'] || selected.value?.model || '',
+    endpoint: endpointOf(selected, prefix),
+    model: legacyValue(selected.env[prefix + '_MODEL'], selected.value?.model || ''),
     thinking: true, stream: true,
   };
   const infer = endpoint => { try { return new URL(endpoint).hostname === 'api.anthropic.com' ? 'anthropic' : new URL(endpoint).hostname === 'api.openai.com' ? 'openai' : 'compatible'; } catch { return 'compatible'; } };
@@ -140,7 +143,7 @@ export function resolveCapabilityInput(capability, options = {}) {
   const base = value => { try { const u = new URL(value); return u.origin + u.pathname.replace(/\/+$/, '').replace(/\/(chat\/completions|messages)$/, ''); } catch { return ''; } };
   const target = base(shared.endpoint);
   for (const [name, keyPrefix, original] of [['translation', 'TITLE_TRANSLATION', translation], ['preference', 'PREFERENCE_LEARNING', preference]]) {
-    const source = original.env[keyPrefix + '_ENDPOINT'] || original.value?.endpoint;
+    const source = endpointOf(original, keyPrefix);
     const originalProvider = original.value?.provider || infer(source);
     if (!target || base(source) !== target || (provider === 'anthropic') !== (originalProvider === 'anthropic')) delete effectiveEnv[keyPrefix + '_API_KEY'];
     for (const key of ['ENDPOINT', 'MODEL', 'TEMPERATURE', 'TIMEOUT_MS', 'TOP_P', 'STREAM', 'THINKING', 'MAX_RETRIES']) delete effectiveEnv[keyPrefix + '_' + key];
