@@ -104,6 +104,7 @@ function installPaperEchoPreview(seed) {
     const body = options.body ? JSON.parse(options.body) : {};
     if (options.method === 'POST') {
       activity.textContent = '模拟交互：仅更新浏览器内存，未保存真实配置、调用 AI 或提交业务操作。';
+      if (route === '/api/update-check') return response({ status: 'none', checkedAt: new Date().toISOString() });
       if (route === '/api/ai/test') return response({ status: 'preview', preview: true });
       if (route === '/api/settings') { if (failureMode === 'save') return response({ error: 'SETTING_VALUE_INVALID' }, 400); for (const update of body.updates || [body]) { const row = settings.find(s => s.id === update.id); if (row) { row.value = update.value; if (row.id === 'weekly.interval') row.enabled = true; } } if (setting('ai.enabled')) for (const name of ['translation', 'preference']) for (const key of ['endpoint', 'model', 'temperature', 'timeout', 'top_p', 'stream', 'thinking', 'max_retries']) { const row = settings.find(s => s.id === name + '.' + key); if (row) row.value = setting('ai.' + (key === 'timeout' ? 'timeout_ms' : key)); } return response({ results: body.updates || [body], preview: true, scheduling: { state: 'unknown', code: 'SCHEDULER_PREVIEW_ONLY' } }); }
       if (route === '/api/feedback') { const item = papers.find(p => p.id === body.paperId); if (item) { if (body.manualGrade) item.manualGrade = body.manualGrade; else item.feedback = body.value; } return response({ status: 'recorded', preview: true }); }

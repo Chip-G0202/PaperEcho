@@ -56,9 +56,14 @@ export function startupDiagnostic(error, stage) {
 export function allowedDocument(value, origin) {
   try { const u = new URL(value); return u.origin === origin && u.pathname === '/' && !u.search && !u.username && !u.password; } catch { return false; }
 }
-// External navigation is limited to this exact public repository, never arbitrary URLs.
+// Only the official repository, stable release pages and distribution asset paths open in the browser.
 export function allowedExternalLink(value, documentURL, origin) {
-  return allowedDocument(documentURL, origin) && value === 'https://github.com/Chip-G0202/PaperEcho';
+  if (!allowedDocument(documentURL, origin)) return false;
+  if (value === 'https://github.com/Chip-G0202/PaperEcho') return true;
+  const release = /^https:\/\/github\.com\/Chip-G0202\/PaperEcho\/releases\/(tag|download)\/(v?\d+\.\d+(?:\.\d+)?(?:(?:\+|%2[Bb])[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?:\/([^/]+))?$/.exec(value);
+  if (!release || release[0] !== value) return false;
+  if (release[1] === 'tag') return !release[3];
+  return /^PaperEcho-\d+\.\d+\.\d+-(?:darwin-(?:arm64|x64)-[0-9a-f]{8,40}\.dmg|win32-(?:arm64|x64)-[0-9a-f]{8,40}-Setup\.exe)$/.test(release[3] || '');
 }
 export function allowedSupportDownload({ url, mime, filename, bytes, documentURL }, origin) {
   return Boolean(origin && allowedDocument(documentURL, origin) && url.startsWith(`blob:${origin}/`)

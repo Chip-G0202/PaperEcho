@@ -458,12 +458,59 @@ async function downloadSupportBundle() {
     return '诊断包下载已发起，请在浏览器或桌面保存对话框确认；取消保存不会上传文件。';
   } finally { clearTimeout(timer); }
 }
+function applicationVersionLabel({ version, commit, development }) {
+  const label = version ? `PaperEcho v${version}` : 'PaperEcho（版本未标定）';
+  return [label, development ? '开发 / 源码构建' : '', commit].filter(Boolean).join(' · ');
+}
+function updateCheckPanel(build) {
+  const panel = el('section', undefined, 'settings-section system-update');
+  const status = el('p', '尚未检查。', 'meta');
+  status.setAttribute('role', 'status');
+  const checked = el('p', '最近检查：暂无', 'meta');
+  const details = el('div');
+  const displayDate = value => new Date(value).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+  const labels = {
+    available: '有新版本可下载。', latest: build.development ? '构建版本号与最新正式版相同。' : '已是最新版本。',
+    ahead: '当前版本号高于最新正式版本。', unknown: '当前版本未标定，无法比较。',
+    none: '暂无可用正式更新。', timeout: '检查超时，请重试。', rate_limited: 'GitHub 请求受限，请稍后重试。',
+    unavailable: '暂时无法从 GitHub 获取更新。请检查网络后重试。',
+  };
+  let busy = false;
+  const check = button('检查更新', async () => {
+    if (busy) return;
+    busy = true;
+    status.textContent = '正在检查更新…';
+    details.replaceChildren();
+    try {
+      const { status: outcome, checkedAt, latest } = await api('/api/update-check', {});
+      checked.textContent = `最近检查：${displayDate(checkedAt)}`;
+      status.textContent = labels[outcome] || labels.unavailable;
+      if (!latest) return;
+      details.append(el('p', `最新正式版本：v${latest.version} · 发布于 ${displayDate(latest.publishedAt)}`));
+      if (latest.notes) details.append(el('p', latest.notes, 'update-notes'));
+      if (outcome === 'available' || outcome === 'unknown') {
+        const link = el('a', latest.downloadUrl ? '下载更新' : '在 GitHub 查看此版本');
+        link.href = latest.downloadUrl || latest.pageUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        details.append(link);
+        if (!latest.downloadUrl) details.append(el('p', '请在发布页手动选择安装包。', 'meta'));
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      busy = false;
+    }
+  });
+  panel.append(el('h3', '软件更新'), check, status, checked, details);
+  return panel;
+}
 async function system() {
-  main.append(pageIntro('系统健康 · System Health', '只读本地检查；不会连接外部服务、修改权限、恢复工作流或显示凭据。'));
+  main.append(pageIntro('系统健康 · System Health', '本地诊断和软件更新。检查更新仅在点击后访问 GitHub。'));
   const facts = el('dl', undefined, 'status-list');
-  const { version } = await api('/api/version');
-  for (const [name, value] of [['应用版本', version ? `PaperEcho v${version}` : 'PaperEcho（版本未标定）'], ['本地服务', '已响应 · 仅本机访问']]) facts.append(el('dt', name), el('dd', value));
-  const statusPanel = el('section', undefined, 'settings-section system-status'); statusPanel.append(facts); main.append(statusPanel);
+  const build = await api('/api/version');
+  for (const [name, value] of [['应用版本', applicationVersionLabel(build)], ['本地服务', '已响应 · 仅本机访问']]) facts.append(el('dt', name), el('dd', value));
+  const statusPanel = el('section', undefined, 'settings-section system-status'); statusPanel.append(facts); main.append(statusPanel, updateCheckPanel(build));
   const support = el('section', undefined, 'settings-section system-support');
   const supportState = el('p', '尚未导出。', 'meta'); supportState.setAttribute('role', 'status'); supportState.setAttribute('aria-live', 'polite'); supportState.dataset.supportStatus = 'idle';
   const exportButton = button('导出诊断包', async () => {
@@ -1548,8 +1595,7 @@ window.addEventListener('pageshow', () => clearCredentialInputs());
 api('/api/session').then(async session => {
   csrf = session.token;
   if (!window.paperEchoLoginStartup) document.querySelector('.eyebrow').textContent = '本地 HTML 工作台 · 真实工作空间';
-  const { version } = await api('/api/version');
-  document.querySelector('#app-version').textContent = version ? `PaperEcho v${version}` : 'PaperEcho（版本未标定）';
+  document.querySelector('#app-version').textContent = applicationVersionLabel(await api('/api/version'));
   setupState = await api('/api/setup');
   if (setupState.needsSetup) history.replaceState(null, '', '#setup');
   if (setupState.restoreRequired || setupState.recoveryRequired) history.replaceState(null, '', '#system');

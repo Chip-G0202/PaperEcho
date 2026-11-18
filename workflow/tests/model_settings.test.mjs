@@ -145,7 +145,7 @@ test('feature toggles save independently and leave credential editing to the ser
 });
 test('System presentation omits healthy/optional credentials but preserves real failures and unknown origins', async () => {
   const source = await fs.readFile('workflow/tools/web/static/app.js', 'utf8');
-  const fn = source.slice(source.indexOf('async function system()'), source.indexOf('async function feedback()')) + '\nsystem;';
+  const fn = source.slice(source.indexOf('function applicationVersionLabel('), source.indexOf('async function feedback()')) + '\nsystem;';
   const nodes = [], buttons = [];
   const el = (tag, text, className) => { const n = { tag, text, className, dataset: {}, children: [], append(...v) { this.children.push(...v); }, replaceChildren(...v) { this.children = v; }, setAttribute() {} }; nodes.push(n); return n; };
   const checks = [

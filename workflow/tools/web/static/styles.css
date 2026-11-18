@@ -68,6 +68,7 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 
 /* System-only spacing and compact responsive diagnostics. */
 .system-support,.doctor-results{padding:20px;min-width:0}
+.update-notes{white-space:pre-wrap;overflow-wrap:anywhere}
 .system-support>button{margin:12px 0 4px}
 .system-refresh{margin:16px 0}
 .doctor-group{margin-top:16px;min-width:0}

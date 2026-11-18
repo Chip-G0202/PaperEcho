@@ -4,15 +4,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
-import { fileURLToPath } from 'node:url';
-import { startControlCenter, readControlCenterVersion, MAX_BODY_BYTES, safeLink } from '../tools/web/server.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { startControlCenter, MAX_BODY_BYTES, safeLink } from '../tools/web/server.mjs';
+import { readUpdateBuild } from '../tools/web/update_check.mjs';
 import { createControlServices } from '../tools/lib/control_application_services.mjs';
 import { createRunRecoveryCoordinator } from '../tools/recovery/run_recovery.mjs';
 import { finalizePendingPaperReview } from '../tools/lib/pending_paper_review.mjs';
 import { ruleSuggestionsLogPath } from '../tools/lib/screening_standards_paths.mjs';
 const base = fileURLToPath(new URL('./.control-test-tmp/', import.meta.url));
 const mockLlm = async () => ({ rules_added: ['优先关注中文机制研究'], rules_deleted: [], rules_changed: [], keywords_added: { required: [], optional: [], negative: [] }, keywords_removed: [], negative_keywords_added: [], unmapped_feedback: [] });
-async function setup(t, count = 0) {
+async function setup(t, count = 0, options = {}) {
   await fs.mkdir(base, { recursive: true });
   const root = await fs.mkdtemp(path.join(base, 'http-'));
   const reviewRoot = path.join(root, 'review_results', '文献评价');
@@ -29,7 +30,7 @@ async function setup(t, count = 0) {
   await write(path.join(pipeline, 'zotero_writeback_summary.json'), { writeback_items: items.map((item, i) => ({ ...item, itemKey: `KEY${i}` })) });
   let llmCalls = 0;
   const services = createControlServices({ root, reviewRoot, env: { SMTP_PASS: 'fixture-private-key' }, llmClient: async (...args) => { llmCalls++; return mockLlm(...args); } });
-  const running = await startControlCenter({ root, port: 0, services });
+  const running = await startControlCenter({ root, port: 0, services, ...options });
   t.after(async () => { running.server.closeAllConnections(); await new Promise((resolve) => running.server.close(resolve)); await fs.rm(root, { recursive: true, force: true }); });
   const url = new URL(running.url);
   const request = (route, { method = 'GET', headers = {}, data } = {}) => new Promise((resolve, reject) => {
@@ -46,15 +47,34 @@ async function setup(t, count = 0) {
 test('System application version reads packaged code metadata, never workspace or compatibility versions', async (t) => {
   const app = await setup(t);
   const metadata = path.join(app.root, 'package.json');
+  const root = pathToFileURL(app.root + path.sep);
+  const commit = 'a'.repeat(40);
   await app.write(metadata, { name: 'paperecho-core', version: '2.6.0' });
-  assert.equal(await readControlCenterVersion(metadata), '2.6.0');
-  assert.deepEqual((await app.get('/api/version')).json, { version: '2.6.0' }); // Development and packaged code share the release version.
+  await app.write(path.join(app.root, 'build-identity.json'), { version: '2.6.0', gitCommit: commit, dirty: true });
+  assert.deepEqual(await readUpdateBuild({ root, platform: 'darwin', arch: 'arm64' }),
+    { version: '2.6.0', commit: commit.slice(0, 8), development: true, platform: 'darwin', arch: 'arm64' });
+  const { version, development } = (await app.get('/api/version')).json;
+  assert.equal(version, '2.6.0');
+  assert.equal(development, true);
   assert.equal((await app.request('/api/version')).status, 403);
-  for (const value of [{ name: 'paperecho-compat', version: '2.5.0' }, { name: 'paperecho-core', version: 'invalid' }, {}]) {
-    await app.write(metadata, value); assert.equal(await readControlCenterVersion(metadata), null);
+  for (const value of [{ name: 'paperecho-compat', version: '2.5.0' }, { name: 'paperecho-core', version: 'invalid' }, {}, '{']) {
+    await app.write(metadata, value);
+    assert.equal((await readUpdateBuild({ root })).version, null);
   }
-  await app.write(metadata, '{'); assert.equal(await readControlCenterVersion(metadata), null);
-  assert.equal(await readControlCenterVersion(path.join(app.root, 'missing.json')), null);
+});
+
+test('only a manual authenticated update action calls GitHub', async (t) => {
+  let requests = 0;
+  const app = await setup(t, 0, { updateFetchImpl: async () => { requests++; return new Response(null, { status: 404 }); } });
+  assert.equal((await app.get('/api/version')).status, 200);
+  assert.notEqual((await app.get('/api/update-check')).status, 200);
+  assert.equal((await app.post('/api/update-check', {}, { origin: 'https://other.example' })).status, 403);
+  assert.equal((await app.post('/api/update-check', {}, { 'x-csrf-token': 'wrong' })).status, 403);
+  assert.equal((await app.post('/api/update-check', { url: 'https://other.example/' })).status, 400);
+  assert.equal(requests, 0);
+  assert.equal((await app.post('/api/update-check', {})).json.status, 'none');
+  assert.equal((await app.post('/api/update-check', {})).json.status, 'none');
+  assert.equal(requests, 1);
 });
 
 test('suggestions API and all counters expose only active rules while durable history stays complete', async (t) => {
@@ -118,14 +138,16 @@ test('latest Weekly: zero, 1000 items, long title, Chinese, missing DOI, paginat
   assert.equal((await app.get('/api/weekly?offset=950')).json.items.length, 50);
   assert.equal((await app.get('/api/weekly?offset=1000')).json.items.length, 0);
   assert.equal((await app.get('/api/weekly?limit=1000')).status, 400);
+  // The B/B article belongs to feedback despite its historical review flag.
+  assert.deepEqual((await app.get('/api/pending-summary')).json, { normal: 1000, manual: 0, rules: 0 });
   const submit = { runId: weekly.runId, paperId: weekly.items[0].id, value: 'highly_relevant', requestId: 'http-feedback' };
   assert.equal((await app.post('/api/feedback', submit)).status, 200);
   assert.equal((await app.post('/api/feedback', submit)).json.duplicate, true);
   assert.equal((await app.get('/api/weekly')).json.items[0].feedback, 'highly_relevant');
-  assert.deepEqual((await app.get('/api/pending-summary')).json, { normal: 999, manual: 1, rules: 0 });
+  assert.deepEqual((await app.get('/api/pending-summary')).json, { normal: 999, manual: 0, rules: 0 });
   assert.equal((await app.post('/api/feedback', { ...submit, paperId: 'unknown' })).status, 400);
   const status = (await app.get('/api/status')).json;
-  assert.equal(status.needsReview, 1);
+  assert.equal(status.needsReview, 0);
   assert.equal(status.lastWeekly, '2026-09-12T05:00:00Z');
 });
 test('current held D disagreement reaches completed Manual through its durable review identity', async (t) => {
@@ -147,7 +169,7 @@ test('held paper remains reviewable when no Weekly export completed', async (t) 
   const app = await setup(t);
   await fs.rm(path.join(app.reviewRoot, 'runs', 'weekly-1', 'run_group.json'));
   const items = [
-    { title: '中文标题与跨次待审文献', doi: '10.1234/no-weekly', grade: 'C', rule_grade: 'C', llm_review_grade: 'C', final_grade: 'C', needs_human_review: true },
+    { title: '中文标题与跨次待审文献', doi: '10.1234/no-weekly', grade: 'C', rule_grade: 'C', llm_review_grade: 'B', final_grade: 'C', needs_human_review: true },
   ];
   await finalizePendingPaperReview({ reviewRoot: app.reviewRoot, items });
   await app.write(path.join(app.reviewRoot, 'runs/held-1/run_group.json'), { schemaVersion: 1, runId: 'held-1', pipelineMode: 'desktop', startedAt: '2026-09-13T05:00:00Z', artifacts: [{ kind: 'pipeline', rootKey: 'research', path: 'pipeline/fixture' }] });

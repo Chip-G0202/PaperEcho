@@ -14,19 +14,74 @@ test('System Health uses explicit refresh, fixed state labels and accessible rea
   assert.doesNotMatch(system, /setInterval|setTimeout|localStorage|sessionStorage|innerHTML/);
 });
 
-test('System renders application metadata version and an honest unknown fallback without changing compatibility copy', async () => {
-  const source = app.slice(app.indexOf('async function system()'), app.indexOf('async function feedback()'));
-  for (const version of ['2.6.0', '2.7.1-test', null]) {
+test('System renders application metadata and the shared update panel without a background check', async () => {
+  const source = app.slice(app.indexOf('function applicationVersionLabel('), app.indexOf('async function feedback()'));
+  for (const [build, label] of [
+    [{ version: '2.6.0' }, 'PaperEcho v2.6.0'],
+    [{ version: '2.7.1-test', development: true, commit: '529d77da' }, 'PaperEcho v2.7.1-test · 开发 / 源码构建 · 529d77da'],
+    [{ version: null }, 'PaperEcho（版本未标定）'],
+  ]) {
     const nodes = [];
     const el = (tag, text) => { const node = { tag, text, dataset: {}, append() {}, setAttribute() {} }; nodes.push(node); return node; };
-    const scope = vm.createContext({ main: { append() {} }, pageIntro: () => ({}), el, button: () => el('button'), supportExportBusy: false,
-      api: async route => { assert.equal(route, '/api/version'); return { version }; } });
+    const scope = vm.createContext({ main: { append() {} }, pageIntro: () => ({}), el, button: text => el('button', text), supportExportBusy: false,
+      api: async route => { assert.equal(route, '/api/version'); return build; } });
     await vm.runInContext(source + ';system()', scope);
     assert.ok(nodes.some(node => node.tag === 'dt' && node.text === '应用版本'));
-    assert.ok(nodes.some(node => node.tag === 'dd' && node.text === (version ? `PaperEcho v${version}` : 'PaperEcho（版本未标定）')));
+    assert.ok(nodes.some(node => node.tag === 'dd' && node.text === label));
+    assert.ok(nodes.some(node => node.tag === 'button' && node.text === '检查更新'));
   }
-  assert.doesNotMatch(source, /PaperEcho v2\.5/);
   assert.match(app, /PaperEcho 的 Web 路径使用个人文库/);
+});
+
+test('update panel prevents duplicate clicks and renders progress, release text and official download or fallback', async () => {
+  const source = app.slice(app.indexOf('function updateCheckPanel('), app.indexOf('async function system()'));
+  const el = (tag, textContent, className) => ({
+    tag, textContent, className, children: [], append(...nodes) { this.children.push(...nodes); },
+    replaceChildren() { this.children = []; }, setAttribute() {},
+  });
+  const latest = {
+    version: '2.10.0', publishedAt: '2026-10-01T12:00:00Z', notes: '<img src=x onerror=alert(1)>',
+    downloadUrl: 'https://github.com/Chip-G0202/PaperEcho/releases/download/v2.10.0/PaperEcho-2.10.0-darwin-arm64-529d77da.dmg',
+    pageUrl: 'https://github.com/Chip-G0202/PaperEcho/releases/tag/v2.10.0',
+  };
+  let requests = 0;
+  let respond;
+  const scope = vm.createContext({ el, button: (text, click) => Object.assign(el('button', text), { click }),
+    api: async (route, body) => {
+      assert.equal(route, '/api/update-check'); assert.deepEqual(Object.keys(body), []);
+      requests++;
+      return new Promise(resolve => { respond = resolve; });
+    },
+  });
+  const panel = vm.runInContext(source + ';updateCheckPanel({ development: true })', scope);
+  const [, check, status, checked, details] = panel.children;
+  assert.equal(requests, 0);
+  const pending = check.click();
+  assert.equal(status.textContent, '正在检查更新…');
+  await check.click();
+  assert.equal(requests, 1);
+  respond({ status: 'available', checkedAt: latest.publishedAt, latest });
+  await pending;
+  assert.match(checked.textContent, /最近检查：/);
+  assert.match(details.children[0].textContent, /最新正式版本：v2\.10\.0/);
+  assert.equal(details.children[1].textContent, latest.notes);
+  assert.equal(details.children[2].textContent, '下载更新');
+  assert.equal(details.children[2].href, latest.downloadUrl);
+  assert.equal(details.children[2].rel, 'noopener noreferrer');
+  for (const [report, expectedText] of [
+    [{ status: 'available', latest: { ...latest, downloadUrl: null } }, '有新版本可下载。'],
+    [{ status: 'latest', latest }, '构建版本号与最新正式版相同。'],
+    [{ status: 'none' }, '暂无可用正式更新。'],
+    [{ status: 'timeout' }, '检查超时，请重试。'],
+    [{ status: 'rate_limited' }, 'GitHub 请求受限，请稍后重试。'],
+  ]) {
+    const attempt = check.click();
+    respond({ checkedAt: latest.publishedAt, ...report });
+    await attempt;
+    assert.equal(status.textContent, expectedText);
+    if (report.status === 'available') assert.equal(details.children[2].href, latest.pageUrl);
+    else assert.equal(details.children.some(child => child.tag === 'a'), false);
+  }
 });
 test('support download selects a destination before POST and handles cancellation, permissions and size safely', async () => {
   const source = app.slice(app.indexOf('async function downloadSupportBundle()'), app.indexOf('async function system()'));
@@ -70,13 +125,13 @@ test('sidebar owns L1 and L2 navigation while workspace owns L3 tabs', () => {
 test('sidebar footer offers one accessible GitHub Star link without API or tracking', () => {
   assert.match(html, /<div class="sidebar-footer">[\s\S]*<div class="sidebar-star">[\s\S]*仅本机访问[\s\S]*id="app-version">PaperEcho<\/span>/);
   assert.doesNotMatch(html, /PaperEcho v2\.4/); assert.doesNotMatch(app, /PaperEcho v2\.4/);
-  assert.match(app, /\['应用版本', version \? `PaperEcho v\$\{version\}`/);
+  assert.match(app, /\['应用版本', applicationVersionLabel\(build\)\]/);
   assert.match(html, /<a href="https:\/\/github\.com\/Chip-G0202\/PaperEcho" target="_blank" rel="noopener noreferrer" aria-label="在 GitHub 打开 PaperEcho 仓库">/);
   assert.match(html, /<svg[^>]*aria-hidden="true"[^>]*><path fill="currentColor"/);
   assert.match(html, /<span>GitHub Star<\/span><span aria-hidden="true">★<\/span>/);
   assert.equal((html.match(/href="https:\/\/github\.com\/Chip-G0202\/PaperEcho"/g) || []).length, 1);
   assert.doesNotMatch(app + html, /api\.github\.com|\/api\/github|github\.com\/Chip-G0202\/PaperEcho\/(?:stargazers|issues|releases)/);
-  assert.doesNotMatch(app, /GitHub|github/);
+
   assert.match(css, /\.sidebar-star a:hover/); assert.match(css, /\.sidebar-star a:active/); assert.match(css, /:focus-visible\{outline:3px solid var\(--focus\)/);
   assert.match(css, /@media\(max-width:760px\)[^\n]*\.sidebar-footer\{padding-top:12px\}/);
 });
