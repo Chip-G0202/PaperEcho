@@ -285,7 +285,11 @@ function showCompletionModal(plan) {
   if (plan.remaining?.length) { const list = el('ul', undefined, 'completion-summary'); for (const item of plan.remaining) list.append(el('li', item)); dialog.append(list); }
   const actions = el('div', undefined, 'completion-actions');
   const close = () => { backdrop.remove(); previous?.focus?.(); };
-  for (const action of plan.actions) { const control = button(action.label, () => { close(); navigate(action.route); }); control.className = 'primary'; actions.append(control); }
+  for (const [index, action] of plan.actions.entries()) {
+    const control = button(action.label, () => { close(); navigate(action.route); });
+    if (index === 0) control.className = 'primary';
+    actions.append(control);
+  }
   actions.append(button(plan.actions.length ? '稍后处理' : '完成', close)); dialog.append(actions); backdrop.append(dialog); document.body.append(backdrop);
   const focusable = () => [...dialog.querySelectorAll('button:not([disabled])')];
   backdrop.addEventListener('keydown', (event) => {
@@ -507,7 +511,7 @@ async function system() {
   const facts = el('dl', undefined, 'status-list');
   const build = await api('/api/version');
   for (const [name, value] of [['应用版本', applicationVersionLabel(build)], ['本地服务', '已响应 · 仅本机访问']]) facts.append(el('dt', name), el('dd', value));
-  const statusPanel = el('section', undefined, 'settings-section system-status'); statusPanel.append(facts); main.append(statusPanel, updateCheckPanel());
+  const statusPanel = el('section', undefined, 'settings-section system-status'); statusPanel.append(facts);
   const support = el('section', undefined, 'settings-section system-support');
   const supportState = el('p', '尚未导出。', 'meta'); supportState.setAttribute('role', 'status'); supportState.setAttribute('aria-live', 'polite'); supportState.dataset.supportStatus = 'idle';
   const exportButton = button('导出诊断包', async () => {
@@ -523,9 +527,8 @@ async function system() {
     }
   });
   exportButton.dataset.supportExport = ''; exportButton.disabled = supportExportBusy;
-  support.append(el('h3', '本地诊断包'), el('p', '仅包含版本、运行环境、健康检查状态及有限事件统计；不包含 Secret、用户目录、研究正文或原始日志。仅在主动操作后生成，由你选择保存位置，不自动上传。'), exportButton, supportState);
-  main.append(support);
-  const results = el('section', undefined, 'settings-section doctor-results'); results.setAttribute('aria-live', 'polite');
+  support.append(el('h3', '本地诊断包'), el('p', '保存脱敏的本地诊断信息，不自动上传。'), exportButton, supportState);
+  const results = el('section', undefined, 'settings-section doctor-results');
   const checkStatus = el('p', '诊断重新检查中…', 'meta'); checkStatus.setAttribute('role', 'status');
   const refreshResults = async (full = false) => {
     results.setAttribute('aria-busy', 'true');
@@ -534,13 +537,13 @@ async function system() {
       if (full || !diagnosticFull) { const fresh = await api('/api/doctor'); if (!Array.isArray(fresh.checks) || !Array.isArray(fresh.configurationIssues)) throw new Error('UNKNOWN'); diagnosticCache = fresh; diagnosticFull = true; diagnosticState = 'current'; }
       else await refreshConfigurationDiagnostics();
       if (diagnosticState === 'unknown') { checkStatus.textContent = '诊断结果未知，保留上次问题；请稍后刷新。'; if (!diagnosticCache) return; }
-      else checkStatus.textContent = '诊断已更新；仅检查已保存配置。';
       const report = diagnosticCache; results.replaceChildren();
       const labels = { WARN: '建议处理', FAIL: '需要处理', UNKNOWN: '待确认' };
       results.dataset.doctorStatus = report.status;
       const checks = report.checks.filter(check => check.status !== 'PASS' && (!check.checkId.startsWith('secret.') || ['FAIL', 'UNKNOWN'].includes(check.status)) && (!['preflight.optional', 'runtime.platform'].includes(check.checkId) || check.blocking || check.status === 'FAIL'));
       const groups = [['配置问题', report.configurationIssues || []], ['运行与数据', checks]];
       const count = groups.reduce((n, [, rows]) => n + rows.length, 0);
+      if (diagnosticState === 'current') checkStatus.textContent = count ? `诊断已更新，有 ${count} 项需要关注。` : '诊断已更新，未发现需要处理的问题。';
       results.append(el('h3', count ? `需要关注 ${count} 项` : '未发现需要处理的问题'), el('p', '仅检查本地状态；外部服务未实测。', 'meta'));
       for (const [title, rows] of groups) {
         if (!rows.length) continue;
@@ -550,10 +553,6 @@ async function system() {
           const item = el('article', undefined, 'doctor-check'); item.dataset.checkId = check.checkId;
           item.append(el('h4', `${labels[check.status] || '待确认'} · ${check.summary}`));
           if (check.actionableHint) item.append(el('p', check.actionableHint, 'meta'));
-          if (check.summary.length > 32 || (check.actionableHint || '').length > 36) {
-            const details = el('details'); details.append(el('summary', '查看完整说明'), el('p', check.summary), el('p', check.actionableHint || ''));
-            item.append(details);
-          }
           if (settingDestinations[check.settingTarget]) item.append(button('前往设置', () => goToSetting(check.settingTarget)));
           grid.append(item);
         }
@@ -562,7 +561,7 @@ async function system() {
     } catch { diagnosticState = 'unknown'; checkStatus.textContent = '诊断结果未知，保留上次问题；请稍后刷新。'; } finally { results.setAttribute('aria-busy', 'false'); }
   };
   const refresh = button('检查 / 刷新健康状态', () => refreshResults(true));
-  refresh.className = 'system-refresh'; statusPanel.append(refresh, checkStatus); main.append(results);
+  refresh.className = 'system-refresh'; statusPanel.append(refresh, checkStatus); main.append(statusPanel, results, updateCheckPanel(), support);
   await refreshResults();
 }
 async function feedback() {

@@ -66,6 +66,13 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .setup-wizard dd, .setup-wizard code { overflow-wrap: anywhere; }
 .wizard-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
 
+/* Dialog feedback does not animate lists or delay keyboard interaction. */
+.completion-dialog{max-height:calc(100dvh - 40px);overflow:auto}
+@media(prefers-reduced-motion:no-preference){
+  .completion-dialog,.channel-dialog{animation:dialog-enter 140ms ease-out}
+  @keyframes dialog-enter{from{opacity:.45;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+}
+
 /* System-only spacing and compact responsive diagnostics. */
 .system-support,.doctor-results{padding:20px;min-width:0}
 .system-update .meta:empty{display:none}
@@ -208,7 +215,7 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .workbench-view #content .doctor-results{margin:0}
 .workbench-view #content .doctor-results>p{margin:4px 0 0}
 .workbench-view #content .doctor-grid{grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--layout-gap)}
-.workbench-view #content .doctor-check{margin:0;padding:16px;border-radius:var(--radius)}
+.workbench-view #content .doctor-check{margin:0;padding:16px;border-radius:var(--radius);overflow-wrap:anywhere}
 .workbench-view #content .setup-wizard{max-width:none}
 .workbench-view #content .setup-wizard>.page-intro{margin-bottom:20px}
 .workbench-view #content .setup-wizard .settings-section{margin:16px 0;padding:18px 20px}
