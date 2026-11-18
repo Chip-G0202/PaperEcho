@@ -56,8 +56,20 @@ function button(text, action) { const node = el('button', text); node.type = 'bu
   scope?.querySelectorAll('.field-error,.save-state').forEach((entry) => entry.remove());
   scope?.querySelectorAll('[aria-invalid]').forEach((entry) => { entry.removeAttribute('aria-invalid'); entry.removeAttribute('aria-describedby'); });
   try { await action(); if (scope?.isConnected && notice.textContent && notice.textContent !== previousNotice) { const state = el('p', notice.textContent, 'save-state meta'); state.setAttribute('role', 'status'); scope.append(state); } } catch (error) {
-    notice.dataset.kind = 'error'; notice.textContent = error.message;
-    if (scope) { const message = el('p', error.message, 'field-error'); message.id = `error-${crypto.randomUUID()}`; message.setAttribute('role', 'alert'); message.tabIndex = -1; scope.append(message); if (modal) message.focus(); scope.querySelectorAll('input,select,textarea').forEach((entry) => { entry.setAttribute('aria-invalid', 'true'); entry.setAttribute('aria-describedby', message.id); }); }
+    const fields = [...(scope?.querySelectorAll('input,select,textarea') || [])];
+    const field = fields.includes(error.field) ? error.field : null;
+    if (!field) { notice.dataset.kind = 'error'; notice.textContent = error.message; }
+    if (scope) {
+      const message = el('p', error.message, 'field-error');
+      message.id = `error-${crypto.randomUUID()}`;
+      message.setAttribute('role', 'alert');
+      message.tabIndex = -1;
+      scope.append(message);
+      const invalid = field ? [field] : fields;
+      invalid.forEach(entry => { entry.setAttribute('aria-invalid', 'true'); entry.setAttribute('aria-describedby', message.id); });
+      if (field) field.focus();
+      else if (modal) message.focus();
+    }
   } finally { modal?.setBusy(false); if (!modal) node.disabled = false; node.removeAttribute('aria-busy'); }
   node.syncDisabled?.();
 }); return node; }
@@ -98,20 +110,21 @@ function taskIssue(plan) {
 function taskCard(plan) {
   const issue = taskIssue(plan);
   const card = el('section', undefined, `card daily-plan${issue ? ' daily-plan-warning' : ''}`);
-  card.append(el('h3', '今日任务'));
+  const copy = el('div', undefined, 'plan-copy');
+  copy.append(el('h3', '今日任务')); card.append(copy);
   if (issue) {
-    card.append(el('p', issue[0], 'plan-headline'), el('p', issue[1], 'meta'), button(issue[3], () => navigate(issue[2])));
+    copy.append(el('p', issue[0], 'plan-headline'), el('p', issue[1], 'meta'), button(issue[3], () => navigate(issue[2])));
     return card;
   }
-  if (!plan.weekly.lastSuccessfulPlannedSlot && !plan.currentRun) card.append(el('p', '尚未建立研究简报周期', 'plan-headline'), el('p', '首次计划任务将生成研究简报。', 'meta'));
-  else card.append(el('p', flowName(plan.today.selectedFlow), 'plan-headline'));
+  if (!plan.weekly.lastSuccessfulPlannedSlot && !plan.currentRun) copy.append(el('p', '尚未建立研究简报周期', 'plan-headline'), el('p', '首次计划任务将生成研究简报。', 'meta'));
+  else copy.append(el('p', flowName(plan.today.selectedFlow), 'plan-headline'));
   const facts = el('div', undefined, 'plan-facts');
   facts.append(el('span', `今天 ${plan.scheduledTime} · 北京时间`));
   if (plan.weekly.nextDuePlannedSlot) facts.append(el('span', `${!plan.weekly.lastSuccessfulPlannedSlot ? '首次研究简报' : '下次研究简报'}：${plan.weekly.nextDuePlannedSlot === plan.today.plannedSlot ? `今天 ${plan.scheduledTime}` : reportDay(plan.weekly.nextDuePlannedSlot)}`));
-  card.append(facts);
-  if (plan.status === 'before_slot') card.append(el('p', '尚未到时间', 'plan-state'));
-  else if (plan.currentRun?.state === 'completed') card.append(el('p', '已完成', 'plan-state'));
-  else if (plan.currentRun?.state === 'running') card.append(el('p', '运行中', 'plan-state'));
+  copy.append(facts);
+  if (plan.status === 'before_slot') copy.append(el('p', '尚未到时间', 'plan-state'));
+  else if (plan.currentRun?.state === 'completed') copy.append(el('p', '已完成', 'plan-state'));
+  else if (plan.currentRun?.state === 'running') copy.append(el('p', '运行中', 'plan-state'));
   return card;
 }
 function keyboardHelp(title, rows, note = '在输入框中输入文字时，快捷键会自动暂停。') {
@@ -125,11 +138,15 @@ function workspaceColumns(content, rail) {
   if (rail) { const context = el('aside', undefined, 'context-rail'); context.setAttribute('aria-label', '页面辅助信息'); context.append(...rail); layout.append(context); }
   return layout;
 }
-async function api(url, value) {
+async function api(url, value, { announce = true } = {}) {
   const response = await fetch(url, value === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(value) }).catch(() => { throw new Error('无法连接本地服务，请检查服务是否仍在运行。'); });
   const result = await response.json().catch(() => { throw new Error('服务响应暂不可用，请刷新页面后重试。'); });
   if (!response.ok) throw new Error(errorMessages[result.error] || '操作未完成。请检查输入或刷新页面后重试；安全限制仍然有效。');
-  if (value !== undefined && ['/api/settings', '/api/credentials'].includes(url)) { notice.textContent = '配置保存成功，诊断重新检查中…'; await refreshConfigurationDiagnostics(); notice.textContent = diagnosticState === 'current' ? '配置保存成功，相关诊断已更新。' : '配置保存成功；诊断结果未知，保留上次问题。'; }
+  if (value !== undefined && ['/api/settings', '/api/credentials'].includes(url)) {
+    if (announce) notice.textContent = '配置保存成功，诊断重新检查中…';
+    await refreshConfigurationDiagnostics();
+    if (announce) notice.textContent = diagnosticState === 'current' ? '配置保存成功，相关诊断已更新。' : '配置保存成功；诊断结果未知，保留上次问题。';
+  }
   return result;
 }
 let diagnosticCache = null;
@@ -168,15 +185,18 @@ async function appendAiService(container, data, refreshModel, credentials) {
   const value = id => data.find(row => row.id === id)?.value;
   const section = el('section', undefined, 'settings-section section ai-service'); container.append(section);
   section.append(el('h3', 'AI 服务配置'));
-  const grid = el('div', undefined, 'ai-grid'); section.append(grid);
+  const grid = el('div', undefined, 'ai-grid');
+  grid.setAttribute('role', 'group'); grid.setAttribute('aria-label', '服务与模型');
+  section.append(grid);
   const provider = select([['compatible', 'OpenAI 兼容服务'], ['openai', 'OpenAI'], ['anthropic', 'Anthropic']], value('ai.provider') || 'compatible');
   const endpoint = el('input'); endpoint.type = 'url'; endpoint.required = true; endpoint.value = value('ai.endpoint') || '';
   const model = el('input'); model.required = true; model.value = value('ai.model') || '';
-  for (const [key, title, input] of [['provider', '服务提供商', provider], ['endpoint', 'API 地址', endpoint], ['model', '模型', model]]) {
+  for (const [key, title, input] of [['provider', '服务提供商', provider], ['model', '模型', model], ['endpoint', 'API 地址', endpoint]]) {
     const row = el('div', undefined, 'setting'); row.dataset.aiField = key; row.append(label(title, input)); grid.append(row);
   }
   const shared = credentials.find(row => row.id === 'PAPERECHO_MODEL_API_KEY');
-  const credential = el('div', undefined, 'ai-credentials');
+  const credential = el('section', undefined, 'ai-credentials');
+  credential.setAttribute('aria-label', '服务凭据');
   const keyRow = shared && appendCredentialEditor(credential, shared, async () => { await refreshModel(); sync(); }, { compact: true });
   const keyHint = el('p', '', 'meta ai-key-hint');
   if (keyRow) { credential.append(keyHint); section.append(credential); }
@@ -192,7 +212,8 @@ async function appendAiService(container, data, refreshModel, credentials) {
   section.addEventListener('paperecho:preview-key-saved', async () => { await refreshModel(); keyRow?.refreshCredential?.(); sync(); });
   const fields = () => ({ api_version: value('ai.api_version') || '2023-06-01', provider: provider.value, endpoint: endpoint.value.trim(), model: model.value.trim() });
   const validate = () => {
-    if (!endpoint.checkValidity() || !model.value.trim()) throw new Error('请填写有效的 API 地址和模型。');
+    if (!endpoint.checkValidity()) throw Object.assign(new Error('请输入有效的 API 地址。'), { field: endpoint });
+    if (!model.value.trim()) throw Object.assign(new Error('请输入模型名称。'), { field: model });
   };
   section.addEventListener('input', () => { state.textContent = '编辑中，尚未保存。'; });
   const testState = el('p', '', 'meta'); testState.setAttribute('role', 'status');
@@ -209,11 +230,13 @@ async function appendAiService(container, data, refreshModel, credentials) {
     validate(); state.textContent = '正在保存…';
     const updates = Object.entries(fields()).map(([key, v]) => ({ id: `ai.${key}`, value: v })); updates.push({ id: 'ai.enabled', value: true });
     let saved = false;
-    try { await api('/api/settings', { updates }); saved = true; await refreshModel(); keyRow?.refreshCredential?.(); sync(); state.textContent = diagnosticState === 'current' ? '已保存，诊断已更新。' : '已保存，诊断结果待确认。'; }
+    try { await api('/api/settings', { updates }, { announce: false }); saved = true; await refreshModel(); keyRow?.refreshCredential?.(); sync(); state.textContent = diagnosticState === 'current' ? '已保存，诊断已更新。' : '已保存，诊断结果待确认。'; }
     catch (error) { state.textContent = saved ? '已保存，页面状态待确认。' : '保存失败，请重试。'; if (!saved) throw error; }
   }));
   actions.lastElementChild.classList.add('primary');
-  section.append(actions, el('p', '测试连接会发送极短请求，可能产生少量费用。', 'meta ai-test-note'), testState, state); sync();
+  const footer = el('footer', undefined, 'ai-form-footer');
+  footer.append(actions, el('p', '测试连接可能产生少量费用。', 'meta ai-test-note'), testState, state);
+  section.append(footer); sync();
 }
 // Presentation-only queue: source grades/order are never mutated. Saving is
 // serialized; failed or uncertain requests reuse their id until acknowledged.
@@ -336,7 +359,7 @@ function gradeEvidence(item) {
 }
 async function home() {
   const [status, schedule, weeklyData] = await Promise.all([api('/api/status'), api('/api/schedule-status'), loadWeekly()]); const visibleWeekly = displayablePapers(weeklyData.items); const grades = gradeCounts(visibleWeekly);
-  main.append(pageIntro('研究工作空间', '从最近的文献开始，让每次反馈帮助下一次推荐。'));
+  main.append(pageIntro('研究工作空间', '查看待处理文献与今天的运行安排。'));
   const planCard = taskCard(schedule); main.append(planCard);
   planCard.append(manualRunView());
   const actions = el('div', undefined, 'actions quick-links page-toolbar'); const review = button('开始文献评级', () => navigate('feedback/rating/normal')); review.className = 'primary'; actions.append(review, button('提交研究方向反馈', () => navigate('feedback/research'))); planCard.append(actions);
@@ -345,7 +368,10 @@ async function home() {
   for (const [name, value] of [['最近研究简报', date(status.lastWeekly)], ['最近每日雷达', date(status.lastRadar)], ['本次文献数量', visibleWeekly.length], ['待确认规则建议', status.pendingSuggestions ?? '暂无统计']]) {
     const card = el('section', undefined, 'card'); card.append(el('h3', name), el('p', String(value), 'metric')); grid.append(card);
   }
-  main.append(grid, el('p', `A级 ${grades.A} · B级 ${grades.B} · C级 ${grades.C} · 待处理反馈 ${pendingPaperCounts(weeklyData.items).normal}`, 'overview-summary'));
+  const summary = el('p', undefined, 'overview-summary');
+  const pending = pendingPaperCounts(weeklyData.items).normal;
+  summary.append(el('span', `A级 ${grades.A} · B级 ${grades.B} · C级 ${grades.C}`), el('strong', `待处理反馈 ${pending}`));
+  main.append(grid, summary);
   const strip = el('div', undefined, 'summary-strip page-summary'); strip.append(el('p', `最近运行：${status.lastRun?.status === 'completed' ? '已完成' : status.lastRun?.status === 'failed' ? '未完成，请检查运行报告' : '暂无可靠状态'}`), el('p', `需人工复核：${status.needsReview ?? '暂无统计'}`)); main.append(strip);
   if (status.integrity) main.append(el('p', `完整性提醒：新撤稿 ${status.integrity.newlyConfirmedRetractions ?? 0} · 更正 ${status.integrity.newCorrections ?? 0} · 关注声明 ${status.integrity.newExpressionsOfConcern ?? 0}`, 'meta'));
 }
@@ -1060,7 +1086,7 @@ async function appendModelSettings(container, data, credentials) {
       return rows;
     });
     if (!updates.length) { status.textContent = '开关未改变。'; return; }
-    await api('/api/settings', { updates }); controls.forEach(c => { c.before = c.input.checked; });
+    await api('/api/settings', { updates }, { announce: false }); controls.forEach(c => { c.before = c.input.checked; });
     for (const update of updates) { const item = data.find(row => row.id === update.id); if (item) item.value = update.value; }
     status.textContent = `开关已保存，下次工作流生效。${missingHint()}`;
   }), status);
@@ -1187,9 +1213,16 @@ async function settings(group = settingsGroup, view = settingsView) {
   const appendSettingsControls = (container, entries, saveName, saveLabel = '保存本组', featureToggleIds = [], featureOptions = {}) => {
     container.classList.add('settings-form-grid');
     const toggleIds = new Set(featureToggleIds); const saves = []; const dependentRows = []; const featureToggles = []; let unavailable = 0;
+    const featureFields = toggleIds.size ? el('div', undefined, 'feature-fields') : null;
+    if (featureFields) {
+      featureFields.id = `feature-details-${crypto.randomUUID()}`;
+      featureFields.setAttribute('role', 'group');
+      featureFields.setAttribute('aria-label', saveName);
+      container.classList.add('feature-panel');
+    }
     const orderedEntries = toggleIds.size ? [...entries].sort((a, b) => Number(toggleIds.has(b.id)) - Number(toggleIds.has(a.id))) : entries;
     for (const entry of orderedEntries) {
-      const rowContainer = featureOptions.rowContainer?.(entry) || container;
+      const rowContainer = featureOptions.rowContainer?.(entry) || (featureFields && !toggleIds.has(entry.id) ? featureFields : container);
       const setting = { ...entry, sourceEntry: entry, optionScope: settingsView, description: entry.description.replace(/translation/g, '智能翻译').replace(/preference/g, '自适应学习').replace(/required/g, '必要').replace(/optional/g, '补充').replace(/negative/g, '排除').replace(/owner/g, '配置服务').replace(/workflow/g, '工作流').replace(/Weekly/g, '研究简报') };
       if (setting.id === 'sources.override') setting.description = settingsView === 'rss' ? 'RSS 订阅状态' : '选择 PaperEcho 用于检索论文的数据库来源';
       if (setting.id === 'pubmed.days') setting.description = 'PubMed / PMC 检索天数';
@@ -1204,25 +1237,36 @@ async function settings(group = settingsGroup, view = settingsView) {
       const input = settingControl(setting);
       if (setting.synthetic) { input.addEventListener('change', () => { setting.changed = true; }); }
       if (toggle) { featureToggles.push(input); input.id ||= `field-${crypto.randomUUID()}`; input.setAttribute('aria-label', setting.description); const switchLabel = el('label'); switchLabel.htmlFor = input.id; const switchCopy = el('span', undefined, 'feature-toggle-copy'); const stateText = el('small', setting.value === true ? '当前已开启' : '当前已关闭'); switchCopy.append(el('strong', setting.description), stateText); switchLabel.append(switchCopy, input); row.append(switchLabel); input.addEventListener('change', () => { stateText.textContent = `待保存：${input.checked ? '开启' : '关闭'}`; }); if (setting.mixed) row.append(el('p', '现有相关开关状态不一致；切换并保存后会同步。', 'meta')); setting.stateText = stateText; }
-      else { if (toggleIds.size) dependentRows.push({ row, input }); if (input.className.includes('setting-options')) row.append(input); else if (setting.type === 'boolean') { const stateText = el('p', setting.value === true ? '当前已开启' : '当前已关闭', 'meta'); row.append(label(setting.description, input), stateText); setting.stateText = stateText; } else { const currentValue = el('p', `当前：${currentSettingText(setting)}`, 'setting-current'); row.append(currentValue, label(`${setting.description}（留空不变）`, input)); setting.currentValue = currentValue; } }
+      else { if (toggleIds.size) dependentRows.push({ row, input }); if (input.className.includes('setting-options')) row.append(input); else if (setting.type === 'boolean') { const stateText = el('p', setting.value === true ? '当前已开启' : '当前已关闭', 'meta'); row.append(label(setting.description, input), stateText); setting.stateText = stateText; } else {
+        const currentValue = el('p', `当前：${currentSettingText(setting)}`, 'setting-current');
+        const title = `${setting.description}（留空不变）`;
+        const fieldLabel = label(featureFields ? '' : title, input);
+        if (featureFields) {
+          input.setAttribute('aria-label', title);
+          fieldLabel.prepend(el('span', title));
+          row.classList.add('feature-field');
+        }
+        row.append(currentValue, fieldLabel); setting.currentValue = currentValue;
+      } }
       if (setting.validation.min !== undefined || setting.validation.max !== undefined) row.append(el('small', `允许范围：${setting.validation.min ?? '不限'}–${setting.validation.max ?? '不限'}`));
       saves.push({ setting, input, read: () => settingValue(setting, input) }); rowContainer.append(row);
     }
     let syncFeatureStatus = () => {};
     if (toggleIds.size && featureOptions.statusText) {
-      const row = el('div', undefined, 'feature-dependent capability-status'); const status = el('p'); syncFeatureStatus = () => { status.textContent = typeof featureOptions.statusText === 'function' ? featureOptions.statusText() : featureOptions.statusText; }; syncFeatureStatus(); row.append(el('strong', '当前配置状态'), status); container.append(row); dependentRows.push({ row });
+      const row = el('div', undefined, 'feature-dependent capability-status'); const status = el('p'); syncFeatureStatus = () => { status.textContent = typeof featureOptions.statusText === 'function' ? featureOptions.statusText() : featureOptions.statusText; }; syncFeatureStatus(); row.append(el('strong', '当前配置状态'), status); featureFields.append(row); dependentRows.push({ row });
     }
     for (const item of featureOptions.credentials || []) {
-      const row = appendCredentialEditor(container, item, async () => { await featureOptions.refresh?.(); syncFeatureStatus(); }); if (row) { row.className += ' feature-dependent'; dependentRows.push({ row }); }
+      const row = appendCredentialEditor(featureFields || container, item, async () => { await featureOptions.refresh?.(); syncFeatureStatus(); }); if (row) { row.className += ' feature-dependent'; dependentRows.push({ row }); }
     }
-    if (featureOptions.extraContent) { container.append(featureOptions.extraContent); dependentRows.push({ row: featureOptions.extraContent }); }
+    if (featureOptions.extraContent) { (featureFields || container).append(featureOptions.extraContent); dependentRows.push({ row: featureOptions.extraContent }); }
+    if (featureFields) container.append(featureFields);
     if (featureToggles.length) {
-      const detailsId = `feature-details-${crypto.randomUUID()}`;
       let editWhileDisabled = false;
       const syncFeatureState = () => {
         const expanded = featureToggles.some((input) => input.checked) || editWhileDisabled; container.dataset.featureCollapsed = String(!expanded);
-        for (const input of featureToggles) { input.setAttribute('aria-controls', detailsId); input.setAttribute('aria-expanded', String(expanded)); }
-        dependentRows.forEach(({ row, input }, index) => { if (index === 0) row.id ||= detailsId; row.hidden = !expanded; if (input) input.disabled = !expanded; });
+        for (const input of featureToggles) { input.setAttribute('aria-controls', featureFields.id); input.setAttribute('aria-expanded', String(expanded)); }
+        featureFields.hidden = !expanded;
+        dependentRows.forEach(({ row, input }) => { row.hidden = !expanded; if (input) input.disabled = !expanded; });
       };
       for (const input of featureToggles) input.addEventListener('change', () => { editWhileDisabled = false; syncFeatureState(); }); syncFeatureState();
       if (featureOptions.allowDisabledEditing) {
@@ -1251,6 +1295,7 @@ async function settings(group = settingsGroup, view = settingsView) {
   };
   const active = (views.find(([key]) => key === settingsView) || settingViews[settingsGroup][0]);
   if (settingsGroup === 'review') {
+    body.classList.add('ai-workspace');
     const refreshModel = await appendModelSettings(body, data, credentials);
     await appendAiService(body, data, refreshModel, credentials); return;
   }
@@ -1380,7 +1425,7 @@ async function settings(group = settingsGroup, view = settingsView) {
         if (updates.length) await api('/api/settings', { updates }); await refresh();
         for (const { entry } of records) { const update = updates.find(item => item.id === entry.id); if (update) entry.value = update.value; }
         notice.textContent = `${name}通知设置已保存。`; close(true);
-      }); save.className = 'primary'; footer.append(save);
+      }); save.className = 'primary';
       let requestId = crypto.randomUUID();
       const test = button('发送测试通知', async () => {
         test.textContent = '发送中…'; testState.textContent = '正在发送测试通知…';
@@ -1389,7 +1434,7 @@ async function settings(group = settingsGroup, view = settingsView) {
           testState.textContent = result.status === 'success' && channel.id !== 'email' ? '平台 API 已接受消息；请在目标端确认。' : emailErrorLabels[result.error] || emailResultLabels[result.status] || '暂时无法发送';
           await refresh(); if (result.status === 'success') requestId = crypto.randomUUID();
         } finally { test.textContent = '发送测试通知'; }
-      }); footer.append(test); dialog.append(footer); backdrop.append(dialog);
+      }); footer.append(test, save); dialog.append(footer); backdrop.append(dialog);
       const setBusy = value => {
         busy = value; dialog.setAttribute('aria-busy', String(value));
         dialog.querySelectorAll('button').forEach(node => { node.disabled = value; });

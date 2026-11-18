@@ -823,6 +823,13 @@ test('Settings uses real state and exposes no demo controls', async () => {
   assert.equal(service.querySelectorAll('input').filter(input => input.type === 'password').length, 0);
   assert.doesNotMatch(app.main.textContent, /示例|演示/);
   assert.doesNotMatch(script, /体验设置示例|查看运行路径示例|renderAdvancedSettingsDemo|advanced-demo/); assert.equal(calls.length, 0);
+  model.value = '';
+  await byText(service, '保存 AI 配置').click();
+  assert.equal(app.document.activeElement, model);
+  assert.equal(model.getAttribute('aria-invalid'), 'true');
+  assert.equal(endpoint.getAttribute('aria-invalid'), null);
+  assert.match(service.querySelector('.field-error').textContent, /请输入模型名称/);
+  assert.equal(calls.length, 0);
 });
 test('Feedback hides final D items and keeps A/B/C action positions and boundaries stable', async () => {
   const app = ui(); const items = papers(4); const calls = [];
@@ -966,7 +973,7 @@ for (const id of ['email', 'qq', 'wechat', 'feishu', 'wecom']) test(`notificatio
   const modal = app.body.querySelector('.channel-dialog'); const backdrop = app.body.querySelector('.channel-backdrop');
   assert.equal(modal.getAttribute('role'), 'dialog'); assert.equal(modal.getAttribute('aria-modal'), 'true');
   assert.equal(app.main.inert, true); assert.equal(app.body.style.overflow, 'hidden');
-  const first = modal.querySelector('button'); const last = byText(modal, '发送测试通知');
+  const first = modal.querySelector('button'); const last = byText(modal, '保存设置');
   assert.equal(app.document.activeElement, first);
   let prevented = false; app.document.activeElement = first;
   await backdrop.listeners.keydown({ key: 'Tab', shiftKey: true, preventDefault: () => { prevented = true; } });
