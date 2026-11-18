@@ -577,6 +577,11 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
   align-items: start;
   gap: 12px clamp(14px, 2vw, 24px);
 }
+.workbench-view #content .source-enablement { margin-bottom: 16px; }
+.workbench-view #content .source-enablement > h3 { margin: 0; }
+.workbench-view #content .source-enablement .source-options { gap: 6px 8px; }
+.workbench-view #content .source-enablement .source-options label { min-height: 38px; margin: 0; }
+.source-enablement .settings-editor-dirty { margin: 0; font-size: 13px; }
 .settings-editor-picker { display: grid; gap: 6px; min-width: 0; }
 .workbench-view #content .settings-editor-picker button {
   display: grid;
@@ -654,7 +659,7 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
   gap: 8px;
 }
 .workbench-view #content .settings-editor > h3 { font-size: 18px; margin: 0; }
-.workbench-view #content .settings-editor :is(.feature-toggle, .credential-setting, .feature-field) {
+.workbench-view #content .settings-editor :is(.feature-toggle, .credential-setting, .aligned-field) {
   max-width: none;
   margin: 0;
   padding: 0;
@@ -664,32 +669,31 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .workbench-view #content .settings-editor .feature-toggle { max-width: 28rem; }
 .workbench-view #content .settings-editor .feature-toggle label { justify-content: flex-start; gap: 12px; }
 .workbench-view #content :is(.channel-fields, .notification-event, .notification-other) label:has(input[role=switch]) { display: flex; align-items: center; gap: 8px; }
-.workbench-view #content .settings-editor .source-options:has(input[aria-controls]) label { min-height: 38px; margin: 0; }
 .credential-field > .field-error { margin: 5px 0 0; font-weight: 600; }
 .source-help { margin: 0; }
 .source-help p { margin: 0 0 6px; }
 
-/* API source switches each own a no-overlap field grid. */
-.workbench-view #content .feature-panel > .feature-toggle,
-.workbench-view #content .feature-panel > :is(.feature-fields, .credential-setting) { grid-column: 1 / -1; }
+/* Each pair shares caption, control and feedback tracks. */
 .workbench-view #content .feature-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 20px;
+  gap: 8px 20px;
   min-width: 0;
   padding: 0;
 }
-.workbench-view #content .feature-fields > :is(.credential-setting, .capability-status, .setting:has(.rss-row), :not(.setting)) { grid-column: 1 / -1; }
-.workbench-view #content .feature-fields label { overflow-wrap: anywhere; }
-.workbench-view #content .feature-fields > .feature-field {
+.workbench-view #content .feature-fields > :not(.aligned-field) { grid-column: 1 / -1; }
+.workbench-view #content .aligned-field {
   display: grid;
-  align-content: start;
-  row-gap: 0;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
   min-width: 0;
-  padding-block: 4px;
 }
-.workbench-view #content .feature-fields .feature-field > label { margin: 0; }
-.workbench-view #content .feature-fields > .setting:not(.feature-field) { grid-column: 1 / -1; }
+.workbench-view #content .aligned-field > label { align-self: end; margin: 0; overflow-wrap: anywhere; }
+.workbench-view #content .aligned-field > :is(input,select) { margin: 0; }
+.workbench-view #content .field-feedback > :is(.field-note,.field-error) { margin: 0 0 4px; }
+@supports not (grid-template-rows: subgrid) {
+  .workbench-view #content .aligned-field { grid-column: 1 / -1; grid-row: auto; gap: 6px; }
+}
 
 @media (prefers-reduced-motion: no-preference) {
   .ai-workspace .credential-editor:not([hidden]),
@@ -714,20 +718,10 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
   .workbench-view #content .settings-editor-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .settings-editor-picker { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
   .workbench-view #content .settings-editor .feature-fields { grid-template-columns: minmax(0, 1fr); }
-  .workbench-view #content .source-editor .feature-field,
-  .workbench-view #content .source-editor .feature-field > label {
-    grid-template-rows: none;
-    grid-row: auto;
-  }
 }
 @media (max-width: 560px) {
   .ai-workspace .ai-toggle-controls { flex-basis: 100%; }
   .workbench-view #content .feature-fields { grid-template-columns: minmax(0, 1fr); }
-  .workbench-view #content .feature-fields > .feature-field,
-  .workbench-view #content .feature-fields .feature-field > label {
-    grid-template-rows: none;
-    grid-row: auto;
-  }
   .ai-workspace .ai-grid { grid-template-columns: minmax(0, 1fr); }
   .workbench-view #content[data-workbench-page=weekly] .document-list .literature-item { grid-template-columns: minmax(0, 1fr); }
   .workbench-view #content[data-workbench-page=weekly] .literature-item .badge-row { grid-column: 1; grid-row: auto; }

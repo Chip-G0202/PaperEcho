@@ -138,7 +138,7 @@ test('sidebar owns L1 and L2 navigation while workspace owns L3 tabs', () => {
   for (const route of ['feedback/rating/normal', 'feedback/research', 'feedback/rules', 'settings/general/databases', 'settings/models/ai', 'settings/runtime/path', 'settings/automation/radar', 'settings/connections/notifications']) assert.match(html, new RegExp(`data-nav-route="${route}"`));
   assert.match(app, /function tertiaryNav/); assert.match(app, /feedback\/rating\/\$\{key\}/); assert.match(app, /function parseRoute/);
   assert.match(app, /\['databases', '文献数据库'/); assert.match(app, /\['rss', 'RSS 订阅'/); assert.match(app, /\['period', '检索周期'/);
-  assert.match(app, /optionScope === 'rss' \? 'RSS 订阅状态'/);
+  assert.match(app, /source-enablement.*|启用检索来源/);
   assert.doesNotMatch(app, /className = 'settings-nav'/);
 });
 
@@ -211,9 +211,9 @@ test('Settings exposes product controls while hiding internal LLM request batchi
   assert.match(app, /\[\.\.\.input\.querySelectorAll\('input'\)\]\.filter/);
   assert.match(css, /\.source-options label:has\(input:checked\)/);
   assert.match(css, /\.source-options label:has\(input:focus-visible\)/);
-  assert.match(app, /featureToggleIds/); assert.doesNotMatch(app, /featureCollapsed|高级检索设置/); assert.match(app, /field\.row\.hidden = trigger\.read/); assert.match(app, /input\.placeholder = settingPlaceholder/);
+  assert.match(app, /alignedSettingField/); assert.doesNotMatch(app, /featureCollapsed|高级检索设置/); assert.match(app, /field\.row\.hidden = trigger\.read/); assert.match(app, /input\.placeholder = settingPlaceholder/);
   assert.match(app, /async function appendAiService/); assert.match(app, /id: 'ai\.enabled', value: true/); assert.match(app, /preference\.enabled/); assert.doesNotMatch(app, /\['rating', '评级设置'/);
-  assert.match(app, /translation\.enabled/); assert.match(app, /const updates = values\.map/); assert.match(app, /sourceSettingUpdates/); assert.doesNotMatch(app, /查看完整设置示例|renderAdvancedSettingsDemo|advanced-demo/);
+  assert.match(app, /translation\.enabled/); assert.match(app, /const updates = values\.map/); assert.match(app, /保存启用设置/); assert.doesNotMatch(app, /查看完整设置示例|renderAdvancedSettingsDemo|advanced-demo/);
   assert.doesNotMatch(app, /input\.disabled = true; row\.append\(label\(setting\.description, input\)/);
   assert.match(app, /Zotero Web 配置/); assert.match(app, /个人文库/); assert.doesNotMatch(app, /群组文库|Group ID/); assert.match(app, /Zotero 数字 User ID/); assert.match(app, /API v3/); assert.match(app, /写入权限/); assert.match(app, /button\('修改'/); assert.match(app, /button\('保存'/); assert.match(app, /清除/);
   assert.doesNotMatch(app, /runtimePathFields[\s\S]{0,400}web\.apiBase/); assert.match(app, /PaperEcho 本地工作区/);

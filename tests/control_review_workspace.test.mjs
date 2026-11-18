@@ -97,6 +97,17 @@ test('DOM double keeps class tokens and moves existing children when prepending'
   assert.equal(parent.children.length, 1); assert.equal(parent.lastElementChild, child);
 });
 
+const sourceEnablement = app => app.main.querySelector('.source-enablement');
+const enableSource = async (app, id, enabled) => {
+  const row = sourceEnablement(app);
+  const options = row.querySelector('.source-options');
+  const field = options.querySelectorAll('input').find(input => input.value === id);
+  assert.ok(field, id);
+  field.checked = enabled;
+  options.listeners.change();
+  await byText(row, '保存启用设置').click();
+};
+
 test('OpenAlex Settings UI persists source toggles, replaces and clears secrets, and tests the stored credential', async t => {
   await fs.mkdir('tests/runs', { recursive:true });
   const root = await fs.mkdtemp(path.resolve('tests/runs/openalex-ui-'));
@@ -131,8 +142,9 @@ test('OpenAlex Settings UI persists source toggles, replaces and clears secrets,
   assert.equal(card().hidden, false);
   assert.equal(pick('openalex').getAttribute('aria-pressed'), 'true');
   const fields = card().querySelector('.feature-fields');
-  assert.equal(fields.hidden, true);
-  assert.equal(action(card(), '保存 OpenAlex').hidden, true);
+  assert.equal(Boolean(fields.hidden), false);
+  assert.equal(card().dataset.enabled, 'false');
+  assert.equal(Boolean(action(card(), '保存 OpenAlex').hidden), false);
   const footer = card().querySelector('.settings-action-row');
   assert.equal(footer.querySelectorAll('button').includes(action(card(), '测试 OpenAlex 连接')), true);
   assert.equal(footer.querySelectorAll('button').includes(action(card(), '保存 OpenAlex')), true);
@@ -143,17 +155,21 @@ test('OpenAlex Settings UI persists source toggles, replaces and clears secrets,
   assert.doesNotMatch(card().textContent, /检索式|高级检索设置/);
   assert.equal(help.querySelector('summary').textContent, '使用说明');
   assert.match(help.textContent, /匿名访问仅能获取第一页/);
-  const checkbox = card().querySelectorAll('input').find(node => node.type === 'checkbox');
-  await checkbox.click();
-  assert.equal(fields.hidden, false);
+  const options = sourceEnablement(app).querySelector('.source-options');
+  const checkbox = options.querySelectorAll('input').find(node => node.value === 'openalex');
+  const pageSize = fields.querySelectorAll('input').find(node => node.type === 'number');
+  pageSize.value = '20';
   await pick('crossref').click();
   assert.equal(card().hidden, true);
   assert.equal((await config.list()).find(row => row.id === 'openalex.enabled').value, false);
   await pick('openalex').click();
-  assert.equal(checkbox.checked, true);
+  assert.equal(checkbox.checked, false);
+  assert.equal(pageSize.value, '20');
   assert.equal(pick('openalex').querySelector('.settings-editor-dirty').hidden, false);
   await action(card(), '保存 OpenAlex').click();
   assert.equal(pick('openalex').querySelector('.settings-editor-dirty').hidden, true);
+  assert.equal((await config.list()).find(row => row.id === 'openalex.enabled').value, false);
+  await enableSource(app, 'openalex', true);
   assert.equal((await config.list()).find(row => row.id === 'openalex.enabled').value, true);
   assert.deepEqual((await config.list()).find(row => row.id === 'sources.override').value, ['pubmed_pmc','rss','openalex']);
   const openAlex = loadOpenAlexConfig({ root });
@@ -190,12 +206,11 @@ test('OpenAlex Settings UI persists source toggles, replaces and clears secrets,
   assert.equal((await secrets.list()).find(item => item.id === 'OPENALEX_API_KEY').configured, false);
   await action(card(), '测试 OpenAlex 连接').click();
   assert.deepEqual(headers, ['Bearer fixture-second', undefined]);
-  await card().querySelectorAll('input').find(node => node.type === 'checkbox').click();
-  await action(card(), '保存 OpenAlex').click();
+  await enableSource(app, 'openalex', false);
   assert.deepEqual((await config.list()).find(row => row.id === 'sources.override').value, ['pubmed_pmc','rss']);
   assert.ok(!(await fs.readFile(path.join(root, 'config/paperecho.config.json'), 'utf8')).includes('fixture-second'));
   assert.equal(loadOpenAlexConfig({ root }).query, openAlexQuery);
-  assert.equal(action(card(), '保存 OpenAlex').hidden, true);
+  assert.equal(Boolean(action(card(), '保存 OpenAlex').hidden), false);
   assert.doesNotMatch(app.main.textContent, /页面暂不可用/);
 });
 
@@ -827,20 +842,21 @@ test('Settings separates databases and RSS, colocates review toggles and preserv
   await app.settings(); assert.doesNotMatch(app.main.textContent, /研究领域|required 检索词|pubmed 检索式/);
   assert.equal(app.main.querySelectorAll('.settings-editor-picker').length, 1);
   assert.equal(app.main.querySelectorAll('.tertiary-nav').length, 0);
-  const sourceSection = app.main.querySelector('[data-source-editor="selection"]');
-  assert.equal(sourceSection.querySelectorAll('input').filter((node) => node.type === 'checkbox').length, 3);
-  assert.doesNotMatch(sourceSection.textContent, /RSS 订阅/);
-  assert.equal(sourceSection.querySelectorAll('button').filter((node) => node.textContent === '保存本组').length, 1);
+  const sourceSection = sourceEnablement(app);
+  assert.equal(sourceSection.querySelectorAll('input').filter(node => node.type === 'checkbox').length, 4);
   const sourceOptions = sourceSection.querySelector('.source-options');
-  assert.equal(sourceOptions.querySelectorAll('label').every((node) => node.htmlFor === node.querySelector('input').id), true);
-  assert.equal(sourceSection.querySelector('.settings-action-buttons').querySelector('button'), byText(sourceSection, '保存本组'));
-  await byText(sourceSection, '保存本组').click(); assert.equal(JSON.stringify(calls[0].updates), JSON.stringify([{ id: 'sources.override', value: ['rss', 'pubmed_pmc'] }, { id: 'openalex.enabled', value: false }]));
+  assert.equal(sourceOptions.querySelectorAll('label').every(node => node.htmlFor === node.querySelector('input').id), true);
+  const saveSelection = byText(sourceSection, '保存启用设置');
+  assert.equal(saveSelection, sourceSection.querySelector('.settings-action-buttons').querySelector('button'));
+  assert.equal(saveSelection.disabled, true);
+  await enableSource(app, 'openalex', true);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].updates)), [{ id: 'sources.override', value: ['rss', 'pubmed_pmc', 'openalex'] }]);
   calls.length = 0; app.main.replaceChildren(); await app.settings('common', 'rss');
   const rssPanel = app.main.querySelector('[data-source-editor="rss"]');
   assert.equal(rssPanel.hidden, false);
-  assert.match(rssPanel.textContent, /RSS 订阅状态.*启用 RSS 期刊订阅/);
+  assert.match(rssPanel.textContent, /RSS URL/);
   assert.equal(rssPanel.querySelectorAll('.rss-row').length, 1);
-  assert.equal(app.main.querySelector('[data-source-editor="selection"]').hidden, true);
+  assert.equal(Boolean(sourceEnablement(app).hidden), false);
   app.main.replaceChildren(); await app.settings('common', 'period');
   const pubmedPanel = app.main.querySelector('[data-source-editor="pubmed_pmc"]');
   assert.equal(pubmedPanel.hidden, false);
@@ -1188,7 +1204,7 @@ test('channel Save persists enable and host together; switching and cancelling p
   assert.equal(panel.querySelector('.channel-fields').hidden, true);
   await channelToggle(panel).click(); host().value = 'new.example.test'; panel.oninput();
   assert.equal(panel.querySelector('.channel-fields').hidden, false);
-  assert.equal(host().closest('.setting').children[1].className, 'field-note');
+  assert.equal(host().closest('.setting').querySelector('.field-feedback').children[0].className, 'field-note');
   assert.match(host().getAttribute('aria-describedby'), /^hint-/);
   await channelPicker(app, 'qq').click();
   await channelToggle(channelPanel(app, 'qq')).click();
@@ -1269,16 +1285,18 @@ test('Crossref Settings UI saves/reloads Public and Polite configuration, tests 
   const card=()=>app.main.querySelectorAll('.settings-section').find(node=>node.textContent.includes('保存 Crossref'));
   const action=(text)=>{const button=card().querySelectorAll('button').find(node=>node.textContent===text);assert.ok(button,text);return button;};
   await app.settings('common','databases');assert.ok(card());assert.equal(requests,0);
-  await card().querySelectorAll('input').find(node=>node.type==='checkbox').click();
+  assert.equal(card().dataset.enabled,'false');
   card().querySelectorAll('input').find(node=>node.type==='email').value='contact@example.test';
   await action('保存 Crossref').click();
+  assert.equal(card().dataset.enabled,'false');
+  await enableSource(app,'crossref',true);
   assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref']);
   assert.equal((await config.list()).find(row=>row.id==='crossref.mailto').value,'contact@example.test');
   const contactRow=card().querySelectorAll('.setting').find(node=>node.textContent.includes('联系邮箱（可选'));assert.match(contactRow.textContent,/当前：已配置/);assert.ok(!card().textContent.includes('contact@example.test'));assert.equal(requests,0);
   await action('测试 Crossref 连接').click();assert.match(card().textContent,/Polite：Crossref 连接成功/);
   await action('清除联系邮箱').click();assert.equal((await config.list()).find(row=>row.id==='crossref.mailto').value,'');
   await action('测试 Crossref 连接').click();assert.match(card().textContent,/Public：Crossref 连接成功/);
-  await card().querySelectorAll('input').find(node=>node.type==='checkbox').click();await action('保存 Crossref').click();
+  await enableSource(app,'crossref',false);
   assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex']);
   assert.equal(requests,2);assert.match(modes[0],/mailto:contact@example.test/);assert.equal(modes[1],'PaperEcho/2.7');
 });
@@ -1294,11 +1312,12 @@ test('Europe PMC Settings UI saves/reloads source and preprint switches, preserv
   const card=()=>app.main.querySelectorAll('.settings-section').find(node=>node.textContent.includes('保存 Europe PMC'));
   const action=text=>{const button=card().querySelectorAll('button').find(node=>node.textContent===text);assert.ok(button,text);return button;};
   await app.settings('common','databases');assert.equal(requests,0);assert.ok(card());assert.equal(card().querySelectorAll('input').filter(node=>node.type==='password').length,0);
-  const toggles=card().querySelectorAll('input').filter(node=>node.type==='checkbox');await toggles[0].click();await toggles[1].click();await action('保存 Europe PMC').click();
+  const preprints=card().querySelectorAll('input').find(node=>node.type==='checkbox');await preprints.click();await action('保存 Europe PMC').click();
+  await enableSource(app,'europe_pmc',true);
   assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref','europe_pmc']);assert.equal((await config.list()).find(row=>row.id==='europe_pmc.include_preprints').value,true);
   assert.equal(card().querySelectorAll('input').filter(node=>node.type==='checkbox').every(node=>node.checked),true);assert.equal(requests,0);
   await action('测试 Europe PMC 连接').click();assert.match(card().textContent,/Europe PMC 连接成功/);assert.equal(requests,1);
-  await card().querySelectorAll('input').find(node=>node.type==='checkbox').click();await action('保存 Europe PMC').click();assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref']);
+  await enableSource(app,'europe_pmc',false);assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref']);
   const disabled=await fetchEuropePmc({}, {enabled:false}, {fetchImpl});assert.equal(disabled.items.length,0);assert.equal(requests,1);
 });
 
@@ -1308,10 +1327,10 @@ test('arXiv Settings UI persists independent source/update switches and tests pu
   app.setApi(async(url,payload)=>{if(url==='/api/settings')return payload?config.updateMany(payload.updates):config.list();if(url==='/api/credentials')return [{id:'OPENALEX_API_KEY',configured:false,writable:true,storageClass:'unconfigured'}];if(url==='/api/sources/arxiv/test')return testArxivConnection({root,fetchImpl:async(target,options)=>{requests++;assert.equal(new URL(target).searchParams.get('max_results'),'1');assert.equal(options.headers.Authorization,undefined);return {ok:true,status:200,headers:{get:()=>null},text:async()=>'<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/"><opensearch:totalResults>0</opensearch:totalResults><opensearch:startIndex>0</opensearch:startIndex></feed>'};}});throw new Error(`Unexpected arXiv fixture endpoint: ${url}`);});
   const card=()=>app.main.querySelectorAll('.settings-section').find(node=>node.textContent.includes('保存 arXiv')),action=text=>{const button=card().querySelectorAll('button').find(node=>node.textContent===text);assert.ok(button,text);return button;};
   await app.settings('common','databases');assert.equal(requests,0);assert.ok(card());assert.equal(card().querySelectorAll('input').filter(node=>node.type==='password').length,0);
-  await card().querySelectorAll('input').find(node=>node.type==='checkbox').click();await action('保存 arXiv').click();assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref','europe_pmc','arxiv']);assert.equal(requests,0);
-  const toggles=card().querySelectorAll('input').filter(node=>node.type==='checkbox');assert.equal(toggles[0].checked,true);assert.equal(toggles[1].checked,true);await toggles[1].click();await action('保存 arXiv').click();assert.equal((await config.list()).find(row=>row.id==='arxiv.update_checks_enabled').value,false);
+  await enableSource(app,'arxiv',true);assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref','europe_pmc','arxiv']);assert.equal(requests,0);
+  const toggles=card().querySelectorAll('input').filter(node=>node.type==='checkbox');assert.equal(toggles.length,1);assert.equal(toggles[0].checked,true);await toggles[0].click();await action('保存 arXiv').click();assert.equal((await config.list()).find(row=>row.id==='arxiv.update_checks_enabled').value,false);
   await action('测试 arXiv 连接').click();assert.match(card().textContent,/arXiv 连接成功/);assert.equal(requests,1);
-  await card().querySelectorAll('input').find(node=>node.type==='checkbox').click();await action('保存 arXiv').click();assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref','europe_pmc']);
+  await enableSource(app,'arxiv',false);assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref','europe_pmc']);
 });
 
 test('Semantic Scholar Settings UI saves/reloads mode and source, replaces/clears write-only keys and tests access',async t=>{
@@ -1320,12 +1339,68 @@ test('Semantic Scholar Settings UI saves/reloads mode and source, replaces/clear
   app.setApi(async(url,payload)=>{if(url==='/api/settings')return payload?config.updateMany(payload.updates):config.list();if(url==='/api/credentials')return payload?payload.action==='clear'?secrets.clear(payload.id):secrets.replace(payload.id,payload.value):secrets.list();if(url==='/api/sources/semantic-scholar/test')return testSemanticScholarConnection({secrets,fetchImpl:async(target,options)=>{assert.equal(new URL(target).searchParams.get('limit'),'1');modes.push(options.headers['x-api-key']);return {ok:true,status:200,headers:{get:()=>null},text:async()=>JSON.stringify({total:0,data:[]})};}});throw new Error(`Unexpected Semantic Scholar fixture endpoint: ${url}`);});
   const card=()=>app.main.querySelectorAll('.settings-section').find(node=>node.textContent.includes('保存 Semantic Scholar')),action=(node,text)=>{const button=node.querySelectorAll('button').find(row=>row.textContent===text);assert.ok(button,text);return button;},keyRow=()=>card().querySelector('[data-credential="SEMANTIC_SCHOLAR_API_KEY"]');
   await app.settings('common','databases');assert.equal(modes.length,0);assert.ok(card());assert.equal(keyRow().querySelector('input').type,'password');assert.equal(keyRow().querySelector('input').value,'');
-  await card().querySelectorAll('input').find(node=>node.type==='checkbox').click();const choices=card().querySelectorAll('input').filter(node=>node.type==='radio');assert.deepEqual(choices.map(node=>node.value),['bulk','search']);for(const choice of choices)choice.checked=choice.value==='search';await action(card(),'保存 Semantic Scholar').click();assert.equal((await config.list()).find(row=>row.id==='semantic_scholar.search_mode').value,'search');assert.equal(card().querySelectorAll('input').find(node=>node.type==='radio'&&node.checked).value,'search');assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref','europe_pmc','arxiv','semantic_scholar']);
+  await enableSource(app,'semantic_scholar',true);const choices=card().querySelectorAll('input').filter(node=>node.type==='radio');assert.deepEqual(choices.map(node=>node.value),['bulk','search']);for(const choice of choices)choice.checked=choice.value==='search';await action(card(),'保存 Semantic Scholar').click();assert.equal((await config.list()).find(row=>row.id==='semantic_scholar.search_mode').value,'search');assert.equal(card().querySelectorAll('input').find(node=>node.type==='radio'&&node.checked).value,'search');assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref','europe_pmc','arxiv','semantic_scholar']);
   for(const key of ['fixture-ui-first','fixture-ui-second']){const row=keyRow();if((await secrets.list()).find(item=>item.id==='SEMANTIC_SCHOLAR_API_KEY').configured)await action(row,'修改').click();const input=row.querySelector('input');input.value=key;input.oninput();await action(row,'保存密钥').click();assert.equal(keyRow().querySelector('input').value,'');assert.ok(!app.main.textContent.includes(key));}
   await action(card(),'测试 Semantic Scholar 连接').click();assert.match(card().textContent,/Key：Semantic Scholar 连接成功/);assert.deepEqual(modes,['fixture-ui-second']);await action(keyRow(),'清除凭据').click();await action(card(),'测试 Semantic Scholar 连接').click();assert.match(card().textContent,/匿名：Semantic Scholar 连接成功/);assert.deepEqual(modes,['fixture-ui-second',undefined]);
-  await card().querySelectorAll('input').find(node=>node.type==='checkbox').click();await action(card(),'保存 Semantic Scholar').click();assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref','europe_pmc','arxiv']);assert.ok(!(await fs.readFile(path.join(root,'config/paperecho.config.json'),'utf8')).includes('fixture-ui-second'));
+  await enableSource(app,'semantic_scholar',false);assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref','europe_pmc','arxiv']);assert.ok(!(await fs.readFile(path.join(root,'config/paperecho.config.json'),'utf8')).includes('fixture-ui-second'));
 });
 
+
+test('all research queries stay with their existing owners when Settings edits source parameters or enablement', async t => {
+  await fs.mkdir('tests/runs', { recursive: true });
+  const root = await fs.mkdtemp(path.resolve('tests/runs/source-query-settings-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, 'config'));
+  const template = JSON.parse(await fs.readFile('config/paperecho.config.example.json', 'utf8'));
+  const pubmed = '"synthetic marker"[Title/Abstract] AND (water OR flow)';
+  const openalex = 'river* AND "sample method"';
+  const queries = { crossref: 'delta AND "study method"', europe_pmc: 'water AND (sediment OR lake)',
+    arxiv: 'optics AND NOT calibration', semantic_scholar: '(flow OR water) AND transport' };
+  template.schemaVersion = 6;
+  template.pubmed = { query: pubmed };
+  template.openalex = { enabled: true, query: openalex, per_page: 20 };
+  template.rss = { sources: [{ name: 'Fixture', url: 'https://example.invalid/feed.xml', enabled: true }] };
+  template.sources = {
+    override_enabled_sources: ['pubmed_pmc', 'rss', 'openalex'],
+    retrieval: Object.fromEntries(Object.entries(queries).map(([id, query]) => [id, { query }])),
+  };
+  await fs.writeFile(path.join(root, 'config/paperecho.config.json'), JSON.stringify(template));
+  const config = new ConfigService({ root, env: {} }), app = ui();
+  const written = [];
+  app.setApi(async (url, payload) => {
+    if (url === '/api/credentials') return [];
+    if (!payload) return config.list();
+    written.push(...payload.updates.map(entry => entry.id));
+    return config.updateMany(payload.updates);
+  });
+  const checkUi = () => {
+    for (const input of app.main.querySelectorAll('input, textarea')) {
+      assert.doesNotMatch(input.getAttribute('aria-label') || '', /检索式|相关性查询|研究词|检索词/);
+    }
+    assert.ok(app.main.querySelector('[data-source-editor=rss]').querySelectorAll('input').some(input => input.type === 'url'));
+  };
+  const verifyQueries = async () => {
+    assert.equal((await config.readOwner('pubmed_pmc_search.json')).query, pubmed);
+    assert.equal((await config.readOwner('openalex_search.json')).query, openalex);
+    const { retrieval } = await config.readOwner('source_selection.json');
+    for (const [id, query] of Object.entries(queries)) assert.equal(retrieval[id].query, query);
+  };
+  await app.settings('common', 'databases');
+  checkUi();
+  const europe = app.main.querySelector('[data-source-editor=europe_pmc]');
+  europe.querySelectorAll('input').find(input => input.type === 'number').value = '25';
+  await byText(europe, '保存 Europe PMC').click();
+  assert.equal(europe.dataset.enabled, 'false');
+  await enableSource(app, 'europe_pmc', true);
+  await enableSource(app, 'openalex', false);
+  await verifyQueries();
+  assert.equal(written.some(id => /\.query$/.test(id)), false);
+  app.main.replaceChildren();
+  await app.settings('common', 'databases');
+  checkUi();
+  assert.equal(app.main.querySelector('[data-source-editor=europe_pmc]').dataset.enabled, 'true');
+  assert.match(app.main.querySelector('[data-source-editor=europe_pmc]').textContent, /当前：25/);
+});
 
 test('RSS configured journals survive collection, Local reload, weekly API and real workbench cards', async t => {
   await fs.mkdir('tests/runs', {recursive:true});

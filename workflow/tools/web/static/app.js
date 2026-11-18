@@ -81,7 +81,7 @@ function button(text, action) { const node = el('button', text); node.type = 'bu
       message.setAttribute('role', 'alert');
       message.tabIndex = -1;
       const fieldRow = field?.closest('.credential-field, .setting, .automation-controls');
-      (fieldRow || feedback || scope).append(message);
+      (fieldRow?.querySelector('.field-feedback') || fieldRow || feedback || scope).append(message);
       if (field) {
         field.setAttribute('aria-invalid', 'true');
         field.setAttribute('aria-describedby', [field.getAttribute('aria-describedby'), message.id].filter(Boolean).join(' '));
@@ -1097,8 +1097,20 @@ function rssEditor(setting, container, changed = () => {}) {
   return () => structuredClone(entries);
 }
 const settingGroupNames = { General: '运行方式', Models: '模型与 AI', Sources: '文献数据库', Search: '检索周期', RSS: 'RSS 期刊订阅', 'Ranking / Review': '评审体验', Radar: '每日雷达', Weekly: '研究简报', Integrity: '撤稿与更正监测', Runtime: '运行路径', Notifications: '邮件与提醒', Credentials: '凭据' };
+const backendQuerySettings = new Set([
+  'pubmed.query', 'pubmed.required', 'pubmed.optional', 'pubmed.negative', 'openalex.query',
+  'crossref.query', 'europe_pmc.query', 'arxiv.query', 'semantic_scholar.query',
+]);
+function alignedSettingField(row, entry, input, context = '') {
+  row.classList.add('aligned-field');
+  const caption = label(entry.description, input);
+  const feedback = el('div', undefined, 'field-feedback');
+  row.append(caption, input, feedback);
+  return fieldNote(feedback, input, settingNoteText(entry, context));
+}
 function visibleSetting(setting) {
-  if (['sources.domain', 'openalex.query', 'review.master', 'review.batch', 'general.profile', 'weekly.email', 'feedback.enabled', 'zotero.user', 'zotero.batch'].includes(setting.id)) return false;
+  if (backendQuerySettings.has(setting.id)) return false;
+  if (['sources.domain', 'review.master', 'review.batch', 'general.profile', 'weekly.email', 'feedback.enabled', 'zotero.user', 'zotero.batch'].includes(setting.id)) return false;
   if (setting.category === 'Search') return ['pubmed.days', 'openalex.days'].includes(setting.id);
   return setting.category !== 'Advanced';
 }
@@ -1118,12 +1130,15 @@ function settingNoteText(entry, context = '') {
 function settingControl(setting) {
   let input;
   if (setting.id === 'sources.override') {
-    input = el('fieldset', undefined, 'setting-options source-options'); input.append(el('legend', setting.description));
-    const labels = { rss: '启用 RSS 期刊订阅', pubmed_pmc: setting.optionScope === 'pubmed_pmc' ? '启用 PubMed / PMC' : 'PubMed / PMC', openalex: 'OpenAlex', semantic_scholar: 'Semantic Scholar', crossref: 'Crossref', europe_pmc: 'Europe PMC', arxiv: 'arXiv' };
-    const shown = ['rss', 'pubmed_pmc'].includes(setting.optionScope) ? [setting.optionScope] : setting.validation.values.filter(value => value !== 'rss');
-
-    for (const value of shown) { const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.value = value; checkbox.checked = (setting.value || []).includes(value); input.append(label(labels[value] || value, checkbox)); }
-    Object.defineProperty(input, 'value', { get: () => [...(setting.sourceEntry?.value || setting.value || []).filter(value => !shown.includes(value)), ...[...input.querySelectorAll('input')].filter((entry) => entry.checked).map((entry) => entry.value)] });
+    input = el('fieldset', undefined, 'setting-options source-options');
+    input.setAttribute('aria-label', setting.description);
+    const labels = { rss: 'RSS 订阅', pubmed_pmc: 'PubMed / PMC', openalex: 'OpenAlex', crossref: 'Crossref', europe_pmc: 'Europe PMC', arxiv: 'arXiv', semantic_scholar: 'Semantic Scholar' };
+    for (const value of setting.validation.values) { const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.value = value; checkbox.checked = (setting.value || []).includes(value); input.append(label(labels[value] || value, checkbox)); }
+    Object.defineProperty(input, 'value', { get: () => {
+      const selected = new Set([...input.querySelectorAll('input')].filter(entry => entry.checked).map(entry => entry.value));
+      const saved = (setting.sourceEntry?.value || setting.value || []).filter(id => selected.delete(id));
+      return [...saved, ...selected];
+    } });
   } else if (setting.type === 'enum' && setting.validation.values.length <= 5) {
     input = el('fieldset', undefined, 'setting-options'); input.append(el('legend', setting.description)); const name = `option-${crypto.randomUUID()}`;
     for (const value of setting.validation.values) { const radio = el('input'); radio.type = 'radio'; radio.name = name; radio.value = value; radio.checked = value === setting.value; const text = setting.id === 'qq.targetType' ? ({ user: '单聊用户', group: '群聊' })[value] : ({ local: '本地', desktop: '桌面', web: '网页', disabled: '停用', enabled: '启用', strict: '严格', warn: '提醒', off: '关闭', on: '开启', auto: '自动', standard: '标准运行', complete: '完整运行', radar: '每日速览' })[value] || value; input.append(label(text, radio)); }
@@ -1336,56 +1351,82 @@ const sourceSettings = [
   { id: 'arxiv', name: 'arXiv', category: 'arXiv API', path: 'arxiv', docs: 'https://info.arxiv.org/help/api/user-manual.html', help: '无需 Key。多个实例访问时需共同遵守每三秒最多一次请求的限制。按提交日期检索可能遗漏旧论文的新版本。' },
   { id: 'semantic_scholar', name: 'Semantic Scholar', category: 'Semantic Scholar API', credential: 'SEMANTIC_SCHOLAR_API_KEY', path: 'semantic-scholar', docs: 'https://www.semanticscholar.org/product/api', help: 'Key 选填。匿名访问共用限额，注册 Key 后仍有限流。按发表日期检索可能遗漏旧论文的更新。' },
 ];
-let selectedSourceEditor = 'selection';
-
-function sourceSettingUpdates(updates, sourceEntry, availableSources) {
-  const selection = updates.find(row => row.id === 'sources.override');
-  if (selection) {
-    return [...updates, ...availableSources.map(({ id }) => ({ id: `${id}.enabled`, value: selection.value.includes(id) }))];
-  }
-  const toggle = availableSources.find(({ id }) => updates.some(row => row.id === `${id}.enabled`));
-  if (!toggle) return updates;
-  const sources = new Set(sourceEntry?.value || []);
-  if (updates.find(row => row.id === `${toggle.id}.enabled`).value) sources.add(toggle.id);
-  else sources.delete(toggle.id);
-  return [...updates, { id: 'sources.override', value: [...sources] }];
-}
+let selectedSourceEditor = 'pubmed_pmc';
 
 function appendSourceSettings(body, data, credentials, appendControls, view) {
   const sourceEntry = data.find(row => row.id === 'sources.override');
   const available = sourceSettings.filter(source => data.some(row => row.category === source.category && visibleSetting(row)));
-  const { picker, panels } = settingsEditorLayout(body, '选择要编辑的来源');
   const editors = new Map();
   let saving = false;
-  if (view === 'rss') selectedSourceEditor = 'rss';
-  if (view === 'period') selectedSourceEditor = 'pubmed_pmc';
-  const fieldValue = field => field.type === 'password' ? field.value.length > 0
-    : ['checkbox', 'radio'].includes(field.type) ? field.checked : field.validity?.badInput ? null : field.value;
-  const refresh = () => {
-    for (const [id, { panel, selector, status, dirty, baseline, controls, cancel }] of editors) {
-      panel.hidden = id !== selectedSourceEditor;
-      selector.setAttribute('aria-pressed', String(!panel.hidden));
-      status.textContent = id === 'selection' ? '' : sourceEntry?.available
-        ? (sourceEntry.value || []).includes(id) ? '已启用' : '未启用' : '状态待确认';
-      const changed = [...baseline].some(([field, initial]) => fieldValue(field) !== initial) || controls?.rssChanged();
-      dirty.hidden = !changed;
-      cancel.hidden = !changed;
-      cancel.syncDisabled();
-      if (controls?.fields) {
-        const { switchInput, save, fields } = controls;
-        save.hidden = fields.hidden && (!switchInput || fieldValue(switchInput) === baseline.get(switchInput));
-        panel.dataset.enabled = String(!fields.hidden);
-        controls.syncActions?.();
-      }
+  const persist = async (panel, updates) => {
+    if (saving) throw new Error('另一项来源设置正在保存，请稍候。');
+    saving = true;
+    const focused = document.activeElement;
+    panel.inert = true;
+    try {
+      await api('/api/settings', { updates }, { announce: false });
+      return updates;
+    } finally {
+      saving = false; panel.inert = false;
+      if (!panel.hidden && panel.contains?.(focused) && document.activeElement === document.body) focused?.focus?.();
     }
   };
+  const enabled = id => (sourceEntry?.value || []).includes(id);
+  const syncSelectionStatus = () => {
+    for (const [id, { panel, status }] of editors) {
+      panel.dataset.enabled = String(enabled(id));
+      status.textContent = sourceEntry?.available ? enabled(id) ? '已启用' : '未启用' : '状态待确认';
+    }
+  };
+  if (sourceEntry?.available) {
+    const selection = el('section', undefined, 'settings-section source-enablement');
+    selection.append(el('h3', '启用检索来源'));
+    const controls = appendControls(selection, [sourceEntry], '检索来源', '保存启用设置', {
+      persist: updates => {
+        const selected = updates[0].value;
+        const flags = available.filter(({ id }) => id === 'openalex' || data.some(row => row.id === `${id}.enabled`))
+          .map(({ id }) => ({ id: `${id}.enabled`, value: selected.includes(id) }));
+        return persist(selection, [...updates, ...flags]);
+      },
+      saved: syncSelectionStatus,
+    });
+    const options = selection.querySelector('.source-options');
+    const dirty = el('p', '有未保存修改', 'settings-editor-dirty');
+    dirty.setAttribute('role', 'status');
+    const sync = () => {
+      const settingsChanged = options.value.length !== (sourceEntry.value || []).length || options.value.some(id => !enabled(id));
+      dirty.hidden = cancel.hidden = controls.save.hidden = !settingsChanged;
+      controls.save.disabled = !settingsChanged;
+    };
+    const cancel = button('取消修改', () => {
+      for (const input of options.querySelectorAll('input')) input.checked = enabled(input.value);
+      options.querySelector('input')?.focus();
+    });
+    controls.actions.buttons.append(cancel, dirty);
+    controls.save.syncDisabled = cancel.syncDisabled = sync;
+    options.addEventListener('change', () => { controls.actions.clearReceipt(); sync(); });
+    sync(); body.append(selection);
+  }
+
+  const { picker, panels } = settingsEditorLayout(body, '选择要编辑的来源');
+  if (view === 'rss') selectedSourceEditor = 'rss';
+  if (view === 'period') selectedSourceEditor = 'pubmed_pmc';
+  const refresh = () => {
+    for (const [id, { panel, selector, dirty, baseline, controls, cancel }] of editors) {
+      panel.hidden = id !== selectedSourceEditor;
+      selector.setAttribute('aria-pressed', String(!panel.hidden));
+      const changed = [...baseline].some(([field, initial]) => fieldValue(field) !== initial) || controls?.rssChanged();
+      dirty.hidden = cancel.hidden = !changed;
+      cancel.syncDisabled();
+    }
+  };
+  const fieldValue = field => field.type === 'password' ? Boolean(field.value.length)
+    : ['checkbox', 'radio'].includes(field.type) ? field.checked : field.validity?.badInput ? null : field.value;
   const add = (id, title, render) => {
     const panel = el('section', undefined, 'settings-section section settings-editor source-editor');
-    panel.id = `source-editor-${id}`;
-    panel.dataset.sourceEditor = id;
-    const heading = el('h3', title, 'section-header'); heading.id = `source-title-${id}`;
+    panel.id = `source-editor-${id}`; panel.dataset.sourceEditor = id;
+    const heading = el('h3', title, 'section-header'); heading.id = `source-title-${id}`; heading.tabIndex = -1;
     panel.setAttribute('aria-labelledby', heading.id);
-    heading.tabIndex = -1;
     const { selector, status, dirty } = settingsEditorChoice(picker, panel, title, () => { selectedSourceEditor = id; refresh(); });
     panels.append(panel);
     let credentialBusy = false;
@@ -1397,58 +1438,24 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
       refresh();
     });
     cancel.syncDisabled = () => { cancel.disabled = credentialBusy || saving; };
-    const save = async updates => {
-      if (saving) throw new Error('另一项来源设置正在保存，请稍候。');
-      saving = true; panel.inert = true;
-      const focused = document.activeElement;
-      try {
-        const toggles = sourceSettings.filter(item => item.id === 'openalex' || data.some(row => row.id === `${item.id}.enabled`));
-        const mapped = ['rss', 'pubmed_pmc'].includes(id) ? updates : sourceSettingUpdates(updates, sourceEntry, toggles);
-        await api('/api/settings', { updates: mapped }, { announce: false });
-        return mapped;
-      } finally {
-        saving = false; panel.inert = false;
-        if (!panel.hidden && panel.contains?.(focused) && document.activeElement === document.body) focused?.focus?.();
-      }
-    };
-    const saved = updates => {
-      const item = editors.get(id);
-      for (const [field] of item.baseline) {
-        if (field.type !== 'password' && !field.disabled && !field.closest('.feature-fields[hidden]')) item.baseline.set(field, fieldValue(field));
-      }
-      for (const { id: key, value } of updates) {
-        const setting = data.find(row => row.id === key);
-        if (setting) setting.value = value;
-        if (key === 'sources.override') {
-          for (const target of ['selection', 'rss', 'pubmed_pmc']) {
-            const editor = editors.get(target);
-            for (const field of editor?.panel.querySelector('.source-options')?.querySelectorAll('input') || []) {
-              const checked = value.includes(field.value);
-              if (field.checked === editor.baseline.get(field)) field.checked = checked;
-              editor.baseline.set(field, checked);
-            }
-            editor?.controls?.syncDisclosure();
-          }
-        }
-        const editor = editors.get(key.split('.')[0]);
-        if (key.endsWith('.enabled') && editor) {
-          const input = editor.controls?.syncToggle(key, value);
-          if (input) editor.baseline.set(input, value);
-        }
-      }
-      refresh();
-    };
     const mount = () => {
       panel.replaceChildren(heading);
+      const fields = el('div', undefined, 'feature-fields');
+      panel.append(fields);
+      const baseline = new Map();
       const controls = render(panel, {
-        persist: save, saved, changed: refresh, optionScope: ['rss', 'pubmed_pmc'].includes(id) ? id : 'databases',
+        fields,
+        persist: updates => persist(panel, updates),
+        saved: () => {
+          for (const [field] of baseline) if (field.type !== 'password' && !field.disabled) baseline.set(field, fieldValue(field));
+          refresh();
+        },
+        changed: refresh,
         credentialBusy: busy => { credentialBusy = busy; cancel.syncDisabled(); },
       });
-      const fields = id === 'rss' ? panel.querySelector('.source-options')?.querySelectorAll('input') || []
-        : panel.querySelectorAll('input, select, textarea');
-      const baseline = new Map([...fields].map(field => [field, fieldValue(field)]));
+      if (id !== 'rss') for (const field of panel.querySelectorAll('input,select,textarea')) baseline.set(field, fieldValue(field));
       editors.set(id, { panel, selector, status, dirty, controls, baseline, cancel });
-      if (controls) controls.actions.buttons.append(cancel);
+      controls?.actions.buttons.append(cancel);
     };
     mount();
     const updateDraft = () => {
@@ -1465,18 +1472,13 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
       event.preventDefault();
     });
   };
-  if (sourceEntry) add('selection', '启用来源', (panel, options) => appendControls(panel, [sourceEntry], '文献数据库', '保存本组', [], options));
   const rss = data.filter(row => row.category === 'RSS' && visibleSetting(row));
-  if (rss.length || sourceEntry) add('rss', 'RSS 订阅', (panel, options) => {
-    return appendControls(panel, [...(sourceEntry ? [sourceEntry] : []), ...rss], 'RSS 订阅', '保存本组', ['sources.override'], options);
-  });
+  if (rss.length) add('rss', 'RSS 订阅', (panel, options) => appendControls(panel, rss, 'RSS 订阅', '保存本组', options));
   const pubmed = data.filter(row => row.id === 'pubmed.days' && visibleSetting(row));
-  if (pubmed.length || sourceEntry) add('pubmed_pmc', 'PubMed / PMC', (panel, options) => {
-    return appendControls(panel, [...(sourceEntry ? [sourceEntry] : []), ...pubmed], 'PubMed / PMC', '保存 PubMed / PMC', ['sources.override'], options);
-  });
+  if (pubmed.length) add('pubmed_pmc', 'PubMed / PMC', (panel, options) => appendControls(panel, pubmed, 'PubMed / PMC', '保存 PubMed / PMC', options));
   for (const source of available) add(source.id, source.name, (panel, options) => {
-    const entries = data.filter(row => (row.category === source.category || source.id === 'openalex' && row.id === 'openalex.days') && visibleSetting(row));
-    const controls = appendControls(panel, entries, source.name, `保存 ${source.name}`, [`${source.id}.enabled`], options);
+    const entries = data.filter(row => (row.category === source.category || source.id === 'openalex' && row.id === 'openalex.days') && row.id !== `${source.id}.enabled` && visibleSetting(row));
+    const controls = appendControls(panel, entries, source.name, `保存 ${source.name}`, options);
     if (!controls) return;
     const key = credentials.find(row => row.id === source.credential);
     const result = el('p', '', 'settings-test-state meta'); result.setAttribute('role', 'status');
@@ -1518,11 +1520,10 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
     actions.buttons.prepend(test);
     actions.feedback.prepend(result);
     fields.addEventListener('change', () => { result.textContent = ''; });
-    controls.syncActions = () => { test.hidden = fields.hidden; result.hidden = fields.hidden; };
-    controls.syncActions();
     return controls;
   });
   if (!editors.has(selectedSourceEditor)) selectedSourceEditor = editors.keys().next().value;
+  syncSelectionStatus();
   refresh();
 }
 
@@ -1591,59 +1592,38 @@ async function settings(group = settingsGroup, view = settingsView) {
     catch { taskStatus.textContent = '系统任务注册状态未知，请重新读取。'; }
     return;
   }
-  const appendSettingsControls = (container, entries, saveName, saveLabel = '保存本组', featureToggleIds = [], featureOptions = {}) => {
+  const appendSettingsControls = (container, entries, saveName, saveLabel = '保存本组', options = {}) => {
     container.classList.add('settings-form-grid');
-    const toggleIds = new Set(featureToggleIds); const saves = []; let unavailable = 0;
-    const featureFields = toggleIds.size ? el('div', undefined, 'feature-fields') : null;
-    if (featureFields) {
-      featureFields.id = `feature-details-${crypto.randomUUID()}`;
-      featureFields.setAttribute('role', 'group');
-      featureFields.setAttribute('aria-label', saveName);
-      container.classList.add('feature-panel');
-    }
-    const orderedEntries = toggleIds.size ? [...entries].sort((a, b) => Number(toggleIds.has(b.id)) - Number(toggleIds.has(a.id))) : entries;
-    for (const entry of orderedEntries) {
-      const rowContainer = featureOptions.rowContainer?.(entry) || (featureFields && !toggleIds.has(entry.id) ? featureFields : container);
-      const setting = { ...entry, sourceEntry: entry, optionScope: featureOptions.optionScope, description: entry.description.replace(/translation/g, '智能翻译').replace(/preference/g, '自适应学习').replace(/required/g, '必要').replace(/optional/g, '补充').replace(/negative/g, '排除').replace(/owner/g, '配置服务').replace(/workflow/g, '工作流').replace(/Weekly/g, '研究简报') };
-      if (setting.id === 'sources.override') setting.description = setting.optionScope === 'rss' ? 'RSS 订阅状态' : '参与工作流的数据库';
-      if (setting.id === 'pubmed.days') setting.description = 'PubMed / PMC 检索天数';
-      if (setting.id === 'openalex.days') setting.description = 'OpenAlex 检索天数';
-      const toggle = toggleIds.has(setting.id) && setting.type === 'boolean'; const row = el('div', undefined, `setting${toggle ? ' feature-toggle' : toggleIds.size ? ' feature-dependent' : ''}`);
-      if (!setting.available && !toggle) {
-        unavailable += 1;
-        continue;
-      }
+    const saves = [];
+    let unavailable = 0;
+    for (const entry of entries) {
+      const rowContainer = options.rowContainer?.(entry) || options.fields || container;
+      const description = ({ 'pubmed.days': 'PubMed / PMC 检索天数', 'openalex.days': 'OpenAlex 检索天数',
+        'sources.override': '选择参与工作流的来源' })[entry.id] || entry.description.replace(/translation/g, '智能翻译').replace(/preference/g, '自适应学习').replace(/owner/g, '配置服务').replace(/workflow/g, '工作流').replace(/Weekly/g, '研究简报');
+      const setting = { ...entry, sourceEntry: entry, description };
+      const row = el('div', undefined, 'setting');
+      if (!setting.available) { unavailable += 1; continue; }
       if (setting.readOnly) { row.append(el('p', `${setting.description}：${setting.value}（只读）`)); rowContainer.append(row); continue; }
-      if (setting.type === 'rss') { const read = rssEditor(setting, row, featureOptions.changed); saves.push({ setting, read, input: row, row }); rowContainer.append(row); continue; }
+      if (setting.type === 'rss') {
+        const read = rssEditor(setting, row, options.changed);
+        saves.push({ setting, read, input: row, row }); rowContainer.append(row); continue;
+      }
       const input = settingControl(setting);
-      if (setting.synthetic) { input.addEventListener('change', () => { setting.changed = true; }); }
-      if (toggle) { input.id ||= `field-${crypto.randomUUID()}`; input.setAttribute('aria-label', setting.description); const switchLabel = el('label'); switchLabel.htmlFor = input.id; const switchCopy = el('span', undefined, 'feature-toggle-copy'); const stateText = el('small', setting.value === true ? '当前已开启' : '当前已关闭'); switchCopy.append(el('strong', setting.description), stateText); switchLabel.append(switchCopy, input); row.append(switchLabel); input.addEventListener('change', () => { stateText.textContent = `待保存：${input.checked ? '开启' : '关闭'}`; }); if (setting.mixed) row.append(el('p', '现有相关开关状态不一致；切换并保存后会同步。', 'meta')); setting.stateText = stateText; }
-      else { if (input.className.includes('setting-options')) row.append(input); else if (setting.type === 'boolean') { const stateText = el('p', setting.value === true ? '当前已开启' : '当前已关闭', 'meta'); row.append(label(setting.description, input), stateText); setting.stateText = stateText; } else {
-        const title = featureFields ? setting.description : `${setting.description}（留空不变）`;
-        const fieldLabel = label(featureFields ? '' : title, input);
-        if (featureFields) {
-          input.setAttribute('aria-label', title);
-          fieldLabel.prepend(el('span', title));
-          row.classList.add('feature-field');
-        }
-        row.append(fieldLabel); setting.currentValue = fieldNote(row, input, settingNoteText(setting));
-      } }
-      saves.push({ setting, input, row, read: () => settingValue(setting, input) }); rowContainer.append(row);
+      if (setting.synthetic) input.addEventListener('change', () => { setting.changed = true; });
+      if (input.className.includes('setting-options')) row.append(input);
+      else if (setting.type === 'boolean') {
+        const state = el('p', setting.value === true ? '当前已开启' : '当前已关闭', 'meta');
+        row.append(label(setting.description, input), state); setting.stateText = state;
+      } else if (options.fields) setting.currentValue = alignedSettingField(row, setting, input);
+      else {
+        row.append(label(`${setting.description}（留空不变）`, input));
+        setting.currentValue = fieldNote(row, input, settingNoteText(setting));
+      }
+      saves.push({ setting, input, row, read: () => settingValue(setting, input) });
+      rowContainer.append(row);
     }
-    const owner = saves.find(entry => toggleIds.has(entry.setting.id));
-    const switchInput = owner?.setting.type === 'list' ? owner.input.querySelector('input') : owner?.input;
-    const enabled = () => !owner || (owner.setting.type === 'list' ? owner.read().includes(owner.setting.optionScope) : owner.read() === true);
-    const syncDisclosure = () => {
-      if (!featureFields) return;
-      featureFields.hidden = !enabled();
-      switchInput?.setAttribute('aria-controls', featureFields.id);
-      switchInput?.setAttribute('aria-expanded', String(!featureFields.hidden));
-    };
-    if (featureFields) {
-      featureFields.append(el('p', '留空保留当前值。', 'meta source-form-note'));
-      container.append(featureFields);
-      owner?.input.addEventListener('change', syncDisclosure);
-      syncDisclosure();
+    if (options.fields && saves.some(({ input }) => input.dataset.replacement === 'true')) {
+      options.fields.append(el('p', '留空保留当前值。', 'meta source-form-note'));
     }
     for (const [id, triggerId, expected] of [
       ['semantic_scholar.page_size', 'semantic_scholar.search_mode', 'search'],
@@ -1663,7 +1643,7 @@ async function settings(group = settingsGroup, view = settingsView) {
     const save = button(saveLabel, async () => {
       const values = saves.flatMap(entry => {
         const { input, setting } = entry;
-        if (input.disabled || !enabled() && entry !== owner) return [];
+        if (input.disabled) return [];
         const fields = setting.type === 'rss' ? input.querySelectorAll('input') : [input];
         for (const field of fields) if (field.checkValidity?.() === false) {
           throw Object.assign(new Error('请按字段要求输入有效值，原设置未改变。'), { field });
@@ -1671,44 +1651,29 @@ async function settings(group = settingsGroup, view = settingsView) {
         const value = entry.read();
         if (value === undefined || setting.synthetic && !setting.changed) return [];
         if (setting.type === 'rss' && !rssChanged(entry)) return [];
-        if (setting.id === 'sources.override' && ['rss', 'pubmed_pmc'].includes(setting.optionScope)
-          && value.includes(setting.optionScope) === (setting.sourceEntry.value || []).includes(setting.optionScope)) return [];
         return (setting.writeIds || [setting.id]).map(id => [id, value]);
       });
       if (!values.length) { notice.textContent = '没有需要修改的设置。留空字段保持原值。'; return; }
       const updates = values.map(([id, value]) => ({ id, value }));
-      const committed = featureOptions.persist
-        ? await featureOptions.persist(updates)
+      const committed = options.persist
+        ? await options.persist(updates)
         : (await api('/api/settings', { updates }, { announce: false }), updates);
       for (const entry of saves) {
         const submitted = updates.find(update => update.id === entry.setting.id);
         if (!submitted && !(entry.setting.writeIds || []).some(id => updates.some(update => update.id === id))) continue;
         const value = submitted ? submitted.value : entry.read();
-        if (entry.setting.type === 'rss' || entry.setting.type === 'enum') entry.setting.sourceEntry.value = value;
-        if (entry.setting.type === 'boolean' && toggleIds.has(entry.setting.id)) { entry.setting.value = entry.input.checked; entry.setting.sourceEntry.value = entry.input.checked; if (entry.setting.stateText) entry.setting.stateText.textContent = entry.input.checked ? '当前已开启' : '当前已关闭'; }
-        else if (entry.setting.type === 'boolean') { entry.setting.value = entry.input.checked; entry.setting.sourceEntry.value = entry.input.checked; if (entry.setting.stateText) entry.setting.stateText.textContent = entry.input.checked ? '当前已开启' : '当前已关闭'; }
+        if (['rss', 'enum', 'list'].includes(entry.setting.type)) entry.setting.sourceEntry.value = value;
+        if (entry.setting.type === 'boolean') { entry.setting.value = entry.input.checked; entry.setting.sourceEntry.value = entry.input.checked; if (entry.setting.stateText) entry.setting.stateText.textContent = entry.input.checked ? '当前已开启' : '当前已关闭'; }
         else if (value !== undefined && entry.input.dataset?.replacement === 'true') { entry.setting.value = value; entry.setting.sourceEntry.value = value; entry.input.value = ''; if (entry.setting.currentValue) entry.setting.currentValue.textContent = settingNoteText(entry.setting); }
       }
-      featureOptions.saved?.(committed);
-      await featureOptions.refresh?.();
+      options.saved?.(committed);
       notice.textContent = `“${saveName}”已保存，下次运行生效。`;
     });
     save.className = 'primary'; save.formFeedback = actions.feedback;
     actions.buttons.append(save); container.append(actions.root);
     return {
-      actions, save, switchInput, fields: featureFields, syncDisclosure,
+      actions, save, fields: options.fields,
       rssChanged: () => saves.some(entry => entry.setting.type === 'rss' && rssChanged(entry)),
-      syncToggle(id, value) {
-        const entry = saves.find(row => row.setting.id === id);
-        if (!entry || entry.setting.type !== 'boolean') return null;
-        if (entry.input.checked === entry.setting.value) entry.input.checked = value;
-        entry.setting.value = entry.setting.sourceEntry.value = value;
-        syncDisclosure();
-        if (entry.setting.stateText) entry.setting.stateText.textContent = entry.input.checked === value
-          ? value ? '当前已开启' : '当前已关闭'
-          : `待保存：${entry.input.checked ? '开启' : '关闭'}`;
-        return entry.input;
-      },
       syncValue(id, value) {
         const entry = saves.find(row => row.setting.id === id);
         if (!entry) return;
@@ -1824,13 +1789,15 @@ async function settings(group = settingsGroup, view = settingsView) {
         const initial = new Map();
         for (const entry of data.filter(entry => entry.category === 'Notifications' && entry.id !== `${channel.id}.enabled` && (channel.id === 'email' ? entry.id.startsWith('email.') || entry.id.startsWith('smtp.') : entry.id.startsWith(channel.id + '.')))) {
           if (!entry.available) continue;
-          const row = el('div', undefined, 'setting feature-field');
+          const row = el('div', undefined, 'setting');
           if (entry.readOnly) { row.append(el('p', `${entry.description}：${currentSettingText(entry)}（只读）`)); fields.append(row); continue; }
           const input = settingControl(entry);
-          row.append(input.className.includes('setting-options') ? input : label(entry.description, input));
           const context = entry.id === 'qq.targetId' ? '填写机器人对应的用户或群 OpenID。'
             : entry.id === 'wechat.uid' ? '请先在微信端绑定并激活 WxPusher。' : '';
-          const note = entry.type === 'boolean' || entry.type === 'enum' ? null : fieldNote(row, input, settingNoteText(entry, context));
+          let note;
+          if (input.className.includes('setting-options')) row.append(input);
+          else if (entry.type === 'boolean') row.append(label(entry.description, input));
+          else note = alignedSettingField(row, entry, input, context);
           fields.append(row); records.push({ entry, input, note, context });
           initial.set(input, settingValue(entry, input));
         }
@@ -1929,7 +1896,7 @@ async function settings(group = settingsGroup, view = settingsView) {
     const preferenceEntries = data.filter(entry => entry.id.startsWith('notification.')).map(entry => ({
       ...entry, description: events.has(entry.id) ? '启用通知' : entry.description,
     }));
-    appendSettingsControls(preferences, preferenceEntries, '通知偏好', '保存通知偏好', [], {
+    appendSettingsControls(preferences, preferenceEntries, '通知偏好', '保存通知偏好', {
       rowContainer: entry => events.get(entry.id) || other,
     });
     other.hidden = !preferenceEntries.some(entry => !events.has(entry.id));
