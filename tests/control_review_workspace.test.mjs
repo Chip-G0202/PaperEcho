@@ -122,6 +122,12 @@ test('OpenAlex Settings UI persists source toggles, replaces and clears secrets,
   const action = (node, text) => { const found = node.querySelectorAll('button').find(button => button.textContent === text); assert.ok(found, text); return found; };
   const keyRow = () => app.main.querySelector('[data-credential="OPENALEX_API_KEY"]');
   await app.settings('common', 'databases');
+  assert.equal(card().parentElement, app.main.querySelector('.source-settings'));
+  const [advanced, help] = card().querySelectorAll('details');
+  assert.equal(advanced.querySelector('summary').textContent, '高级检索设置');
+  assert.match(advanced.textContent, /每次请求上限/);
+  assert.equal(help.querySelector('summary').textContent, '使用说明');
+  assert.match(help.textContent, /匿名访问仅能获取第一页/);
   await card().querySelectorAll('input').find(node => node.type === 'checkbox').click();
   await action(card(), '保存 OpenAlex').click();
   assert.equal((await config.list()).find(row => row.id === 'openalex.enabled').value, true);
@@ -257,6 +263,9 @@ test('Feedback and Manual cards render shared translated venue metadata and esca
     assert.match(app.main.textContent,/统一中文副标题/);assert.match(app.main.textContent,/Science Advances · RSS/);
     assert.doesNotMatch(app.main.textContent,/AAAS:|Table of Contents|Latest Results/);
     assert.equal(app.main.querySelector('h3').textContent,item.title);
+    const toolbar = app.main.querySelector('.review-toolbar');
+    assert.equal(toolbar.querySelector('details').querySelector('summary').textContent, '数字键快速审阅');
+    assert.equal(app.main.children[app.main.children.indexOf(toolbar) + 1], app.main.querySelector('.review-workspace'));
     assert.equal(app.main.querySelectorAll('img').length,0);
   }
 });
@@ -357,6 +366,8 @@ test('Literature shows only compact A/B/C cards and filters without feedback act
   app.setApi(async () => ({ total: items.length, runId: 'fixture', items })); await app.weekly();
   assert.equal(app.main.querySelectorAll('article').length, 50);
   assert.match(app.main.textContent, /本次运行.*共 100 篇/);
+  const summary = app.main.querySelector('.run-summary');
+  assert.equal(app.main.children[app.main.children.indexOf(summary) + 1], app.main.querySelector('.grade-filters'));
   assert.match(app.main.textContent, /A级 34 · B级 33 · C级 33/);
   assert.doesNotMatch(app.main.textContent, /去反馈|前往论文反馈|保存反馈|升级 1|D级|不应显示的摘要|不应显示的复审依据|作者：|Zotero：/);
   assert.ok(app.main.textContent.indexOf(items[0].title) < app.main.textContent.indexOf(items[0].translatedTitle));
@@ -570,7 +581,7 @@ test('runtime path presents three exclusive modes and only the selected owner fi
   const secret = 'fixture-zotero-secret'; await byText(panels.web, '修改').click(); const secretInput = panels.web.querySelectorAll('input').find((input) => input.type === 'password'); secretInput.value = secret; secretInput.oninput(); await byText(panels.web, '保存').click();
   assert.equal(calls.at(-1)[0], '/api/credentials'); assert.equal(app.main.textContent.includes(secret), false); assert.match(panels.web.textContent, /Zotero Web API Key：已配置/);
   await byText(panels.web, '清除').click(); assert.equal(calls.at(-1)[1].action, 'clear'); assert.match(panels.web.textContent, /Zotero Web API Key：未配置/); assert.equal(panels.web.querySelector('.credential-editor').hidden, false);
-  assert.doesNotMatch(app.main.textContent, /示例|演示/);
+  assert.doesNotMatch(app.main.textContent, /示例|演示|模型能力未确认/);
 });
 test('completion plans route to remaining queues and end only when all work is done', () => {
   const app = ui();

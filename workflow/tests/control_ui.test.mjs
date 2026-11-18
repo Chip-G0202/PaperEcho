@@ -197,8 +197,7 @@ test('normal and manual review expose distinct rating contracts', () => {
 test('desktop workspace and shared content columns stay left aligned', () => {
   assert.match(css, /\.content-wrap\{max-width:none;margin:0;/);
   assert.match(css, /main\{width:100%;max-width:1520px;[^}]*margin:0 auto 0 0/);
-  assert.match(css, /--sidebar-width:clamp\(280px,20vw,344px\)/); assert.doesNotMatch(css, /--sidebar-width:276px/); assert.match(css, /@media\(min-width:1400px\)\{\.workspace-grid:has\(\.context-rail\)/);
-  assert.match(css, /grid-template-columns:minmax\(0,1fr\) minmax\(300px,324px\)/);
+  assert.match(css, /--sidebar-width:clamp\(280px,20vw,344px\)/); assert.doesNotMatch(css, /--sidebar-width:276px/);
   assert.match(css, /\.review-workspace\{width:100%;max-width:none/);
   assert.match(css, /\.research-form\{width:100%;max-width:none/);
   assert.match(app, /document-list page-content document-column/);

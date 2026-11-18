@@ -75,7 +75,7 @@ function button(text, action) { const node = el('button', text); node.type = 'bu
 }); return node; }
 function select(values, selected) { const node = el('select'); for (const [value, label] of values) { const option = el('option', label); option.value = value; node.append(option); } node.value = selected || ''; return node; }
 function label(text, input) { const node = el('label', text); input.id ||= `field-${crypto.randomUUID()}`; input.setAttribute('aria-label', text); node.htmlFor = input.id; node.append(input); return node; }
-function pageIntro(title, text) { const intro = el('header', undefined, 'page-intro page-header'); intro.append(el('h2', title), el('p', text, 'lead')); return intro; }
+function pageIntro(title, text) { const intro = el('header', undefined, 'page-intro page-header'); intro.append(el('h2', title)); if (text) intro.append(el('p', text, 'lead')); return intro; }
 function tertiaryNav(label, entries, current, routePrefix) {
   const nav = el('nav', undefined, 'tertiary-nav page-toolbar'); nav.setAttribute('aria-label', label);
   for (const [key, text] of entries) { const item = button(text, () => navigate(`${routePrefix}/${key}`)); item.setAttribute('aria-current', current === key ? 'page' : 'false'); nav.append(item); }
@@ -128,15 +128,10 @@ function taskCard(plan) {
   return card;
 }
 function keyboardHelp(title, rows, note = '在输入框中输入文字时，快捷键会自动暂停。') {
-  const card = el('aside', undefined, 'context-card keyboard-help'); card.append(el('h3', title));
+  const card = el('details', undefined, 'keyboard-help review-shortcuts'); card.append(el('summary', title));
   const list = el('dl');
   for (const [key, description] of rows) { const item = el('div'); const term = el('dt'); term.append(el('kbd', key)); item.append(term, el('dd', description)); list.append(item); }
   card.append(list, el('p', note, 'keyboard-note')); return card;
-}
-function workspaceColumns(content, rail) {
-  const layout = el('div', undefined, 'workspace-grid page-content'); const mainColumn = el('div', undefined, 'workspace-main'); mainColumn.append(...content); layout.append(mainColumn);
-  if (rail) { const context = el('aside', undefined, 'context-rail'); context.setAttribute('aria-label', '页面辅助信息'); context.append(...rail); layout.append(context); }
-  return layout;
 }
 async function api(url, value, { announce = true } = {}) {
   const response = await fetch(url, value === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(value) }).catch(() => { throw new Error('无法连接本地服务，请检查服务是否仍在运行。'); });
@@ -200,11 +195,8 @@ async function appendAiService(container, data, refreshModel, credentials) {
   const keyRow = shared && appendCredentialEditor(credential, shared, async () => { await refreshModel(); sync(); }, { compact: true });
   const keyHint = el('p', '', 'meta ai-key-hint');
   if (keyRow) { credential.append(keyHint); section.append(credential); }
-  const capability = el('p', '', 'meta ai-capability'); capability.setAttribute('role', 'status'); grid.querySelector('[data-ai-field=model]').append(capability);
   const state = el('p', '', 'meta'); state.setAttribute('role', 'status');
   const sync = () => {
-    const caps = window.PaperEchoAI.capabilities(provider.value, model.value, value('ai.api_version') || '2023-06-01');
-    capability.textContent = caps.thinking ? '' : caps.confirmed ? '此模型不支持思考，使用标准模式。' : '模型能力未确认，使用基础兼容协议，不发送思考扩展。';
     keyHint.textContent = shared?.configured && !shared?.effectiveConfigured ? 'API Key 与当前服务不匹配，请重新配置。' : '';
   };
   for (const input of [provider, model]) input.addEventListener('input', sync);
@@ -359,7 +351,7 @@ function gradeEvidence(item) {
 }
 async function home() {
   const [status, schedule, weeklyData] = await Promise.all([api('/api/status'), api('/api/schedule-status'), loadWeekly()]); const visibleWeekly = displayablePapers(weeklyData.items); const grades = gradeCounts(visibleWeekly);
-  main.append(pageIntro('研究工作空间', '查看待处理文献与今天的运行安排。'));
+  main.append(pageIntro('研究工作空间'));
   const planCard = taskCard(schedule); main.append(planCard);
   planCard.append(manualRunView());
   const actions = el('div', undefined, 'actions quick-links page-toolbar'); const review = button('开始文献评级', () => navigate('feedback/rating/normal')); review.className = 'primary'; actions.append(review, button('提交研究方向反馈', () => navigate('feedback/research'))); planCard.append(actions);
@@ -408,7 +400,7 @@ function manualRunView() {
   const view = el('section', undefined, 'manual-run-entry');
   const heading = el('div', undefined, 'manual-run-heading');
   const copy = el('div'); const stateText = el('p', undefined, 'manual-run-state'); stateText.setAttribute('role', 'status');
-  const description = el('p', preview ? '模拟演示，不执行真实业务。' : '运行会调用已配置的 AI、生成文件并写回 Zotero；关闭本地后端可能中断任务。', 'meta');
+  const description = el('p', preview ? '模拟演示，不执行真实业务。' : '运行可能调用 AI、生成文件并写入 Zotero。关闭本地服务可能中断任务。', 'meta');
   copy.append(el('h3', '工作流运行'), stateText, description);
   const actions = el('div', undefined, 'actions manual-run-actions');
   const start = button('立即运行', async () => { manualRunExpanded = true; syncExpanded(); await controller.start(); }); start.className = 'primary';
@@ -591,27 +583,29 @@ async function system() {
   await refreshResults();
 }
 async function feedback() {
-  const intro = { rating: ['文献评级', '核对系统评级；常规文献使用相对纠正，人工复核直接选择正确等级。'], research: ['研究方向反馈', '告诉 PaperEcho 最近推荐结果哪里与你的研究需求不一致。'], rules: ['规则建议', '核对由研究反馈生成的建议；安全校验始终生效。'] }[feedbackView];
-  main.append(pageIntro(...intro));
+  main.append(pageIntro({ rating: '文献评级', research: '研究方向反馈', rules: '规则建议' }[feedbackView]));
   if (feedbackView === 'rating') await paperReview(false);
   else await (feedbackView === 'research' ? research(false) : suggestions(false));
 }
 async function weekly() {
   const data = await loadWeekly();
-  main.append(pageIntro('本次文献汇总', '紧凑浏览当前运行结果；仅显示 A、B、C 级文献。'));
+  main.append(pageIntro('本次文献汇总'));
   const visibleItems = displayablePapers(data.items);
   if (!visibleItems.length) { empty('暂时没有可查看的文献', '当前实例尚无可用的 A、B、C 级文献。'); return; }
   const counts = gradeCounts(visibleItems); const filters = el('nav', undefined, 'grade-filters page-toolbar'); filters.setAttribute('aria-label', '按最终等级筛选');
   const list = el('section', undefined, 'document-list page-content document-column');
   const sourceCounts = visibleItems.reduce((result, item) => { const source = item.source || '来源未标注'; result[source] = (result[source] || 0) + 1; return result; }, {});
-  const summary = contextCard('本次运行', [`共 ${visibleItems.length} 篇`, `A级 ${counts.A} · B级 ${counts.B} · C级 ${counts.C}`, `来源：${Object.entries(sourceCounts).map(([name, count]) => `${name} ${count}`).join(' · ')}`]);
+  const summary = el('div', undefined, 'run-summary'); summary.setAttribute('role', 'region'); summary.setAttribute('aria-label', '本次运行');
+  summary.append(el('h3', '本次运行'));
+  const runFacts = [`共 ${visibleItems.length} 篇`, `A级 ${counts.A} · B级 ${counts.B} · C级 ${counts.C}`, `来源：${Object.entries(sourceCounts).map(([name, count]) => `${name} ${count}`).join(' · ')}`];
+  for (const fact of runFacts) summary.append(el('p', fact));
   const range = el('span');
   range.setAttribute('role', 'status');
   const pages = el('div', undefined, 'actions');
   const previous = button('上一页', () => move(-50));
   const next = button('下一页', () => move(50));
   pages.append(previous, range, next);
-  main.append(workspaceColumns([filters, list, pages], [summary]));
+  main.append(summary, filters, list, pages);
   let selected = 'all';
   let start = 0;
   const choices = new Map();
@@ -671,10 +665,10 @@ function bindReview(workspace, mode, queue, draw, choose, isEditing = () => fals
 async function paperReview(showIntro = true, section = reviewSection) {
   reviewSection = ['normal', 'manual'].includes(section) ? section : 'normal';
   const data = await loadWeekly();
-  if (showIntro) main.append(pageIntro('文献评级', '核对系统评级；常规文献使用相对纠正，人工复核直接选择正确等级。'));
+  if (showIntro) main.append(pageIntro('文献评级'));
   const tabs = el('nav', undefined, 'tertiary-nav page-toolbar'); tabs.setAttribute('aria-label', '文献评级任务');
   const workspace = el('section', undefined, 'review-workspace page-content document-column'); workspace.tabIndex = -1; workspace.setAttribute('aria-label', '文献审阅工作区');
-  const context = el('div'); main.append(workspaceColumns([tabs, workspace], [context]));
+
   // Pending candidates are shown only in manual review, not in admitted Weekly papers.
   const visibleItems = displayablePapers(data.items);
   const groups = {
@@ -682,6 +676,15 @@ async function paperReview(showIntro = true, section = reviewSection) {
     manual: data.items.filter((item) => (item.reviewScopeBucket === undefined ? item.manualReviewPending : item.reviewScopeBucket === 'manual') && item.feedbackAllowed),
   };
   const queues = Object.fromEntries(Object.entries(groups).map(([key, items]) => [key, createReviewQueue(items, (item) => Boolean(key === 'manual' ? item.manualGrade : item.feedback), (item) => item.feedbackAllowed)]));
+  const toolbar = el('div', undefined, 'review-toolbar');
+  toolbar.append(tabs);
+  if (queues[reviewSection].items.length) {
+    const shortcuts = reviewSection === 'manual'
+      ? [['1', '评为 A 级'], ['2', '评为 B 级'], ['3', '评为 C 级'], ['4', '评为 D 级'], ['↑', '返回上一篇'], ['↓', '前往下一篇']]
+      : [['1', '升级当前文献'], ['2', '保持当前评级'], ['3', '降低当前评级'], ['4', '排除当前文献'], ['↑', '返回上一篇'], ['↓', '前往下一篇']];
+    toolbar.append(keyboardHelp('数字键快速审阅', shortcuts, '可使用主键盘或小键盘数字键。在输入框中输入时快捷键会暂停。'));
+  }
+  main.append(toolbar, workspace);
   let queue = queues[reviewSection]; let message = ''; let messageKind = 'success';
   const draw = (focus = false) => {
     queue = queues[reviewSection]; tabs.replaceChildren(); workspace.replaceChildren();
@@ -690,13 +693,6 @@ async function paperReview(showIntro = true, section = reviewSection) {
     if (!queue.items.length) { workspace.append(el('p', '此队列暂无文献。', 'empty-state')); return; }
     const processed = queue.items.filter((item) => reviewSection === 'manual' ? item.manualGrade : item.feedback).length;
     const manual = reviewSection === 'manual';
-    const shortcuts = manual
-      ? [['1', '评为 A 级'], ['2', '评为 B 级'], ['3', '评为 C 级'], ['4', '评为 D 级'], ['↑', '返回上一篇'], ['↓', '前往下一篇']]
-      : [['1', '升级当前文献'], ['2', '保持当前评级'], ['3', '降低当前评级'], ['4', '排除当前文献'], ['↑', '返回上一篇'], ['↓', '前往下一篇']];
-    context.replaceChildren(
-      contextCard(manual ? '人工复核' : '文献评级', [`${manual ? '本次已处理' : '已处理'} ${processed} / ${queue.items.length}`, `待处理 ${queue.items.length - processed}`, manual ? '直接选择你确认的 A / B / C / D 等级。' : '用相对反馈校准当前文献的最终评级。']),
-      keyboardHelp('数字键快速审阅', shortcuts, '可使用主键盘或小键盘数字键；在输入框中输入时快捷键会自动暂停。'),
-    );
     workspace.append(el('p', `${manual ? '本次已处理' : '已处理'} ${processed} / 共 ${queue.items.length} · 待处理 ${queue.items.length - processed}`, 'queue-progress'));
     if (message) { const receipt = el('p', message, `queue-receipt ${messageKind}`); receipt.setAttribute('role', 'status'); workspace.append(receipt); }
     if (processed === queue.items.length) workspace.append(el('p', manual ? '本轮人工复核已完成。可用上 / 下一篇回看并修改已确认等级。' : '本队列已完成。可用上 / 下一篇回看并修改已记录反馈。', 'completion'));
@@ -767,10 +763,10 @@ async function research(showIntro = true) {
     } catch (error) { receipt.textContent = '提交未完成，输入已保留。'; throw error; } finally { input.disabled = false; }
   }); submit.className = 'primary';
   form.append(label('你的评价', input), el('p', '生成的建议会先进入人工确认，不会直接修改正式规则。', 'meta'), submit, receipt); const viewRules = button('查看规则建议', () => navigate('feedback/rules')); viewRules.hidden = true; form.append(viewRules);
-  main.append(workspaceColumns([form], [contextCard('提交后会发生什么', ['反馈立即保存，提交时不生成建议。', '下一次 每日雷达/研究简报 业务成功后发布建议，审核接受前不改变正式规则。'])]));
+  main.append(form);
 }
 async function suggestions(showIntro = true) {
-  if (showIntro) main.append(pageIntro('规则建议审阅', '接受、拒绝或修改后提交，自动保存并继续下一条。'));
+  if (showIntro) main.append(pageIntro('规则建议审阅'));
   const rows = await api('/api/suggestions');
   if (!rows.length) { empty('目前没有规则建议', '可以先提交研究方向反馈，生成的建议会显示在这里。'); return; }
   const idOf = (item) => item.id || item.suggestion_id;
@@ -790,14 +786,13 @@ async function suggestions(showIntro = true) {
   const rationaleText = (item) => String(item.rationale || '').startsWith('Proposed ') ? '根据研究方向评价提出，待确认。' : item.rationale || '未提供';
   const queue = createReviewQueue(rows, (item) => !pending(item), pending);
   let editing = false; let draft = ''; let message = ''; let messageKind = 'success';
-  const workspace = el('section', undefined, 'review-workspace page-content document-column'); workspace.tabIndex = -1; workspace.setAttribute('aria-label', '规则建议审阅工作区'); const context = el('div'); main.append(workspaceColumns([workspace], [context]));
+  const workspace = el('section', undefined, 'review-workspace page-content document-column'); workspace.tabIndex = -1; workspace.setAttribute('aria-label', '规则建议审阅工作区');
+  const toolbar = el('div', undefined, 'review-toolbar');
+  toolbar.append(keyboardHelp('数字键快速处理', [['1', '接受当前建议'], ['2', '拒绝当前建议'], ['3', '修改当前建议'], ['↑', '返回上一条'], ['↓', '前往下一条']], '编辑建议时快捷键会暂停。'));
+  main.append(toolbar, workspace);
   const draw = (focus = false) => {
     workspace.replaceChildren();
     const item = rows[queue.index]; const id = idOf(item); const receipt = decisionReceipts.get(id);
-    context.replaceChildren(
-      contextCard('建议概览', [`待确认 ${pendingRuleCount(rows)} 条`, `当前风险：${riskLabels[item.risk_level] || '待核对'}`, '接受成功后立即写入正式规则，下一次运行会读取。']),
-      keyboardHelp('数字键快速处理', [['1', '接受当前建议'], ['2', '拒绝当前建议'], ['3', '修改当前建议'], ['↑', '返回上一条'], ['↓', '前往下一条']], '可使用主键盘或小键盘数字键；编辑建议时快捷键会自动暂停。'),
-    );
     workspace.append(el('p', `本次已处理 ${rows.length - pendingRuleCount(rows)} / 共 ${rows.length} · 待处理 ${pendingRuleCount(rows)}`, 'queue-progress'));
     if (message) { const state = el('p', message, `queue-receipt ${messageKind}`); state.setAttribute('role', 'status'); workspace.append(state); }
     const card = el('article', undefined, 'focused-card rule-card');
@@ -1023,7 +1018,7 @@ function emailDeliveryText(delivery) {
   return `最近发送：${emailResultLabels[delivery.status] || '尚未发送'}${delivery.kind === 'test' ? '（测试通知）' : ''}${time}${delivery.error ? ` · ${emailErrorLabels[delivery.error] || '暂时无法发送'}` : ''}`;
 }
 async function appendLoginStartup(container) {
-  if (!window.paperEchoLoginStartup) { container.append(el('p', '浏览器工作台使用相同工作空间；登录启动设置请在桌面应用中修改。', 'meta')); return; }
+  if (!window.paperEchoLoginStartup) { container.append(el('p', '登录启动请在桌面应用中设置。', 'meta')); return; }
   const section = el('section', undefined, 'settings-section section login-startup');
   const label = el('label', '登录时启动 PaperEcho');
   const input = el('input'); input.type = 'checkbox'; input.disabled = true;
@@ -1153,7 +1148,7 @@ async function settings(group = settingsGroup, view = settingsView) {
   settingsGroup = Object.hasOwn(settingViews, group) ? group : 'common';
   const requestedChannel = settingsGroup === 'connections' && notificationChannelIds.includes(view) ? view : null;
   settingsView = requestedChannel ? 'notifications' : view;
-  main.append(pageIntro(settingsGroup === 'review' ? 'AI 功能配置' : settingsGroup === 'automation' ? '自动化' : '工作空间设置', settingsGroup === 'review' ? '智能翻译与自适应学习共用一个模型服务。' : settingsGroup === 'automation' ? '安排研究任务的运行节奏。' : '设置本机工作空间与服务。'));
+  main.append(pageIntro(settingsGroup === 'review' ? 'AI 功能配置' : settingsGroup === 'automation' ? '自动化' : '工作空间设置', settingsGroup === 'review' ? '智能翻译与自适应学习共用一个模型服务。' : undefined));
   if (settingsGroup === 'common') await appendLoginStartup(main);
   const [data, credentials] = await Promise.all([api('/api/settings'), api('/api/credentials')]);
   const groupPath = { common: 'general', review: 'models', runtime: 'runtime', automation: 'automation', connections: 'connections' }[settingsGroup];
@@ -1161,7 +1156,9 @@ async function settings(group = settingsGroup, view = settingsView) {
   const views = settingViews[settingsGroup].filter(hasContent);
   if (!views.some(([key]) => key === settingsView)) settingsView = views[0]?.[0] || settingViews[settingsGroup][0][0];
   if (views.length > 1) main.append(tertiaryNav('设置任务', views.map(([key, title]) => [key, title]), settingsView, `settings/${groupPath}`));
-  const body = el('div', undefined, 'settings-body page-content'); main.append(body);
+  const body = el('div', undefined, 'settings-body page-content');
+  if (settingsGroup === 'common' && settingsView === 'databases') body.classList.add('source-settings');
+  main.append(body);
   if (settingsGroup === 'automation') {
     const registrationText = registration => {
       if (registration?.state === 'registered') return `系统任务已注册：北京时间 ${registration.time || '15:00'} 自动运行，退出工作台后仍有效。`;
@@ -1214,6 +1211,7 @@ async function settings(group = settingsGroup, view = settingsView) {
     container.classList.add('settings-form-grid');
     const toggleIds = new Set(featureToggleIds); const saves = []; const dependentRows = []; const featureToggles = []; let unavailable = 0;
     const featureFields = toggleIds.size ? el('div', undefined, 'feature-fields') : null;
+    const advancedFields = featureFields && settingsView === 'databases' ? el('div', undefined, 'feature-fields') : null;
     if (featureFields) {
       featureFields.id = `feature-details-${crypto.randomUUID()}`;
       featureFields.setAttribute('role', 'group');
@@ -1222,7 +1220,8 @@ async function settings(group = settingsGroup, view = settingsView) {
     }
     const orderedEntries = toggleIds.size ? [...entries].sort((a, b) => Number(toggleIds.has(b.id)) - Number(toggleIds.has(a.id))) : entries;
     for (const entry of orderedEntries) {
-      const rowContainer = featureOptions.rowContainer?.(entry) || (featureFields && !toggleIds.has(entry.id) ? featureFields : container);
+      const advanced = advancedFields && /\.(request_budget|max_pages|max_results|overlap_days|update_id_limit)$/.test(entry.id);
+      const rowContainer = featureOptions.rowContainer?.(entry) || (advanced ? advancedFields : featureFields && !toggleIds.has(entry.id) ? featureFields : container);
       const setting = { ...entry, sourceEntry: entry, optionScope: settingsView, description: entry.description.replace(/translation/g, '智能翻译').replace(/preference/g, '自适应学习').replace(/required/g, '必要').replace(/optional/g, '补充').replace(/negative/g, '排除').replace(/owner/g, '配置服务').replace(/workflow/g, '工作流').replace(/Weekly/g, '研究简报') };
       if (setting.id === 'sources.override') setting.description = settingsView === 'rss' ? 'RSS 订阅状态' : '选择 PaperEcho 用于检索论文的数据库来源';
       if (setting.id === 'pubmed.days') setting.description = 'PubMed / PMC 检索天数';
@@ -1259,6 +1258,11 @@ async function settings(group = settingsGroup, view = settingsView) {
       const row = appendCredentialEditor(featureFields || container, item, async () => { await featureOptions.refresh?.(); syncFeatureStatus(); }); if (row) { row.className += ' feature-dependent'; dependentRows.push({ row }); }
     }
     if (featureOptions.extraContent) { (featureFields || container).append(featureOptions.extraContent); dependentRows.push({ row: featureOptions.extraContent }); }
+    if (advancedFields?.children.length) {
+      const advanced = el('details', undefined, 'source-help');
+      advanced.append(el('summary', '高级检索设置'), advancedFields);
+      featureFields.append(advanced);
+    }
     if (featureFields) container.append(featureFields);
     if (featureToggles.length) {
       let editWhileDisabled = false;
@@ -1279,7 +1283,11 @@ async function settings(group = settingsGroup, view = settingsView) {
     if (unavailable) container.append(el('p', '当前配置未提供此组的部分常用字段；已有值仍由原配置维护。', 'meta'));
     if (!saves.length) return;
     const actions = el('div', undefined, 'actions group-save section-actions'); const save = button(saveLabel, async () => {
-      const values = saves.flatMap((entry) => { if (entry.input.checkValidity?.() === false) throw new Error('请按字段要求输入有效值，原设置未改变。'); const value = entry.read(); if (value === undefined || entry.setting.synthetic && !entry.setting.changed) return []; return (entry.setting.writeIds || [entry.setting.id]).map((id) => [id, value]); });
+      const values = saves.flatMap((entry) => { if (entry.input.checkValidity?.() === false) {
+        const advanced = entry.input.closest?.('details');
+        if (advanced) advanced.open = true;
+        throw Object.assign(new Error('请按字段要求输入有效值，原设置未改变。'), { field: entry.input });
+      } const value = entry.read(); if (value === undefined || entry.setting.synthetic && !entry.setting.changed) return []; return (entry.setting.writeIds || [entry.setting.id]).map((id) => [id, value]); });
       if (!values.length) { notice.textContent = '没有需要修改的设置。留空字段保持原值。'; return; }
       const updates = values.map(([id, value]) => ({ id, value }));
       await api('/api/settings', { updates: featureOptions.mapUpdates ? featureOptions.mapUpdates(updates) : updates });
@@ -1463,6 +1471,11 @@ async function settings(group = settingsGroup, view = settingsView) {
     if (requestedChannel && cards.has(requestedChannel)) openChannel(cards.get(requestedChannel).channel, cards.get(requestedChannel).open);
     return;
   }
+  const sourceHelp = (section, link, note) => {
+    const help = el('details', undefined, 'source-help');
+    help.append(el('summary', '使用说明'), el('p', note, 'meta'), link);
+    section.append(help);
+  };
   for (const group of active[2]) {
     const groupTitle = group === 'Semantic Scholar API' ? 'Semantic Scholar · 来源 API' : group === 'arXiv API' ? 'arXiv · 来源 API' : group === 'Europe PMC API' ? 'Europe PMC · 来源 API' : group === 'Crossref API' ? 'Crossref · 来源 API' : group === 'Source APIs' ? 'OpenAlex · 来源 API' : group === 'Sources' && settingsView === 'rss' ? 'RSS 订阅状态' : settingGroupNames[group];
     const section = el('section', undefined, 'settings-section section'); section.append(el('h3', groupTitle, 'section-header'));
@@ -1471,26 +1484,22 @@ async function settings(group = settingsGroup, view = settingsView) {
     if(group==='Semantic Scholar API') {
       appendSettingsControls(section,entries,'Semantic Scholar','保存 Semantic Scholar',['semantic_scholar.enabled'],{mapUpdates:updates=>semanticScholarSettingUpdates(updates,sourceEntry),refresh:render});
       const key=credentials.find(row=>row.id==='SEMANTIC_SCHOLAR_API_KEY');appendCredentialEditor(section,key,render);
-      const help=el('a','官方 API 与 Key 申请入口');help.href='https://www.semanticscholar.org/product/api';help.target='_blank';help.rel='noopener noreferrer';section.append(help);
-      section.append(el('p','Key 可选；匿名额度为共享池。Key 初始通常跨端点 1 RPS；客户端保守串行。bulk 使用布尔语法/token，search 为纯文本相关性/offset，不能互换。发表窗口不是完整元数据更新同步。401/403 停止，429 有界退避。','meta'));
+      const help=el('a','官方 API 与 Key 申请入口');help.href='https://www.semanticscholar.org/product/api';help.target='_blank';help.rel='noopener noreferrer';sourceHelp(section, help, 'Key 选填。匿名访问共用限额，注册 Key 后仍有限流。按发表日期检索可能遗漏旧论文的更新。');
       const result=el('p',key?.configured?'已配置 Key；尚未测试连接。':'匿名模式；尚未测试连接。','meta');result.setAttribute('aria-live','polite');
       section.append(button('测试 Semantic Scholar 连接',async()=>{const response=await api('/api/sources/semantic-scholar/test',{});result.textContent=`${response.accessMode==='key'?'Key':'匿名'}：${response.message}`;}),result);
     } else if(group==='arXiv API') {
       appendSettingsControls(section,entries,'arXiv','保存 arXiv',['arxiv.enabled'],{mapUpdates:updates=>arxivSettingUpdates(updates,sourceEntry),refresh:render});
-      const help=el('a','arXiv 官方 API 文档');help.href='https://info.arxiv.org/help/api/user-manual.html';help.target='_blank';help.rel='noopener noreferrer';section.append(help);
-      section.append(el('p','无需 Key；Atom 元数据检索。至少每三秒一次、单连接；本实例共享请求控制，独立数据根/外部客户端须另行协调。提交窗口不等于完整版本同步；已知 ID 轮查和最新更新首页检查有界。429/503 按 Retry-After 退避或停止。','meta'));
+      const help=el('a','arXiv 官方 API 文档');help.href='https://info.arxiv.org/help/api/user-manual.html';help.target='_blank';help.rel='noopener noreferrer';sourceHelp(section, help, '无需 Key。多个实例访问时需共同遵守每三秒最多一次请求的限制。按提交日期检索可能遗漏旧论文的新版本。');
       const result=el('p','尚未测试连接。','meta');result.setAttribute('aria-live','polite');
       section.append(button('测试 arXiv 连接',async()=>{const response=await api('/api/sources/arxiv/test',{});result.textContent=response.message;}),result);
     } else if (group === 'Europe PMC API') {
       appendSettingsControls(section,entries,'Europe PMC','保存 Europe PMC',['europe_pmc.enabled'],{mapUpdates:updates=>europePmcSettingUpdates(updates,sourceEntry),refresh:render});
-      const help=el('a','Europe PMC 官方 REST 文档');help.href='https://europepmc.org/RestfulWebService';help.target='_blank';help.rel='noopener noreferrer';section.append(help);
-      section.append(el('p','公开检索无需 Key。包含 PubMed、PMC、预印本等记录；统一去重后进入既有工作流。按数据库更新/新收录日期增量发现，不等同发表日期。客户端保守串行请求，429/503 按 Retry-After 有界退避。','meta'));
+      const help=el('a','Europe PMC 官方 REST 文档');help.href='https://europepmc.org/RestfulWebService';help.target='_blank';help.rel='noopener noreferrer';sourceHelp(section, help, '无需 Key。按数据库更新或收录日期查找新记录，可能包含较早发表的文献。');
       const result=el('p','尚未测试连接。','meta');result.setAttribute('aria-live','polite');
       section.append(button('测试 Europe PMC 连接',async()=>{const response=await api('/api/sources/europe-pmc/test',{});result.textContent=response.message;}),result);
     } else if (group === 'Crossref API') {
       appendSettingsControls(section, entries, 'Crossref', '保存 Crossref', ['crossref.enabled'], {mapUpdates:updates=>crossrefSettingUpdates(updates,sourceEntry),refresh:render});
-      const help=el('a','Crossref 官方 API 文档');help.href='https://www.crossref.org/documentation/retrieve-metadata/rest-api/';help.target='_blank';help.rel='noopener noreferrer';section.append(help);
-      section.append(el('p','免费且无需 Key。空邮箱使用 Public；保存真实联系邮箱后使用 Polite，仅发送给 Crossref。列表 Public/Polite 当前为 1/3 RPS，以响应头为准；403 停止，429 有界退避。相关性查询不等价布尔检索。','meta'));
+      const help=el('a','Crossref 官方 API 文档');help.href='https://www.crossref.org/documentation/retrieve-metadata/rest-api/';help.target='_blank';help.rel='noopener noreferrer';sourceHelp(section, help, '无需 Key。填写联系邮箱可使用限额更高的 Polite 模式，邮箱仅发送给 Crossref。');
       section.append(button('清除联系邮箱',async()=>{await api('/api/settings',{updates:[{id:'crossref.mailto',value:''}]});await render();}));
       const result=el('p','尚未测试连接。','meta');result.setAttribute('aria-live','polite');
       section.append(button('测试 Crossref 连接',async()=>{const response=await api('/api/sources/crossref/test',{});result.textContent=`${response.accessMode==='polite'?'Polite':'Public'}：${response.message}`;}),result);
@@ -1498,8 +1507,7 @@ async function settings(group = settingsGroup, view = settingsView) {
       appendSettingsControls(section, entries, 'OpenAlex', '保存 OpenAlex', ['openalex.enabled'], { mapUpdates:updates => openAlexSettingUpdates(updates, sourceEntry), refresh:render });
       const key = credentials.find(row => row.id === 'OPENALEX_API_KEY');
       appendCredentialEditor(section, key, render);
-      const help = el('a', '免费 Key 申请说明'); help.href = 'https://help.openalex.org/api/authentication/'; help.target = '_blank'; help.rel = 'noopener noreferrer'; section.append(help);
-      section.append(el('p', '匿名仅获取第一页；免费 Key 支持完整分页，但预算有限。发表日期重叠发现可能遗漏晚收录与旧论文更新。', 'meta'));
+      const help = el('a', '免费 Key 申请说明'); help.href = 'https://help.openalex.org/api/authentication/'; help.target = '_blank'; help.rel = 'noopener noreferrer'; sourceHelp(section, help, '匿名访问仅能获取第一页。免费 Key 支持分页，仍有额度限制。按发表日期检索可能遗漏晚收录论文及旧论文的更新。');
       const result = el('p', key?.configured ? '已配置 Key；尚未测试连接。' : '匿名模式；尚未测试连接。', 'meta'); result.setAttribute('aria-live', 'polite');
       const test = button('测试 OpenAlex 连接', async () => {
         test.disabled = true; result.textContent = '正在测试已保存的访问配置…';
@@ -1681,7 +1689,6 @@ window.addEventListener('pagehide', () => clearCredentialInputs());
 window.addEventListener('pageshow', () => clearCredentialInputs());
 api('/api/session').then(async session => {
   csrf = session.token;
-  if (!window.paperEchoLoginStartup) document.querySelector('.eyebrow').textContent = '本地 HTML 工作台 · 真实工作空间';
   document.querySelector('#app-version').textContent = applicationVersionLabel(await api('/api/version'));
   setupState = await api('/api/setup');
   if (setupState.needsSetup) history.replaceState(null, '', '#setup');
