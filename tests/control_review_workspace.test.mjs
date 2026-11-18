@@ -1163,3 +1163,59 @@ test('RSS configured journals survive collection, Local reload, weekly API and r
   await check('Journal A Updated','Journal B');
   assert.equal(await fs.readFile(local.papersPath,'utf8'),original); // Read-only projection, no historical rewrite.
 });
+
+
+test('RSS Feed names render through saved history and weekly API without becoming journal metadata', async t => {
+  await fs.mkdir('tests/runs',{recursive:true});
+  const root=await fs.mkdtemp(path.resolve('tests/runs/rss-feed-display-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  await fs.mkdir(path.join(root,'config'));
+  const template=JSON.parse(await fs.readFile('config/paperecho.config.example.json','utf8'));
+  const sources=[
+    {name:'期刊A',url:'https://example.org/feed/a',publicationTitle:'',enabled:true},
+    {name:'期刊B',url:'https://example.org/feed/b',enabled:true},
+    {name:'Environmental Pollution',url:'https://rss.sciencedirect.com/publication/science/02697491',enabled:true},
+  ];
+  template.schemaVersion=6;template.rss={sources};
+  await fs.writeFile(path.join(root,'config/paperecho.config.json'),JSON.stringify(template));
+  const base={source_platform:'rss',source_channel:'rss',rule_grade:'B',llm_review_grade:'B',final_grade:'B',semantic_stage_status:'completed'};
+  const records=[
+    {...base,title:'New A',doi:'10.1234/feed-a',feed_url:sources[0].url},
+    {...base,title:'New B',doi:'10.1234/feed-b',feed_url:sources[1].url},
+    {...base,title:'Historical A',doi:'10.1234/feed-history',feed_url:sources[0].url,journal:'',rule_grade:'A'},
+    {...base,title:'Intrinsic journal',doi:'10.1234/feed-intrinsic',feed_url:sources[0].url,publicationTitle:'真实期刊',journal:'真实期刊'},
+    {...base,title:'Unknown Feed',doi:'10.1234/feed-unknown',feed_name:'期刊A'},
+    {...base,title:'Other source',doi:'10.1234/feed-other',source_platform:'openalex',source_channel:'database',feed_url:sources[0].url,journal:'Other Journal'},
+    {...base,title:'Legacy real-field sample',doi:'10.1234/feed-redacted',source:'RSS',feed_url:sources[2].url,feed_name:'Environmental Pollution',feed_title:'ScienceDirect Publication: Environmental Pollution',journal:'',semantic_grade:'B',needs_human_review:false},
+  ];
+  const local=await new LocalRepository(path.join(root,'local'),{sharedIndexPath:path.join(root,'empty-index.json')}).load();
+  local.upsertPapers(records,{runId:'feed-display'});await local.save();
+  const snapshot=await fs.readFile(local.papersPath,'utf8');
+  const config=new ConfigService({root,env:{}}),reviewRoot=path.join(root,'review');
+  const context={researchRoot:reviewRoot,reviewRoot,runRoot:local.runsDir,localRepository:local,env:{}};
+  await fs.mkdir(path.join(local.runsDir,'feed-display'),{recursive:true});
+  await fs.writeFile(path.join(local.runsDir,'feed-display/run_group.json'),JSON.stringify({schemaVersion:1,runId:'feed-display',startedAt:'2026-11-18T00:00:00Z',status:'completed',pipelineMode:'local',artifacts:[{kind:'weekly_export'}]}));
+  const render=async (title,label,section='normal')=>{
+    // Recreate the service: exercise disk reload rather than retaining an in-memory display cache.
+    const query=new ReviewQueryService({root,context,config,feedback:{current:async()=>[]},rules:{list:async()=>[]}});
+    const data=await query.weekly({limit:200}),item=data.items.find(paper=>paper.title===title);assert.ok(item,title);
+    const app=ui();app.setApi(async url=>url==='/api/pending-summary'?query.pendingSummary():{...data,total:1,items:[item]});
+    await app.paperReview(true,section);
+    const card=app.main.querySelector('article');assert.ok(card,title);
+    const meta=card.querySelectorAll('.meta').find(node=>node.textContent.endsWith('RSS')||node.textContent.endsWith('OpenAlex'));
+    assert.equal(meta?.textContent,label);return item;
+  };
+  let item=await render('New A','期刊A · RSS');assert.equal(item.journal,'');assert.equal(item.feedDisplayName,'期刊A');
+  await render('New B','期刊B · RSS');await render('Historical A','期刊A · RSS','manual');
+  item=await render('Intrinsic journal','真实期刊 · RSS');assert.equal(item.journal,'真实期刊');assert.equal(item.feedDisplayName,'');
+  await render('Unknown Feed','RSS');item=await render('Other source','Other Journal · OpenAlex');assert.equal(item.feedDisplayName,'');
+  await render('Legacy real-field sample','Environmental Pollution · RSS');
+  await config.update('rss.sources',sources.map((source,i)=>i===0?{...source,name:'期刊A改名'}:source));
+  await render('New A','期刊A改名 · RSS');await render('Historical A','期刊A改名 · RSS','manual');await render('New B','期刊B · RSS');
+  await config.update('rss.sources',sources.map((source,i)=>i===0?{...source,publicationTitle:'明确期刊名称'}:source));
+  await render('New A','明确期刊名称 · RSS');
+  await config.update('rss.sources',sources.filter((_,i)=>i!==0)); // Removed configuration cannot supply a guessed alias.
+  await render('New A','RSS');
+  assert.equal(await fs.readFile(local.papersPath,'utf8'),snapshot);
+  assert.ok((await config.readOwner('rss_sources.json')).sources.every(source=>!source.publicationTitle));
+});

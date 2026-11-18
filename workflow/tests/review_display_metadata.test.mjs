@@ -77,7 +77,7 @@ test('disabled, unsuccessful and throwing translation never remove Manual action
 });
 
 
-test('RSS Feed lookup uses exact stable URLs, rejects ambiguous redactions and never uses Feed aliases', () => {
+test('RSS Feed lookup uses exact stable URLs, rejects ambiguous redactions and never treats aliases as journals', () => {
   const lookup=buildRssPublicationLookup([
     {url:'https://example.org/rss?b=2&a=1',publicationTitle:'Configured A'},
     {url:'https://example.org/rss?b=3',publicationTitle:'Configured B',enabled:false},
@@ -109,4 +109,21 @@ test('cross-source dedupe preserves a missing RSS venue together with its origin
   assert.equal(dedupWithDiagnostics([{source_platform:'arxiv',title:rss.title,doi:rss.doi},rss]).items.length,2); // Preserve preprint/publication separation.
   const intrinsic=parseRssItems(feed('Latest Results','<prism:publicationName>Article Journal</prism:publicationName>'),'https://example.org/rss',{publicationTitle:'Configured Journal'})[0];
   assert.equal(intrinsic.publicationTitle,'Article Journal'); assert.equal(intrinsic.rss_publication_title_origin,'item');
+});
+
+
+test('RSS Feed fallback is display-only, exact-match scoped, and never applied to other sources', () => {
+  const sources=[{url:'https://example.org/a',name:'期刊A',publicationTitle:''},{url:'https://example.org/b',name:'期刊B'},
+    {url:'https://example.org/private?token=one',name:'Alias A'},{url:'https://example.org/private?token=two',name:'Alias B'}];
+  const rssPublicationLookup=buildRssPublicationLookup(sources);
+  const item={source_platform:'rss',feed_url:sources[0].url};const before=JSON.stringify(item);
+  const display=record=>getReviewDisplayMetadata(record,{rssPublicationLookup});
+  assert.equal(display(item).feedDisplayName,'期刊A');assert.equal(display(item).journal,'');
+  assert.equal(display({...item,feed_url:sources[1].url}).feedDisplayName,'期刊B');
+  const intrinsic=display({...item,publicationTitle:'真实期刊'});assert.equal(intrinsic.journal,'真实期刊');assert.equal(intrinsic.feedDisplayName,'');
+  for(const feed_url of ['', 'https://example.org/unknown','https://example.org/private']) assert.equal(display({...item,feed_url,feed_name:'期刊A'}).feedDisplayName,'');
+  for(const source_platform of ['pubmed','openalex','crossref','europe_pmc','arxiv','semantic_scholar','local_import']) assert.equal(display({...item,source_platform}).feedDisplayName,'');
+  assert.equal(JSON.stringify(item),before);assert.equal(Object.hasOwn(item,'publicationTitle'),false);
+  const blank=buildRssPublicationLookup([{url:sources[0].url,name:'   '}]);
+  assert.equal(getReviewDisplayMetadata(item,{rssPublicationLookup:blank}).feedDisplayName,'');
 });

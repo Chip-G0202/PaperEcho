@@ -14,6 +14,7 @@ export function buildRssPublicationLookup(sources = []) {
     const previous = lookup.get(key);
     lookup.set(key, previous ? { ambiguous:true } : {
       title: cleanJournalName(source?.publicationTitle || ''),
+      name: typeof source?.name === 'string' ? source.name.trim() : '',
     });
   }
   return lookup;
@@ -33,10 +34,14 @@ export function getReviewDisplayMetadata(item = {}, { translationCache = null, r
   const rawSource = String(item.source_platform || item.source_channel || item.source_type || item.source || '').trim();
   const source = ({ rss:'RSS', pubmed:'PubMed', pmc:'PMC', pubmed_pmc:'PubMed/PMC', openalex:'OpenAlex', semantic_scholar:'Semantic Scholar', crossref:'Crossref', europe_pmc:'Europe PMC', zotero:'Zotero', local_import:'Local' })[rawSource.toLowerCase()] || rawSource;
   const translatedTitle = existingTranslatedTitle(item) || existingTranslatedTitle({ title:item.title, translatedTitle:resolveCachedTranslation(translationCache,item.title) });
+  const journal = displayPublicationVenue(item, rssPublicationLookup);
+  const feed = source === 'RSS' ? rssPublicationLookup?.get(sanitizeSourceUrl(item.feed_url)) : null;
+  // This is a presentation-only source label, never academic journal metadata.
+  const feedDisplayName = !journal && feed && !feed.ambiguous ? feed.name || '' : '';
   const date = String(item.publication_date || item.pubdate || item.date || '').trim();
   const dateYear = date ? new Date(date).getUTCFullYear() : NaN;
   return {
-    title:String(item.title || ''), translatedTitle, journal:displayPublicationVenue(item, rssPublicationLookup), source,
+    title:String(item.title || ''), translatedTitle, journal, feedDisplayName, source,
     year:String(item.year || item.publication_year || (Number.isFinite(dateYear) ? dateYear : '')), date,
     rawSourceLabel:String(item.feed_title || item.feed_name || (source === 'RSS' ? item.journal : '') || ''),
   };
