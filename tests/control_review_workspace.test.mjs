@@ -67,7 +67,7 @@ class Element {
   remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((node) => node !== this); this.parentElement = null; }
   focus() { this.focused = true; if (this.ownerDocument) this.ownerDocument.activeElement = this; }
   checkValidity() { return true; }
-  get isConnected() { return Boolean(this.parentElement); }
+  get isConnected() { return this.tagName === 'BODY' || this.parentElement?.isConnected === true; }
   async click() {
     if (this.disabled) return;
     if (this.tagName === 'INPUT' && this.type === 'checkbox') { this.checked = !this.checked; await this.listeners.change?.({ target: this }); }
@@ -82,7 +82,7 @@ function ui() {
   Object.values(nodes).forEach(node => { node.ownerDocument = document; }); body.append(main, notice);
   const context = vm.createContext({ document, Intl, Date, setTimeout, clearTimeout, window: { addEventListener() {} }, fetch: () => new Promise(() => {}), crypto: { randomUUID }, URL, structuredClone, location: { hash: '' }, confirm: () => true });
   vm.runInContext(aiCapabilities, context);
-  vm.runInContext(script + '\nglobalThis.testing = { appendCredentialEditor, clearCredentialInputs, createReviewQueue, shortcutAction, gradeCounts, pendingPaperCounts, completionPlan, showCompletionModal, loadWeekly, loadPendingSummary, home, weekly, paperReview, research, suggestions, settings: (...args) => { page = "settings"; return settings(...args); }, settingGroups, settingViews, parseRoute, setApi: (value) => { api = value; } };', context);
+  vm.runInContext(script + '\nglobalThis.testing = { appendCredentialEditor, clearCredentialInputs, createReviewQueue, shortcutAction, gradeCounts, pendingPaperCounts, completionPlan, showCompletionModal, loadWeekly, loadPendingSummary, render, home, weekly, paperReview, research, suggestions, settings: (...args) => { page = "settings"; return settings(...args); }, settingGroups, settingViews, parseRoute, setApi: (value) => { api = value; } };', context);
   return { ...context.testing, main, notice, body, document, location: context.location };
 }
 const papers = (count = 100) => Array.from({ length: count }, (_, i) => ({ id: String(i), title: `English ${i} — ${'long title '.repeat(i === 0 ? 80 : 1)}`, translatedTitle: `中文副标题 ${i}`, authors: ['测试作者'], finalGrade: ['A', 'B', 'C'][i % 3], ruleGrade: 'B', semanticGrade: 'A', needsReview: i === count - 1, manualReviewPending: i === count - 1, reviewReason: i === count - 1 ? '既有等级复审依据' : '', source: 'PubMed', journal: 'Journal', year: '2026', doi: i ? '' : '10.1234/test', pmid: String(1000 + i), zotero: 'not_used_local', feedbackAllowed: true, feedback: null }));
@@ -294,6 +294,34 @@ test('RSS Settings preserve optional venue on repeated edits without copying Fee
   venueInput(rows[0]).value = ''; venueInput(rows[0]).oninput();
   await byText(app.main.querySelector('[data-source-editor=rss]'), '保存本组').click(); assert.equal(sources[0].publicationTitle, '');
   assert.equal(sources[1].publicationTitle, 'Journal of Neuroinflammation');
+});
+test('RSS Settings move focus after adding or removing a subscription', async () => {
+  const app = ui();
+  const sources = [
+    { name: 'First', url: 'https://example.org/first', enabled: true },
+    { name: 'Second', url: 'https://example.org/second', enabled: true },
+  ];
+  app.setApi(async url => url === '/api/credentials' ? [] : [
+    { category: 'RSS', available: true, id: 'rss.sources', description: 'RSS 来源列表', type: 'rss', value: sources, validation: {} },
+  ]);
+  await app.settings('common', 'rss');
+  const panel = app.main.querySelector('[data-source-editor=rss]');
+  const rows = () => panel.querySelectorAll('.rss-row');
+  const name = index => rows().at(index).querySelector('input');
+  const remove = index => byText(rows().at(index), '删除该订阅').click();
+  const add = byText(panel, '添加 RSS');
+
+  await add.click();
+  assert.equal(rows().length, 3);
+  assert.equal(app.document.activeElement, name(-1));
+  await remove(0);
+  assert.equal(name(0).value, 'Second');
+  assert.equal(app.document.activeElement, name(0));
+  await remove(-1);
+  assert.equal(app.document.activeElement, name(-1));
+  await remove(0);
+  assert.equal(rows().length, 0);
+  assert.equal(app.document.activeElement, add);
 });
 test('Feedback and Manual cards render shared translated venue metadata and escaped text', async () => {
   for (const section of ['normal','manual']) {
@@ -654,6 +682,37 @@ test('completion plans route to remaining queues and end only when all work is d
   assert.equal(app.body.querySelectorAll('.completion-backdrop').length, 1); assert.match(app.body.textContent, /1 篇文献需要人工复核.*1 条规则建议等待处理.*前往人工复核.*前往规则建议.*稍后处理/);
 });
 const idleNativeRun=()=>({status:'idle',runId:null,stages:[],current:-1,elapsed:0,products:[]});
+test('changing the workbench view dismisses an open completion dialog and releases its background', async () => {
+  const app = ui();
+  app.setApi(async url => url === '/api/run' ? idleNativeRun() : { items: [], total: 0 });
+  app.showCompletionModal(app.completionPlan('manual', { normal: 1 }));
+  assert.equal(app.main.inert, true);
+  await app.render();
+  assert.equal(app.body.querySelector('.completion-dialog'), null);
+  assert.equal(app.main.inert, undefined);
+});
+
+test('a late pending summary cannot open a completion dialog over a different view', async () => {
+  const app = ui(); const items = papers(1);
+  let resolveSummary;
+  const pending = new Promise(resolve => { resolveSummary = resolve; });
+  let summaryRequested;
+  const summary = new Promise(resolve => { summaryRequested = resolve; });
+  app.setApi(async (url, payload) => {
+    if (url === '/api/run') return idleNativeRun();
+    if (url === '/api/pending-summary') { summaryRequested(); return pending; }
+    if (payload) return { revision: 1 };
+    return { items, total: items.length };
+  });
+  await app.paperReview(false, 'manual');
+  const save = byText(app.main, 'B 2').click();
+  await summary;
+  await app.render();
+  resolveSummary({ normal: 1 });
+  await save;
+  assert.equal(app.body.querySelector('.completion-dialog'), null);
+  assert.equal(app.main.inert, undefined);
+});
 test('delivery pages contain no demo entry points or bundled demo data', async () => {
   assert.doesNotMatch(script, /demoMode|demoPapers|demoRuleSuggestions|radar-demo|weekly-demo|体验示例|查看[^'\n]*示例|示例模式|演示内容/);
   const app = ui(); app.setApi(async (url) => {

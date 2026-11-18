@@ -14,6 +14,7 @@ let activeReview = null;
 let disposeManualRunView = () => {};
 let manualRunExpanded = false;
 let activeChannelModal = null;
+let dismissCompletionModal = null;
 let setupState = null;
 let setupStep = 0;
 const setupDraft = new Map(); // Non-secret unsaved fields only; no browser persistence.
@@ -374,20 +375,28 @@ function completionPlan(kind, counts = { normal: 0, manual: 0, rules: 0 }) {
   };
 }
 function showCompletionModal(plan) {
-  document.querySelector('.completion-backdrop')?.remove();
+  dismissCompletionModal?.();
   const previous = document.activeElement;
+  const background = [...document.body.children].map(node => [node, node.inert]);
   const backdrop = el('div', undefined, 'completion-backdrop');
   const dialog = el('section', undefined, 'completion-dialog'); dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true'); dialog.setAttribute('aria-labelledby', 'completion-title');
   const title = el('h2', plan.title); title.id = 'completion-title'; dialog.append(title, el('p', plan.body));
   if (plan.remaining?.length) { const list = el('ul', undefined, 'completion-summary'); for (const item of plan.remaining) list.append(el('li', item)); dialog.append(list); }
   const actions = el('div', undefined, 'completion-actions');
-  const close = () => { backdrop.remove(); previous?.focus?.(); };
+  const close = (restoreFocus = true) => {
+    backdrop.remove();
+    background.forEach(([node, inert]) => { node.inert = inert; });
+    dismissCompletionModal = null;
+    if (restoreFocus && previous?.isConnected) previous.focus();
+  };
+  dismissCompletionModal = () => close(false);
+  background.forEach(([node]) => { node.inert = true; });
   for (const [index, action] of plan.actions.entries()) {
     const control = button(action.label, () => { close(); navigate(action.route); });
     if (index === 0) control.className = 'primary';
     actions.append(control);
   }
-  actions.append(button(plan.actions.length ? '稍后处理' : '完成', close)); dialog.append(actions); backdrop.append(dialog); document.body.append(backdrop);
+  actions.append(button(plan.actions.length ? '稍后处理' : '完成', () => close())); dialog.append(actions); backdrop.append(dialog); document.body.append(backdrop);
   const focusable = () => [...dialog.querySelectorAll('button:not([disabled])')];
   backdrop.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') { event.preventDefault(); close(); return; }
@@ -397,6 +406,10 @@ function showCompletionModal(plan) {
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   });
   focusable()[0]?.focus?.();
+}
+async function showQueueCompletion(kind, workspace) {
+  const counts = await loadPendingSummary();
+  if (workspace.isConnected) showCompletionModal(completionPlan(kind, counts));
 }
 async function loadWeekly() {
   const data = await api('/api/weekly?offset=0&limit=200');
@@ -881,7 +894,7 @@ async function paperReview(showIntro = true, section = reviewSection) {
     catch (error) { message = error.message + ' 当前文献未前进，请重试。'; messageKind = 'error'; }
     draw(true);
     const pendingAfter = queue.items.filter((item) => item.feedbackAllowed && !(reviewSection === 'manual' ? item.manualGrade : item.feedback)).length;
-    if (saved && pendingBefore > 0 && pendingAfter === 0) showCompletionModal(completionPlan(reviewSection, await loadPendingSummary()));
+    if (saved && pendingBefore > 0 && pendingAfter === 0) await showQueueCompletion(isManual ? 'manual' : 'normal', workspace);
   };
   // Read the active queue on every key press so switching queues cannot retain
   // an old queue's key handler or submit into a hidden queue.
@@ -1009,7 +1022,7 @@ async function suggestions(showIntro = true) {
     }
     draw(true);
     const pendingAfter = rows.filter(pending).length;
-    if (saved && pendingBefore > 0 && pendingAfter === 0) showCompletionModal(completionPlan('rules', await loadPendingSummary()));
+    if (saved && pendingBefore > 0 && pendingAfter === 0) await showQueueCompletion('rules', workspace);
   };
   bindReview(workspace, 'rules', queue, draw, choose, () => editing); draw();
 }
@@ -1018,16 +1031,30 @@ function rssEditor(setting, container, changed = () => {}) {
   const list = el('div');
   const draw = () => {
     list.replaceChildren();
-    entries.forEach((entry, index) => {
+    return entries.map((entry, index) => {
       const row = el('div', undefined, 'rss-row'); const name = el('input'); name.value = entry.name; name.placeholder = '例如：期刊或机构名称'; const url = el('input'); url.type = 'url'; url.value = entry.url; url.placeholder = '例如：https://example.com/feed.xml'; const enabled = el('input'); enabled.type = 'checkbox'; enabled.checked = entry.enabled;
       const publicationTitle = el('input'); publicationTitle.value = entry.publicationTitle ?? ''; publicationTitle.maxLength = 200; publicationTitle.placeholder = '正式期刊名';
       name.oninput = () => { entry.name = name.value; }; url.oninput = () => { entry.url = url.value; }; enabled.onchange = () => { entry.enabled = enabled.checked; }; publicationTitle.oninput = () => { entry.publicationTitle = publicationTitle.value; };
       const venue = label('期刊名称 / Publication Title（可选）', publicationTitle);
       fieldNote(venue, publicationTitle, '综合来源可留空。');
-      row.append(label('Feed 名称（订阅源显示名称）', name), venue, label('RSS URL', url), label('启用', enabled), button('删除该订阅', () => { entries.splice(index, 1); draw(); changed(); })); list.append(row);
+      const remove = button('删除该订阅', () => {
+        entries.splice(index, 1);
+        const names = draw();
+        changed();
+        (names[index] || names.at(-1) || add).focus();
+      });
+      row.append(label('Feed 名称（订阅源显示名称）', name), venue, label('RSS URL', url), label('启用', enabled), remove);
+      list.append(row);
+      return name;
     });
   };
-  draw(); container.append(list, button('添加 RSS', () => { entries.push({ name: '', url: '', enabled: false }); draw(); changed(); }));
+  const add = button('添加 RSS', () => {
+    entries.push({ name: '', url: '', enabled: false });
+    const names = draw();
+    changed();
+    names.at(-1).focus();
+  });
+  draw(); container.append(list, add);
   return () => structuredClone(entries);
 }
 const settingGroupNames = { General: '运行方式', Models: '模型与 AI', Sources: '文献数据库', Search: '检索周期', RSS: 'RSS 期刊订阅', 'Ranking / Review': '评审体验', Radar: '每日雷达', Weekly: '研究简报', Integrity: '撤稿与更正监测', Runtime: '运行路径', Notifications: '邮件与提醒', Credentials: '凭据' };
@@ -1931,6 +1958,7 @@ async function render() {
   disposeManualRunView(); disposeManualRunView = () => {};
   clearCredentialInputs();
   activeChannelModal?.close(true, false);
+  dismissCompletionModal?.();
   document.body.classList.toggle('ai-settings-view', page === 'settings' && settingsGroup === 'review');
   document.body.classList.toggle('workbench-view', !(page === 'settings' && settingsGroup === 'review'));
   main.dataset.workbenchPage = page;
@@ -1989,7 +2017,7 @@ document.querySelector('#menu-toggle').addEventListener('click', () => {
     || sidebar.querySelector('[data-page]:not([disabled])'))?.focus();
 });
 window.addEventListener('keydown', event => {
-  if (event.defaultPrevented || event.key !== 'Escape' || document.querySelector('#sidebar').dataset.open !== 'true' || activeChannelModal || document.querySelector('.completion-backdrop')) return;
+  if (event.defaultPrevented || event.key !== 'Escape' || document.querySelector('#sidebar').dataset.open !== 'true' || activeChannelModal || dismissCompletionModal) return;
   event.preventDefault();
   setNavigationOpen(false);
   document.querySelector('#menu-toggle').focus();
