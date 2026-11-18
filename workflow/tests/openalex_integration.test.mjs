@@ -130,13 +130,14 @@ test('Settings and SecretService persist independently, test stored keys, and cl
 
 test('source toggle UI preserves existing PubMed/RSS and exposes masked credentials and connection status', async () => {
   const app=await fs.readFile('workflow/tools/web/static/app.js','utf8');
-  const source=app.slice(app.indexOf('function openAlexSettingUpdates'),app.indexOf('async function settings('));
-  const update=vm.runInNewContext(source+';openAlexSettingUpdates');
-  const enabled=JSON.parse(JSON.stringify(update([{id:'openalex.enabled',value:true}],{value:['pubmed_pmc','rss']})));
+  const source=app.slice(app.indexOf('function sourceSettingUpdates'),app.indexOf('function appendSourceSettings'));
+  const update=vm.runInNewContext(source+';sourceSettingUpdates');
+  const sources=[{id:'openalex'}];
+  const enabled=JSON.parse(JSON.stringify(update([{id:'openalex.enabled',value:true}],{value:['pubmed_pmc','rss']},sources)));
   assert.deepEqual(enabled[1].value,['pubmed_pmc','rss','openalex']);
-  const disabled=JSON.parse(JSON.stringify(update([{id:'openalex.enabled',value:false}],{value:['pubmed_pmc','rss','openalex']})));
+  const disabled=JSON.parse(JSON.stringify(update([{id:'openalex.enabled',value:false}],{value:['pubmed_pmc','rss','openalex']},sources)));
   assert.deepEqual(disabled[1].value,['pubmed_pmc','rss']);
-  assert.match(app,/OPENALEX_API_KEY/);assert.match(app,/\/api\/sources\/openalex\/test/);assert.match(app,/input.type = 'password'/);
+  assert.match(app,/OPENALEX_API_KEY/);assert.match(app,/id: 'openalex'.*path: 'openalex'/);assert.match(app,/\/api\/sources\/\$\{source\.path\}\/test/);assert.match(app,/input.type = 'password'/);
 });
 
 test('HTTP connection test is session/CSRF protected, fixed-target and invokes no business workflow', async t => {

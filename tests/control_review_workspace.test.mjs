@@ -14,10 +14,10 @@ import { RuleSuggestionService } from '../workflow/tools/lib/control_rule_sugges
 import { ruleSuggestionsLogPath } from '../workflow/tools/lib/screening_standards_paths.mjs';
 import { ConfigService } from '../workflow/tools/lib/control_config_service.mjs';
 import { SecretService } from '../workflow/tools/lib/control_credentials_service.mjs';
-import { loadRssSources } from '../workflow/tools/lib/literature_config.mjs';
+import { buildNcbiESearchUrl, loadOpenAlexConfig, loadPubMedPmcSearchConfig, loadRssSources } from '../workflow/tools/lib/literature_config.mjs';
 import { LocalRepository } from '../workflow/tools/local/local_repository.mjs';
 import { dedupWithDiagnostics } from '../workflow/tools/stage1/dedupe_step.mjs';
-import { fetchRssAll, testOpenAlexConnection } from '../workflow/tools/stage1/retrieval_step.mjs';
+import { fetchOpenAlex, fetchRssAll, testOpenAlexConnection } from '../workflow/tools/stage1/retrieval_step.mjs';
 
 const script = await fs.readFile(new URL('../workflow/tools/web/static/app.js', import.meta.url), 'utf8');
 const aiCapabilities = await fs.readFile(new URL('../workflow/tools/lib/ai_capabilities.cjs', import.meta.url), 'utf8');
@@ -105,7 +105,10 @@ test('OpenAlex Settings UI persists source toggles, replaces and clears secrets,
   const template = JSON.parse(await fs.readFile('config/paperecho.config.example.json', 'utf8'));
   template.schemaVersion = 6;
   template.sources = { research_domain:'biomedical', domain_options:{biomedical:{primary_sources:['pubmed_pmc'],supplemental_sources:['rss']}}, override_enabled_sources:null };
-  template.openalex = { enabled:false, query:'graphene' };
+  const openAlexQuery = 'graphene* AND "hydrogen evolution"';
+  const pubmedQuery = '"water quality"[Title/Abstract] AND lakes[MeSH Terms]';
+  template.openalex = { enabled: false, query: openAlexQuery, filters: { type: 'article', is_oa: true } };
+  template.pubmed = { query: pubmedQuery, datetype: 'pdat' };
   await fs.writeFile(path.join(root, 'config/paperecho.config.json'), JSON.stringify(template));
   const env = {}, config = new ConfigService({root,env}), secrets = new SecretService({root,env}), app = ui();
   const headers = [];
@@ -127,9 +130,10 @@ test('OpenAlex Settings UI persists source toggles, replaces and clears secrets,
   await pick('openalex').click();
   assert.equal(card().hidden, false);
   assert.equal(pick('openalex').getAttribute('aria-pressed'), 'true');
-  const [advanced, help] = card().querySelectorAll('details');
-  assert.equal(advanced.querySelector('summary').textContent, '高级检索设置');
-  assert.match(advanced.textContent, /每次请求上限/);
+  const [help] = card().querySelectorAll('details');
+  assert.equal(card().querySelectorAll('details').length, 1);
+  assert.match(card().querySelector('.feature-fields').textContent, /每页记录数.*每次请求上限.*每次分页上限/);
+  assert.doesNotMatch(card().textContent, /检索式|高级检索设置/);
   assert.equal(help.querySelector('summary').textContent, '使用说明');
   assert.match(help.textContent, /匿名访问仅能获取第一页/);
   const checkbox = card().querySelectorAll('input').find(node => node.type === 'checkbox');
@@ -144,6 +148,26 @@ test('OpenAlex Settings UI persists source toggles, replaces and clears secrets,
   assert.equal(pick('openalex').querySelector('.source-picker-dirty').hidden, true);
   assert.equal((await config.list()).find(row => row.id === 'openalex.enabled').value, true);
   assert.deepEqual((await config.list()).find(row => row.id === 'sources.override').value, ['pubmed_pmc','rss','openalex']);
+  const openAlex = loadOpenAlexConfig({ root });
+  assert.equal(openAlex.query, openAlexQuery);
+  const pubmed = new URL(buildNcbiESearchUrl(loadPubMedPmcSearchConfig({ root })));
+  assert.equal(pubmed.searchParams.get('term'), pubmedQuery);
+  assert.equal(pubmed.searchParams.get('datetype'), 'pdat');
+  assert.ok(pubmed.searchParams.get('mindate') && pubmed.searchParams.get('maxdate'));
+  const requests = [];
+  const result = await fetchOpenAlex({ ...openAlex, diagnostics_enabled: false }, {
+    fetchImpl: async url => {
+      requests.push(new URL(url));
+      return new Response(JSON.stringify({ results: [], meta: { count: 0 } }));
+    },
+  });
+  assert.equal(result.failed.length, 0);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].searchParams.get('search.exact'), openAlexQuery);
+  assert.match(requests[0].searchParams.get('filter'), /type:article.*from_publication_date:.*is_oa:true/);
+  const invalid = await fetchOpenAlex({ ...openAlex, query: 'gra*phene' }, { fetchImpl: async () => assert.fail('Invalid query reached HTTP') });
+  assert.equal(invalid.failed[0].stage, 'compiler');
+  assert.match(invalid.failed[0].error, /malformed_wildcard/);
   for (const key of ['fixture-first', 'fixture-second']) {
     const row = keyRow();
     if (row.querySelector('input').value === '' && (await secrets.list()).find(item => item.id === 'OPENALEX_API_KEY').configured) await action(row, '修改').click();
@@ -162,6 +186,7 @@ test('OpenAlex Settings UI persists source toggles, replaces and clears secrets,
   await action(card(), '保存 OpenAlex').click();
   assert.deepEqual((await config.list()).find(row => row.id === 'sources.override').value, ['pubmed_pmc','rss']);
   assert.ok(!(await fs.readFile(path.join(root, 'config/paperecho.config.json'), 'utf8')).includes('fixture-second'));
+  assert.equal(loadOpenAlexConfig({ root }).query, openAlexQuery);
   assert.doesNotMatch(app.main.textContent, /页面暂不可用/);
 });
 
@@ -251,18 +276,19 @@ test('RSS Settings preserve optional venue on repeated edits without copying Fee
   assert.match(rows[0].textContent, /Feed 名称（订阅源显示名称）.*期刊名称 \/ Publication Title（可选）/);
   const venueInput = row => row.querySelectorAll('input').find(input => input.maxLength === 200);
   assert.equal(venueInput(rows[0]).value, ''); assert.equal(venueInput(rows[1]).value, sources[1].publicationTitle);
-  await byText(app.main, '保存本组').click();
-  assert.deepEqual(Object.keys(calls[0].updates[0].value[0]).sort(), ['enabled', 'name', 'url']);
+  await byText(app.main.querySelector('[data-source-editor=rss]'), '保存本组').click();
+  assert.equal(calls.length, 0);
+  assert.deepEqual(Object.keys(sources[0]).sort(), ['enabled', 'name', 'url']);
   app.main.replaceChildren(); await app.settings('common', 'rss'); rows = app.main.querySelectorAll('.rss-row');
   const venue = venueInput(rows[0]); venue.value = 'Science Advances'; venue.oninput();
-  await byText(app.main, '保存本组').click();
+  await byText(app.main.querySelector('[data-source-editor=rss]'), '保存本组').click();
   assert.equal(sources[0].name, 'Combined research feed'); assert.equal(sources[0].publicationTitle, 'Science Advances');
   assert.equal(sources[0].url, 'https://example.org/rss?query=public');
-  assert.deepEqual(Array.from(calls[1].updates, entry => entry.id), ['rss.sources']);
+  assert.deepEqual(Array.from(calls[0].updates, entry => entry.id), ['rss.sources']);
   app.main.replaceChildren(); await app.settings('common', 'rss'); rows = app.main.querySelectorAll('.rss-row');
   assert.equal(venueInput(rows[0]).value, 'Science Advances');
   venueInput(rows[0]).value = ''; venueInput(rows[0]).oninput();
-  await byText(app.main, '保存本组').click(); assert.equal(sources[0].publicationTitle, '');
+  await byText(app.main.querySelector('[data-source-editor=rss]'), '保存本组').click(); assert.equal(sources[0].publicationTitle, '');
   assert.equal(sources[1].publicationTitle, 'Journal of Neuroinflammation');
 });
 test('Feedback and Manual cards render shared translated venue metadata and escaped text', async () => {
@@ -376,13 +402,15 @@ test('manual queue scopes history to current items and retains completed results
 });
 test('Literature shows only compact A/B/C cards and filters without feedback actions', async () => {
   const app = ui(); const items = papers(101); items[100].finalGrade = 'D';
+  items[1].source = '';
   items[0].abstract = '不应显示的摘要'; items[0].reviewReason = '不应显示的复审依据';
   app.setApi(async () => ({ total: items.length, runId: 'fixture', items })); await app.weekly();
   assert.equal(app.main.querySelectorAll('article').length, 50);
   assert.match(app.main.textContent, /本次运行.*共 100 篇/);
   const summary = app.main.querySelector('.run-summary');
   assert.equal(app.main.children[app.main.children.indexOf(summary) + 1], app.main.querySelector('.grade-filters'));
-  assert.match(app.main.textContent, /A级 34 · B级 33 · C级 33/);
+  assert.deepEqual(summary.querySelector('.run-grades').querySelectorAll('li').map(node => node.textContent), ['A级 34', 'B级 33', 'C级 33']);
+  assert.deepEqual(summary.querySelector('.run-sources').querySelectorAll('li').map(node => node.textContent), ['PubMed 99', '来源未标注 1']);
   assert.doesNotMatch(app.main.textContent, /去反馈|前往论文反馈|保存反馈|升级 1|D级|不应显示的摘要|不应显示的复审依据|作者：|Zotero：/);
   assert.ok(app.main.textContent.indexOf(items[0].title) < app.main.textContent.indexOf(items[0].translatedTitle));
   assert.match(app.main.querySelector('section').className, /document-column/);
@@ -716,7 +744,8 @@ test('Settings separates databases and RSS, colocates review toggles and preserv
   ];
   app.setApi(async (url, value) => { if (url === '/api/credentials') return [{ id: 'TITLE_TRANSLATION_API_KEY', configured: false, writable: true, storageClass: 'unconfigured' }, { id: 'PREFERENCE_LEARNING_API_KEY', configured: true, writable: true, storageClass: 'local-managed' }]; if (!value) return settings; calls.push(value); return { saved: true }; });
   await app.settings(); assert.doesNotMatch(app.main.textContent, /研究领域|required 检索词|pubmed 检索式/);
-  assert.ok(byText(app.main, '文献数据库')); assert.ok(byText(app.main, 'RSS 订阅')); assert.ok(byText(app.main, '检索周期'));
+  assert.equal(app.main.querySelectorAll('.source-picker').length, 1);
+  assert.equal(app.main.querySelectorAll('.tertiary-nav').length, 0);
   const sourceSection = app.main.querySelector('[data-source-editor="selection"]');
   assert.equal(sourceSection.querySelectorAll('input').filter((node) => node.type === 'checkbox').length, 3);
   assert.doesNotMatch(sourceSection.textContent, /RSS 订阅/);
@@ -726,9 +755,15 @@ test('Settings separates databases and RSS, colocates review toggles and preserv
   assert.match(sourceSection.querySelector('.group-save').className, /section-actions/);
   await byText(sourceSection, '保存本组').click(); assert.equal(JSON.stringify(calls[0].updates), JSON.stringify([{ id: 'sources.override', value: ['rss', 'pubmed_pmc'] }, { id: 'openalex.enabled', value: false }]));
   calls.length = 0; app.main.replaceChildren(); await app.settings('common', 'rss');
-  const rssSections = app.main.querySelectorAll('.settings-section'); assert.match(app.main.textContent, /RSS 订阅状态.*RSS 期刊订阅/);
-  assert.equal(rssSections[0].querySelectorAll('input').filter((node) => node.type === 'checkbox').length, 1); assert.match(rssSections[0].textContent, /启用 RSS 期刊订阅/);
-  assert.equal(rssSections[1].querySelectorAll('.rss-row').length, 1);
+  const rssPanel = app.main.querySelector('[data-source-editor="rss"]');
+  assert.equal(rssPanel.hidden, false);
+  assert.match(rssPanel.textContent, /RSS 订阅状态.*启用 RSS 期刊订阅/);
+  assert.equal(rssPanel.querySelectorAll('.rss-row').length, 1);
+  assert.equal(app.main.querySelector('[data-source-editor="selection"]').hidden, true);
+  app.main.replaceChildren(); await app.settings('common', 'period');
+  const pubmedPanel = app.main.querySelector('[data-source-editor="pubmed_pmc"]');
+  assert.equal(pubmedPanel.hidden, false);
+  assert.match(pubmedPanel.textContent, /PubMed \/ PMC 检索天数/);
   app.main.replaceChildren(); await app.settings('review', 'translation');
   const modelSection = app.main.querySelector('.ai-toggles');
   const serviceSection = app.main.querySelector('.ai-service');

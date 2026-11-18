@@ -138,7 +138,7 @@ test('sidebar owns L1 and L2 navigation while workspace owns L3 tabs', () => {
   for (const route of ['feedback/rating/normal', 'feedback/research', 'feedback/rules', 'settings/general/databases', 'settings/models/ai', 'settings/runtime/path', 'settings/automation/radar', 'settings/connections/notifications']) assert.match(html, new RegExp(`data-nav-route="${route}"`));
   assert.match(app, /function tertiaryNav/); assert.match(app, /feedback\/rating\/\$\{key\}/); assert.match(app, /function parseRoute/);
   assert.match(app, /\['databases', '文献数据库'/); assert.match(app, /\['rss', 'RSS 订阅'/); assert.match(app, /\['period', '检索周期'/);
-  assert.match(app, /settingsView === 'rss' \? 'RSS 订阅状态'/);
+  assert.match(app, /optionScope === 'rss' \? 'RSS 订阅状态'/);
   assert.doesNotMatch(app, /className = 'settings-nav'/);
 });
 
@@ -211,7 +211,7 @@ test('Settings exposes product controls while hiding internal LLM request batchi
   assert.match(app, /\[\.\.\.input\.querySelectorAll\('input'\)\]\.filter/);
   assert.match(css, /\.source-options label:has\(input:checked\)/);
   assert.match(css, /\.source-options label:has\(input:focus-visible\)/);
-  assert.match(app, /featureToggleIds/); assert.match(app, /container\.dataset\.featureCollapsed/); assert.match(app, /row\.hidden = !expanded/); assert.match(app, /input\.placeholder = settingPlaceholder/);
+  assert.match(app, /featureToggleIds/); assert.doesNotMatch(app, /featureCollapsed|高级检索设置/); assert.match(app, /field\.row\.hidden = trigger\.read/); assert.match(app, /input\.placeholder = settingPlaceholder/);
   assert.match(app, /async function appendAiService/); assert.match(app, /id: 'ai\.enabled', value: true/); assert.match(app, /preference\.enabled/); assert.doesNotMatch(app, /\['rating', '评级设置'/);
   assert.match(app, /translation\.enabled/); assert.match(app, /const updates = values\.map/); assert.match(app, /sourceSettingUpdates/); assert.doesNotMatch(app, /查看完整设置示例|renderAdvancedSettingsDemo|advanced-demo/);
   assert.doesNotMatch(app, /input\.disabled = true; row\.append\(label\(setting\.description, input\)/);
