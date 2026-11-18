@@ -113,7 +113,9 @@ function taskCard(plan) {
   const copy = el('div', undefined, 'plan-copy');
   copy.append(el('h3', '今日任务')); card.append(copy);
   if (issue) {
-    copy.append(el('p', issue[0], 'plan-headline'), el('p', issue[1], 'meta'), button(issue[3], () => navigate(issue[2])));
+    const action = button(issue[3], () => navigate(issue[2]));
+    if (plan.status === 'unsupported' || plan.currentRun?.state === 'unconfirmed') action.className = 'primary';
+    copy.append(el('p', issue[0], 'plan-headline'), el('p', issue[1], 'meta'), action);
     return card;
   }
   if (!plan.weekly.lastSuccessfulPlannedSlot && !plan.currentRun) copy.append(el('p', '尚未建立研究简报周期', 'plan-headline'), el('p', '首次计划任务将生成研究简报。', 'meta'));
@@ -128,7 +130,15 @@ function taskCard(plan) {
   return card;
 }
 function keyboardHelp(title, rows, note = '在输入框中输入文字时，快捷键会自动暂停。') {
-  const card = el('details', undefined, 'keyboard-help review-shortcuts'); card.append(el('summary', title));
+  const card = el('details', undefined, 'keyboard-help review-shortcuts');
+  card.open = window.matchMedia?.('(min-width: 1000px)').matches === true;
+  card.append(el('summary', title));
+  card.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !card.open) return;
+    card.open = false;
+    card.querySelector('summary').focus();
+    event.stopPropagation();
+  });
   const list = el('dl');
   for (const [key, description] of rows) { const item = el('div'); const term = el('dt'); term.append(el('kbd', key)); item.append(term, el('dd', description)); list.append(item); }
   card.append(list, el('p', note, 'keyboard-note')); return card;
@@ -183,7 +193,12 @@ async function appendAiService(container, data, refreshModel, credentials) {
   const grid = el('div', undefined, 'ai-grid');
   grid.setAttribute('role', 'group'); grid.setAttribute('aria-label', '服务与模型');
   section.append(grid);
-  const provider = select([['compatible', 'OpenAI 兼容服务'], ['openai', 'OpenAI'], ['anthropic', 'Anthropic']], value('ai.provider') || 'compatible');
+  const providers = [['compatible', 'OpenAI 兼容服务'], ['openai', 'OpenAI'], ['anthropic', 'Anthropic']];
+  const defaults = { compatible: '', openai: 'https://api.openai.com/v1', anthropic: 'https://api.anthropic.com/v1' };
+  let saved = { provider: value('ai.provider') || 'compatible', endpoint: value('ai.endpoint') || '', model: value('ai.model') || '' };
+  let selected = saved.provider, saving = false, credentialBusy = false;
+  const drafts = new Map();
+  const provider = select(providers, selected);
   const endpoint = el('input'); endpoint.type = 'url'; endpoint.required = true; endpoint.value = value('ai.endpoint') || '';
   const model = el('input'); model.required = true; model.value = value('ai.model') || '';
   for (const [key, title, input] of [['provider', '服务提供商', provider], ['model', '模型', model], ['endpoint', 'API 地址', endpoint]]) {
@@ -192,38 +207,89 @@ async function appendAiService(container, data, refreshModel, credentials) {
   const shared = credentials.find(row => row.id === 'PAPERECHO_MODEL_API_KEY');
   const credential = el('section', undefined, 'ai-credentials');
   credential.setAttribute('aria-label', '服务凭据');
-  const keyRow = shared && appendCredentialEditor(credential, shared, async () => { await refreshModel(); sync(); }, { compact: true });
+  const keyRow = shared && appendCredentialEditor(credential, shared, async () => { await refreshModel(); sync(); }, { compact: true,
+    canUpdate: () => !saving && savedBinding(),
+    onBusyChange: busy => { credentialBusy = busy; },
+  });
   const keyHint = el('p', '', 'meta ai-key-hint');
-  if (keyRow) { credential.append(keyHint); section.append(credential); }
+  if (keyRow) section.append(credential, keyHint);
   const state = el('p', '', 'meta'); state.setAttribute('role', 'status');
+  const savedBinding = () => selected === saved.provider && endpoint.value.trim() === saved.endpoint;
   const sync = () => {
-    keyHint.textContent = shared?.configured && !shared?.effectiveConfigured ? 'API Key 与当前服务不匹配，请重新配置。' : '';
+    if (!keyRow) return;
+    const bound = savedBinding();
+    credential.hidden = !bound;
+    credential.inert = saving;
+    keyHint.textContent = !bound ? '保存服务配置后可管理该服务的 API Key。'
+      : shared?.configured && !shared?.effectiveConfigured ? 'API Key 与当前服务不匹配，请重新配置。' : '';
   };
-  for (const input of [provider, model]) input.addEventListener('input', sync);
-  provider.addEventListener('change', () => { if (!endpoint.value || /api\.(openai|anthropic)\.com/.test(endpoint.value)) endpoint.value = provider.value === 'anthropic' ? 'https://api.anthropic.com/v1' : provider.value === 'openai' ? 'https://api.openai.com/v1' : ''; sync(); });
+  const updateOptions = () => {
+    for (const option of provider.children) {
+      const name = providers.find(([id]) => id === option.value)[1];
+      option.textContent = `${name}${drafts.get(option.value)?.changed ? ' · 有未保存修改' : ''}`;
+    }
+  };
+  provider.addEventListener('change', () => {
+    if (provider.value === selected) return;
+    const original = selected === saved.provider ? saved : { endpoint: defaults[selected], model: '' };
+    drafts.set(selected, { endpoint: endpoint.value, model: model.value, changed: endpoint.value !== original.endpoint || model.value !== original.model });
+    selected = provider.value;
+    const draft = drafts.get(selected) || (selected === saved.provider ? saved : { endpoint: defaults[selected], model: '' });
+    endpoint.value = draft.endpoint; model.value = draft.model;
+    state.textContent = draft.changed || selected !== saved.provider ? '编辑中，尚未保存。' : '';
+    testState.textContent = '';
+    updateOptions(); sync();
+  });
   section.addEventListener('paperecho:preview-key-saved', async () => { await refreshModel(); keyRow?.refreshCredential?.(); sync(); });
   const fields = () => ({ api_version: value('ai.api_version') || '2023-06-01', provider: provider.value, endpoint: endpoint.value.trim(), model: model.value.trim() });
   const validate = () => {
     if (!endpoint.checkValidity()) throw Object.assign(new Error('请输入有效的 API 地址。'), { field: endpoint });
     if (!model.value.trim()) throw Object.assign(new Error('请输入模型名称。'), { field: model });
   };
-  section.addEventListener('input', () => { state.textContent = '编辑中，尚未保存。'; });
+  for (const input of [endpoint, model]) input.addEventListener('input', () => { state.textContent = '编辑中，尚未保存。'; testState.textContent = ''; sync(); });
   const testState = el('p', '', 'meta'); testState.setAttribute('role', 'status');
   const actions = el('div', undefined, 'actions ai-service-actions');
   actions.append(button('测试连接', async () => {
     validate(); testState.textContent = '正在验证模型调用（可能产生少量费用）…';
-    const keyInput = keyRow?.querySelector('input[type=password]');
+    const keyInput = !credential.hidden ? keyRow?.querySelector('input[type=password]') : null;
+    const request = fields();
+    const sameDraft = () => Object.entries(request).every(([key, value]) => fields()[key] === value);
     let result;
-    try { result = await api('/api/ai/test', { ...fields(), ...(keyInput?.value ? { apiKey: keyInput.value } : {}) }); }
-    catch (error) { testState.textContent = '测试未完成，请检查本地服务后重试。'; throw error; }
+    try { result = await api('/api/ai/test', { ...request, ...(keyInput?.value ? { apiKey: keyInput.value } : {}) }); }
+    catch (error) {
+      if (!sameDraft()) return;
+      testState.textContent = '测试未完成，请检查本地服务后重试。';
+      throw error;
+    }
+    if (!sameDraft()) return;
     testState.textContent = ({ preview: '模拟预览：未联网，未验证真实 API。', reachable: '服务已响应，但未确认模型能返回有效结果。', callable: '连接成功，认证与模型调用已通过。', authentication: '认证失败，请检查 API Key。', model_or_address: '模型或 API 地址不存在，请检查模型名称、权限和接口路径。', model: '模型不可用，请检查模型名称或权限。', address: 'API 地址无效。', protocol: '服务响应不完整或协议不匹配，未确认调用成功。', network: '网络故障或请求超时，未确认模型可调用。', configuration: '配置不完整或模型参数不受支持。', limited: '服务限流或额度不足，未确认模型可调用。' })[result.status] || '结果未知，请稍后重试。';
   }));
   actions.append(button('保存 AI 配置', async () => {
+    if (credentialBusy) throw new Error('密钥操作进行中，请完成后再保存服务配置。');
     validate(); state.textContent = '正在保存…';
-    const updates = Object.entries(fields()).map(([key, v]) => ({ id: `ai.${key}`, value: v })); updates.push({ id: 'ai.enabled', value: true });
-    let saved = false;
-    try { await api('/api/settings', { updates }, { announce: false }); saved = true; await refreshModel(); keyRow?.refreshCredential?.(); sync(); state.textContent = diagnosticState === 'current' ? '已保存，诊断已更新。' : '已保存，诊断结果待确认。'; }
-    catch (error) { state.textContent = saved ? '已保存，页面状态待确认。' : '保存失败，请重试。'; if (!saved) throw error; }
+    const submitted = fields();
+    const updates = Object.entries(submitted).map(([key, value]) => ({ id: `ai.${key}`, value }));
+    updates.push({ id: 'ai.enabled', value: true });
+    const previousBinding = savedBinding();
+    saving = true;
+    for (const input of [provider, endpoint, model]) input.disabled = true;
+    sync();
+    let persisted = false;
+    try {
+      await api('/api/settings', { updates }, { announce: false });
+      persisted = true;
+      if (!previousBinding) clearCredentialInputs(credential);
+      saved = submitted; drafts.delete(saved.provider); updateOptions();
+      await refreshModel(); keyRow?.refreshCredential?.();
+      state.textContent = diagnosticState === 'current' ? '已保存，诊断已更新。' : '已保存，诊断结果待确认。';
+    } catch (error) {
+      state.textContent = persisted ? '已保存，页面状态待确认。' : '保存失败，请重试。';
+      if (!persisted) throw error;
+    } finally {
+      saving = false;
+      for (const input of [provider, endpoint, model]) input.disabled = false;
+      sync();
+    }
   }));
   actions.lastElementChild.classList.add('primary');
   const footer = el('footer', undefined, 'ai-form-footer');
@@ -350,22 +416,64 @@ function gradeEvidence(item) {
   return grades;
 }
 async function home() {
-  const [status, schedule, weeklyData] = await Promise.all([api('/api/status'), api('/api/schedule-status'), loadWeekly()]); const visibleWeekly = displayablePapers(weeklyData.items); const grades = gradeCounts(visibleWeekly);
+  const [status, schedule, weekly] = await Promise.all([api('/api/status'), api('/api/schedule-status'), loadWeekly()]);
+  const items = displayablePapers(weekly.items);
+  const grades = gradeCounts(items);
   main.append(pageIntro('研究工作空间'));
-  const planCard = taskCard(schedule); main.append(planCard);
-  planCard.append(manualRunView());
-  const actions = el('div', undefined, 'actions quick-links page-toolbar'); const review = button('开始文献评级', () => navigate('feedback/rating/normal')); review.className = 'primary'; actions.append(review, button('提交研究方向反馈', () => navigate('feedback/research'))); planCard.append(actions);
-  const grid = el('div', undefined, 'grid page-summary');
-  const date = (value) => value ? new Date(value).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }) : '暂无记录';
-  for (const [name, value] of [['最近研究简报', date(status.lastWeekly)], ['最近每日雷达', date(status.lastRadar)], ['本次文献数量', visibleWeekly.length], ['待确认规则建议', status.pendingSuggestions ?? '暂无统计']]) {
-    const card = el('section', undefined, 'card'); card.append(el('h3', name), el('p', String(value), 'metric')); grid.append(card);
+  const task = taskCard(schedule);
+  task.append(manualRunView(schedule));
+  main.append(task);
+
+  const pending = el('section', undefined, 'home-section home-pending');
+  pending.append(el('h3', '待你处理'));
+  const work = el('ul', undefined, 'home-task-list');
+  for (const [label, count, unit, route, actionLabel] of [
+    ['文献反馈', pendingPaperCounts(weekly.items).normal, '篇', 'feedback/rating/normal', '开始文献评级'],
+    ['人工复核', status.needsReview, '篇', 'feedback/rating/manual', '前往人工复核'],
+    ['规则建议', status.pendingSuggestions, '条', 'feedback/rules', '前往规则建议'],
+  ]) {
+    if (!(count > 0)) continue;
+    const row = el('li');
+    const action = button('', () => navigate(route)); action.className = 'home-task-action';
+    action.setAttribute('aria-label', `${actionLabel}，待处理 ${count} ${unit}`);
+    action.append(el('strong', label), el('span', `${count} ${unit}`, 'home-task-count'), el('span', actionLabel, 'home-task-label'));
+    row.append(action);
+    work.append(row);
   }
-  const summary = el('p', undefined, 'overview-summary');
-  const pending = pendingPaperCounts(weeklyData.items).normal;
-  summary.append(el('span', `A级 ${grades.A} · B级 ${grades.B} · C级 ${grades.C}`), el('strong', `待处理反馈 ${pending}`));
-  main.append(grid, summary);
-  const strip = el('div', undefined, 'summary-strip page-summary'); strip.append(el('p', `最近运行：${status.lastRun?.status === 'completed' ? '已完成' : status.lastRun?.status === 'failed' ? '未完成，请检查运行报告' : '暂无可靠状态'}`), el('p', `需人工复核：${status.needsReview ?? '暂无统计'}`)); main.append(strip);
-  if (status.integrity) main.append(el('p', `完整性提醒：新撤稿 ${status.integrity.newlyConfirmedRetractions ?? 0} · 更正 ${status.integrity.newCorrections ?? 0} · 关注声明 ${status.integrity.newExpressionsOfConcern ?? 0}`, 'meta'));
+  if (work.children.length) pending.append(work);
+  else pending.append(el('p', status.needsReview == null || status.pendingSuggestions == null ? '暂无可确认的待办。' : '当前没有待处理事项。', 'meta'));
+  const research = el('div', undefined, 'home-research');
+  research.append(el('span', '研究方向有变化？'), button('提交研究方向反馈', () => navigate('feedback/research')));
+  pending.append(research);
+  main.append(pending);
+
+  const results = el('section', undefined, 'home-section home-results');
+  results.append(el('h3', '最近成果'));
+  const date = (value) => Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai' }).format(new Date(value)) : '时间待确认';
+  const facts = el('dl', undefined, 'home-result-facts');
+  const fact = (label, value) => { const row = el('div'); row.append(el('dt', label), el('dd', value)); facts.append(row); };
+  if (status.lastRun) {
+    const labels = { completed: '已完成', failed: '未完成，请检查运行报告', interrupted: '运行中断，请检查运行报告', running: '运行中' };
+    fact('最近一次记录', labels[status.lastRun.status] || '状态待确认，请查看运行报告');
+  }
+  if (status.lastWeekly) fact('研究简报（北京时间）', date(status.lastWeekly));
+  if (status.lastRadar) fact('每日雷达（北京时间）', date(status.lastRadar));
+  if (facts.children.length) results.append(facts);
+  else results.append(el('p', '暂无运行记录。', 'meta'));
+  if (items.length) {
+    const summary = el('div', undefined, 'home-literature');
+    summary.append(el('strong', `本次文献 ${items.length} 篇`), el('span', `A ${grades.A} · B ${grades.B} · C ${grades.C}`, 'meta'), button('查看文献', () => navigate('weekly')));
+    results.append(summary);
+  }
+  if (status.integrity) {
+    const { newlyConfirmedRetractions = 0, newCorrections = 0, newExpressionsOfConcern = 0 } = status.integrity;
+    if (newlyConfirmedRetractions || newCorrections || newExpressionsOfConcern) {
+      const alert = el('p', `完整性提醒：新撤稿 ${newlyConfirmedRetractions} · 更正 ${newCorrections} · 关注声明 ${newExpressionsOfConcern}`, 'plan-alert');
+      alert.setAttribute('role', 'status');
+      results.append(alert);
+    }
+  }
+  main.append(results);
 }
 // Preview and real execution use separate controllers with the same view.
 function workflowPreview() {
@@ -393,26 +501,30 @@ function liveRunController() {
     },
   };
 }
-function manualRunView() {
+function manualRunView(plan) {
   const preview = workflowPreview();
   const controller = preview || liveRunController();
+  const allowed = Boolean(preview) || ['desktop', 'web'].includes(plan.runtimePath);
+  const unconfirmed = plan.currentRun?.state === 'unconfirmed';
   let previousStatus;
   const view = el('section', undefined, 'manual-run-entry');
   const heading = el('div', undefined, 'manual-run-heading');
   const copy = el('div'); const stateText = el('p', undefined, 'manual-run-state'); stateText.setAttribute('role', 'status');
   const description = el('p', preview ? '模拟演示，不执行真实业务。' : '运行可能调用 AI、生成文件并写入 Zotero。关闭本地服务可能中断任务。', 'meta');
-  copy.append(el('h3', '工作流运行'), stateText, description);
+  const phase = el('p', '', 'meta manual-run-phase');
+  copy.append(el('h3', preview ? '工作流运行' : '手动运行'), stateText, phase);
+  if (allowed && !unconfirmed) copy.append(description);
   const actions = el('div', undefined, 'actions manual-run-actions');
   const start = button('立即运行', async () => { manualRunExpanded = true; syncExpanded(); await controller.start(); }); start.className = 'primary';
-  start.syncDisabled = () => { start.disabled = ['running', 'unknown'].includes(controller.snapshot().status); };
+  start.syncDisabled = () => { start.disabled = !allowed || unconfirmed || ['running', 'unknown'].includes(controller.snapshot().status); };
   const toggle = button('展开详情', () => { manualRunExpanded = !manualRunExpanded; syncExpanded(); });
-  actions.append(start, toggle); heading.append(copy, actions); view.append(heading);
+  if (allowed && !unconfirmed) actions.append(start);
+  actions.append(toggle); heading.append(copy, actions); view.append(heading);
   const labels = { idle: '未运行', running: '运行中', success: '成功', failed: '失败', unknown: '状态未知' };
   const recent = el('span', undefined, 'meta'); view.append(recent);
   const detail = el('div', undefined, 'manual-run-details'); detail.id = 'manual-run-detail'; view.append(detail);
   toggle.setAttribute('aria-controls', detail.id);
-  const syncExpanded = () => { detail.hidden = !manualRunExpanded; toggle.textContent = manualRunExpanded ? '收起详情' : '展开详情'; toggle.setAttribute('aria-expanded', String(manualRunExpanded)); followUp.hidden = !manualRunExpanded; };
-  const followUp = el('p', '后续操作', 'meta manual-run-follow-up'); view.append(followUp);
+  const syncExpanded = () => { detail.hidden = !manualRunExpanded; toggle.textContent = manualRunExpanded ? '收起详情' : '展开详情'; toggle.setAttribute('aria-expanded', String(manualRunExpanded)); };
   const facts = el('dl', undefined, 'manual-run-facts'); const values = {};
   {
     for (const [key, title] of [['elapsed', '已运行耗时'], ['startedAt', '开始时间'], ['endedAt', '结束时间']]) { const pair = el('div'); values[key] = el('dd', '—'); pair.append(el('dt', title), values[key]); facts.append(pair); }
@@ -429,17 +541,21 @@ function manualRunView() {
       const row = el('li'); const marker = el('span', String(i + 1), 'manual-stage-marker'); const body = el('div');
       const status = el('span', undefined, 'manual-stage-status'); body.append(el('strong', stage.name), el('p', stage.description, 'meta')); row.append(marker, body, status); stages.append(row); stageRows.push({ row, marker, status });
     }
-    detail.append(stages, error, output);
+    detail.append(stages, output);
+    view.append(error);
   }
   const time = value => value ? new Date(value).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '—';
   const refresh = () => {
     const state = controller.snapshot(); start.syncDisabled();
     if (!preview && state.status === 'running' && previousStatus !== 'running') manualRunExpanded = true;
     previousStatus = state.status;
-    stateText.textContent = `${labels[state.status] || '状态未知'}${preview ? ' · 模拟运行' : state.runId ? ' · ' + state.runId : ''}`;
+    stateText.textContent = state.status === 'idle' && !preview ? allowed ? '当前空闲' : '当前路径不可手动运行' : `${labels[state.status] || '状态未知'}${preview ? ' · 模拟运行' : ''}`;
+    phase.textContent = state.status === 'running' ? state.phase || '正在执行，请稍候。' : '';
+    phase.hidden = !phase.textContent;
+    toggle.hidden = !allowed && state.status === 'idle' && !state.startedAt;
     view.dataset.state = state?.status || 'unavailable';
-    recent.textContent = state?.startedAt ? `最近${preview ? '模拟' : ''}运行：${time(state.startedAt)} · ${labels[state.status]}` : '';
-    followUp.hidden = !manualRunExpanded; syncExpanded();
+    recent.textContent = state?.startedAt ? `最近${preview ? '模拟' : '手动'}运行：${time(state.startedAt)}` : '';
+    syncExpanded();
     values.elapsed.textContent = state.startedAt && Number.isFinite(state.elapsed) ? `${Math.floor(state.elapsed / 60)} 分 ${state.elapsed % 60} 秒` : '—'; values.startedAt.textContent = time(state.startedAt); values.endedAt.textContent = time(state.endedAt);
     current.textContent = state.status === 'idle' ? '尚未开始' : `${state.status === 'failed' ? '失败阶段' : '当前阶段'}：${state.phase || state.stages[state.current]?.name || '尚未确认'}`;
     progress.hidden = !preview;
@@ -662,6 +778,21 @@ function bindReview(workspace, mode, queue, draw, choose, isEditing = () => fals
     else choose(action);
   });
 }
+function reviewColumns(workspace, ...cards) {
+  const layout = el('div', undefined, 'review-columns');
+  const aside = el('aside', undefined, 'review-context');
+  aside.setAttribute('aria-label', '审阅辅助信息');
+  aside.append(...cards);
+  layout.append(workspace, aside);
+  main.append(layout);
+}
+function reviewProgress(title, guidance) {
+  const section = el('section', undefined, 'review-progress-card');
+  const progress = el('p', '', 'queue-progress');
+  progress.setAttribute('role', 'status');
+  section.append(el('h4', title), progress, el('p', guidance, 'meta'));
+  return { section, progress };
+}
 async function paperReview(showIntro = true, section = reviewSection) {
   reviewSection = ['normal', 'manual'].includes(section) ? section : 'normal';
   const data = await loadWeekly();
@@ -676,24 +807,25 @@ async function paperReview(showIntro = true, section = reviewSection) {
     manual: data.items.filter((item) => (item.reviewScopeBucket === undefined ? item.manualReviewPending : item.reviewScopeBucket === 'manual') && item.feedbackAllowed),
   };
   const queues = Object.fromEntries(Object.entries(groups).map(([key, items]) => [key, createReviewQueue(items, (item) => Boolean(key === 'manual' ? item.manualGrade : item.feedback), (item) => item.feedbackAllowed)]));
-  const toolbar = el('div', undefined, 'review-toolbar');
-  toolbar.append(tabs);
-  if (queues[reviewSection].items.length) {
-    const shortcuts = reviewSection === 'manual'
-      ? [['1', '评为 A 级'], ['2', '评为 B 级'], ['3', '评为 C 级'], ['4', '评为 D 级'], ['↑', '返回上一篇'], ['↓', '前往下一篇']]
-      : [['1', '升级当前文献'], ['2', '保持当前评级'], ['3', '降低当前评级'], ['4', '排除当前文献'], ['↑', '返回上一篇'], ['↓', '前往下一篇']];
-    toolbar.append(keyboardHelp('数字键快速审阅', shortcuts, '可使用主键盘或小键盘数字键。在输入框中输入时快捷键会暂停。'));
-  }
-  main.append(toolbar, workspace);
+  main.append(tabs);
+  const isManual = reviewSection === 'manual';
+  const { section: progressCard, progress } = reviewProgress(
+    isManual ? '人工复核进度' : '文献评级进度',
+    isManual ? '核对规则评级与语义评级后，选择你确认的等级。' : '用升级、不变、降级或排除反馈校准推荐。',
+  );
+  const shortcuts = isManual
+    ? [['1', '评为 A 级'], ['2', '评为 B 级'], ['3', '评为 C 级'], ['4', '评为 D 级'], ['↑', '返回上一篇'], ['↓', '前往下一篇']]
+    : [['1', '升级当前文献'], ['2', '保持当前评级'], ['3', '降低当前评级'], ['4', '排除当前文献'], ['↑', '返回上一篇'], ['↓', '前往下一篇']];
+  reviewColumns(workspace, progressCard, keyboardHelp('数字键快速审阅', shortcuts, '可使用主键盘或小键盘数字键。在输入框中输入时快捷键会暂停。'));
   let queue = queues[reviewSection]; let message = ''; let messageKind = 'success';
   const draw = (focus = false) => {
     queue = queues[reviewSection]; tabs.replaceChildren(); workspace.replaceChildren();
     for (const [key, title] of [['normal', '常规文献'], ['manual', '人工复核']]) { const tab = button(title, () => navigate(`feedback/rating/${key}`)); tab.disabled = queue.busy; tab.setAttribute('aria-current', reviewSection === key ? 'page' : 'false'); tabs.append(tab); }
     activeReview = { workspace, queue };
-    if (!queue.items.length) { workspace.append(el('p', '此队列暂无文献。', 'empty-state')); return; }
     const processed = queue.items.filter((item) => reviewSection === 'manual' ? item.manualGrade : item.feedback).length;
     const manual = reviewSection === 'manual';
-    workspace.append(el('p', `${manual ? '本次已处理' : '已处理'} ${processed} / 共 ${queue.items.length} · 待处理 ${queue.items.length - processed}`, 'queue-progress'));
+    progress.textContent = `${manual ? '本次已处理' : '已处理'} ${processed} / 共 ${queue.items.length} · 待处理 ${queue.items.length - processed}`;
+    if (!queue.items.length) { workspace.append(el('p', '此队列暂无文献。', 'empty-state')); return; }
     if (message) { const receipt = el('p', message, `queue-receipt ${messageKind}`); receipt.setAttribute('role', 'status'); workspace.append(receipt); }
     if (processed === queue.items.length) workspace.append(el('p', manual ? '本轮人工复核已完成。可用上 / 下一篇回看并修改已确认等级。' : '本队列已完成。可用上 / 下一篇回看并修改已记录反馈。', 'completion'));
     const item = queue.items[queue.index]; const card = el('article', undefined, 'focused-card paper-card'); paperHeading(card, item, { showGrade: false });
@@ -763,7 +895,7 @@ async function research(showIntro = true) {
     } catch (error) { receipt.textContent = '提交未完成，输入已保留。'; throw error; } finally { input.disabled = false; }
   }); submit.className = 'primary';
   form.append(label('你的评价', input), el('p', '生成的建议会先进入人工确认，不会直接修改正式规则。', 'meta'), submit, receipt); const viewRules = button('查看规则建议', () => navigate('feedback/rules')); viewRules.hidden = true; form.append(viewRules);
-  main.append(form);
+  reviewColumns(form, contextCard('提交后会发生什么', ['反馈立即保存。', '下次每日雷达或研究简报成功后，建议进入规则审核。接受前不会修改正式规则。']));
 }
 async function suggestions(showIntro = true) {
   if (showIntro) main.append(pageIntro('规则建议审阅'));
@@ -787,13 +919,16 @@ async function suggestions(showIntro = true) {
   const queue = createReviewQueue(rows, (item) => !pending(item), pending);
   let editing = false; let draft = ''; let message = ''; let messageKind = 'success';
   const workspace = el('section', undefined, 'review-workspace page-content document-column'); workspace.tabIndex = -1; workspace.setAttribute('aria-label', '规则建议审阅工作区');
-  const toolbar = el('div', undefined, 'review-toolbar');
-  toolbar.append(keyboardHelp('数字键快速处理', [['1', '接受当前建议'], ['2', '拒绝当前建议'], ['3', '修改当前建议'], ['↑', '返回上一条'], ['↓', '前往下一条']], '编辑建议时快捷键会暂停。'));
-  main.append(toolbar, workspace);
+  const { section: progressCard, progress } = reviewProgress('建议进度', '接受成功后立即写入正式规则，下次运行会读取。');
+  const risk = el('p', '', 'meta'); progressCard.append(risk);
+  reviewColumns(workspace, progressCard, keyboardHelp('数字键快速处理', [['1', '接受当前建议'], ['2', '拒绝当前建议'], ['3', '修改当前建议'], ['↑', '返回上一条'], ['↓', '前往下一条']], '编辑建议时快捷键会暂停。'));
   const draw = (focus = false) => {
     workspace.replaceChildren();
     const item = rows[queue.index]; const id = idOf(item); const receipt = decisionReceipts.get(id);
-    workspace.append(el('p', `本次已处理 ${rows.length - pendingRuleCount(rows)} / 共 ${rows.length} · 待处理 ${pendingRuleCount(rows)}`, 'queue-progress'));
+    const remaining = pendingRuleCount(rows);
+    progress.textContent = `本次已处理 ${rows.length - remaining} / 共 ${rows.length} · 待处理 ${remaining}`;
+    risk.textContent = `当前风险：${riskLabels[item.risk_level] || '待核对'}`;
+    risk.classList.toggle('warning', item.risk_level === 'high');
     if (message) { const state = el('p', message, `queue-receipt ${messageKind}`); state.setAttribute('role', 'status'); workspace.append(state); }
     const card = el('article', undefined, 'focused-card rule-card');
     const badges = el('div', undefined, 'badge-row'); badges.append(el('span', statusLabels[item.status] || '状态未提供', 'badge'), el('span', `风险：${riskLabels[item.risk_level] || '待核对'}`, item.risk_level === 'high' ? 'badge warning' : 'badge'));
@@ -930,7 +1065,7 @@ function settingValue(setting, input) {
   if (['integer', 'number'].includes(setting.type)) return Number(input.value);
   return input.value;
 }
-function appendCredentialEditor(section, item, onStatusChange = () => {}, { compact = false } = {}) {
+function appendCredentialEditor(section, item, onStatusChange = () => {}, { compact = false, canUpdate = () => true, onBusyChange = () => {} } = {}) {
   const names = { OPENALEX_API_KEY: 'OpenAlex API Key（可选）', PAPERECHO_MODEL_API_KEY: 'API Key', TITLE_TRANSLATION_API_KEY: '智能翻译 API 密钥', PREFERENCE_LEARNING_API_KEY: '智能评审 API 密钥', SEMANTIC_SCHOLAR_API_KEY: 'Semantic Scholar API 密钥', EASYSCHOLAR_SECRET_KEY: '期刊指标密钥', SMTP_PASS: '邮件 SMTP 密码', ZOTERO_API_KEY: 'Zotero Web API Key', QQ_BOT_APP_SECRET: 'QQ 机器人 AppSecret', WXPUSHER_APP_TOKEN: 'WxPusher appToken', WECOM_WEBHOOK_URL: '企业微信群机器人 Webhook', FEISHU_WEBHOOK_URL: '飞书机器人 Webhook', FEISHU_SIGNING_SECRET: '飞书签名密钥（可选；开启签名校验时必填）' };
   if (!item || !Object.hasOwn(names, item.id)) return null;
   const writable = () => item.writable === true && ['local-managed', 'unconfigured'].includes(item.storageClass);
@@ -955,8 +1090,9 @@ function appendCredentialEditor(section, item, onStatusChange = () => {}, { comp
   };
   const update = async action => {
     if (busy || !writable() || action === 'replace' && !input.value.length) return;
+    if (!canUpdate()) throw new Error('请先保存当前服务配置，再修改密钥。');
     if (action === 'clear' && !confirm(`清除 ${item.id}？依赖该凭据的功能可能暂不可用。`)) return;
-    busy = true; sync(); let persisted = false;
+    busy = true; onBusyChange(true); sync(); let persisted = false;
     try {
       const result = await api('/api/credentials', { id: item.id, action, ...(action === 'replace' ? { value: input.value } : {}) });
       if (result.id !== item.id || !result.savedToFile || !result.currentServiceUpdated || result.status !== (action === 'clear' ? 'cleared' : 'replaced')) throw new Error();
@@ -970,7 +1106,7 @@ function appendCredentialEditor(section, item, onStatusChange = () => {}, { comp
       if (row.isConnected) focusTarget = item.configured ? configure : input;
     } catch (error) {
       throw new Error(persisted ? '写入已返回，但状态刷新未完成；请重新读取后确认，不要重复提交。' : Object.values(errorMessages).includes(error.message) ? error.message : '凭据操作未完成，请检查连接、会话与权限后重试或取消。');
-    } finally { busy = false; sync(); }
+    } finally { busy = false; onBusyChange(false); sync(); }
   };
   const restoreControls = () => { sync(); if (focusTarget && !busy) { const target = focusTarget; focusTarget = null; target.focus(); } };
   const save = button(item.id === 'PAPERECHO_MODEL_API_KEY' ? '保存密钥' : '保存', () => update('replace')); save.className = 'primary'; save.syncDisabled = restoreControls;
@@ -1095,52 +1231,152 @@ async function appendModelSettings(container, data, credentials) {
   section.addEventListener('paperecho:preview-key-saved', () => refreshModel().catch(() => { status.textContent = '配置状态未知，请重新读取。'; }));
   return refreshModel;
 }
-function openAlexSettingUpdates(updates, sourceEntry) {
-  const enabled = updates.find(row => row.id === 'openalex.enabled');
+const sourceSettings = [
+  { id: 'openalex', name: 'OpenAlex', category: 'Source APIs', credential: 'OPENALEX_API_KEY', path: 'openalex', docs: 'https://help.openalex.org/api/authentication/', help: '匿名访问仅能获取第一页。免费 Key 支持分页，仍有额度限制。按发表日期检索可能遗漏晚收录论文及旧论文的更新。' },
+  { id: 'crossref', name: 'Crossref', category: 'Crossref API', path: 'crossref', docs: 'https://www.crossref.org/documentation/retrieve-metadata/rest-api/', help: '无需 Key。填写联系邮箱可使用限额更高的 Polite 模式，邮箱仅发送给 Crossref。' },
+  { id: 'europe_pmc', name: 'Europe PMC', category: 'Europe PMC API', path: 'europe-pmc', docs: 'https://europepmc.org/RestfulWebService', help: '无需 Key。按数据库更新或收录日期查找新记录，可能包含较早发表的文献。' },
+  { id: 'arxiv', name: 'arXiv', category: 'arXiv API', path: 'arxiv', docs: 'https://info.arxiv.org/help/api/user-manual.html', help: '无需 Key。多个实例访问时需共同遵守每三秒最多一次请求的限制。按提交日期检索可能遗漏旧论文的新版本。' },
+  { id: 'semantic_scholar', name: 'Semantic Scholar', category: 'Semantic Scholar API', credential: 'SEMANTIC_SCHOLAR_API_KEY', path: 'semantic-scholar', docs: 'https://www.semanticscholar.org/product/api', help: 'Key 选填。匿名访问共用限额，注册 Key 后仍有限流。按发表日期检索可能遗漏旧论文的更新。' },
+];
+let selectedSourceEditor = 'selection';
+
+function sourceSettingUpdates(updates, sourceEntry, availableSources) {
   const selection = updates.find(row => row.id === 'sources.override');
-  if (enabled && !selection) {
-    const sources = new Set(sourceEntry?.value || []);
-    if (enabled.value) sources.add('openalex'); else sources.delete('openalex');
-    return [...updates, { id:'sources.override', value:[...sources] }];
+  if (selection) {
+    return [...updates, ...availableSources.map(({ id }) => ({ id: `${id}.enabled`, value: selection.value.includes(id) }))];
   }
-  if (selection && !enabled) return [...updates, { id:'openalex.enabled', value:selection.value.includes('openalex') }];
-  return updates;
+  const toggle = availableSources.find(({ id }) => updates.some(row => row.id === `${id}.enabled`));
+  if (!toggle) return updates;
+  const sources = new Set(sourceEntry?.value || []);
+  if (updates.find(row => row.id === `${toggle.id}.enabled`).value) sources.add(toggle.id);
+  else sources.delete(toggle.id);
+  return [...updates, { id: 'sources.override', value: [...sources] }];
 }
 
-function crossrefSettingUpdates(updates, sourceEntry, available = true) {
-  if (!available) return updates;
-  const enabled = updates.find(row => row.id === 'crossref.enabled'), selection = updates.find(row => row.id === 'sources.override');
-  if (enabled && !selection) {
-    const sources = new Set(sourceEntry?.value || []);
-    if (enabled.value) sources.add('crossref'); else sources.delete('crossref');
-    return [...updates, {id:'sources.override',value:[...sources]}];
-  }
-  return selection && !enabled ? [...updates,{id:'crossref.enabled',value:selection.value.includes('crossref')}] : updates;
-}
-
-function europePmcSettingUpdates(updates, sourceEntry, available = true) {
-  if (!available) return updates;
-  const enabled=updates.find(row=>row.id==='europe_pmc.enabled'),selection=updates.find(row=>row.id==='sources.override');
-  if(enabled && !selection) {
-    const sources=new Set(sourceEntry?.value || []);
-    if(enabled.value)sources.add('europe_pmc');else sources.delete('europe_pmc');
-    return [...updates,{id:'sources.override',value:[...sources]}];
-  }
-  return selection && !enabled ? [...updates,{id:'europe_pmc.enabled',value:selection.value.includes('europe_pmc')}] : updates;
-}
-
-function arxivSettingUpdates(updates,sourceEntry,available=true) {
-  if(!available)return updates;
-  const enabled=updates.find(row=>row.id==='arxiv.enabled'),selection=updates.find(row=>row.id==='sources.override');
-  if(enabled&&!selection){const sources=new Set(sourceEntry?.value || []);if(enabled.value)sources.add('arxiv');else sources.delete('arxiv');return [...updates,{id:'sources.override',value:[...sources]}];}
-  return selection&&!enabled?[...updates,{id:'arxiv.enabled',value:selection.value.includes('arxiv')}]:updates;
-}
-
-function semanticScholarSettingUpdates(updates,sourceEntry,available=true) {
-  if(!available)return updates;
-  const enabled=updates.find(row=>row.id==='semantic_scholar.enabled'),selection=updates.find(row=>row.id==='sources.override');
-  if(enabled&&!selection){const sources=new Set(sourceEntry?.value || []);if(enabled.value)sources.add('semantic_scholar');else sources.delete('semantic_scholar');return [...updates,{id:'sources.override',value:[...sources]}];}
-  return selection&&!enabled?[...updates,{id:'semantic_scholar.enabled',value:selection.value.includes('semantic_scholar')}]:updates;
+function appendSourceSettings(body, data, credentials, appendControls) {
+  const sourceEntry = data.find(row => row.id === 'sources.override');
+  const available = sourceSettings.filter(source => data.some(row => row.category === source.category && visibleSetting(row)));
+  const nav = el('nav', undefined, 'source-picker');
+  nav.setAttribute('aria-label', '选择要编辑的来源');
+  const panels = el('div', undefined, 'source-panels');
+  body.append(nav, panels);
+  const editors = new Map();
+  let saving = false;
+  const fieldValue = field => field.type === 'password' ? field.value.length > 0
+    : ['checkbox', 'radio'].includes(field.type) ? field.checked : field.validity?.badInput ? null : field.value;
+  const refresh = () => {
+    for (const [id, { panel, selector, status, dirty, baseline }] of editors) {
+      panel.hidden = id !== selectedSourceEditor;
+      selector.setAttribute('aria-pressed', String(!panel.hidden));
+      status.textContent = id === 'selection' ? '' : sourceEntry?.available
+        ? (sourceEntry.value || []).includes(id) ? '已启用' : '未启用' : '状态待确认';
+      const changed = [...baseline].some(([field, initial]) => fieldValue(field) !== initial);
+      dirty.hidden = !changed;
+    }
+  };
+  const add = (id, title, render) => {
+    const panel = el('section', undefined, 'settings-section section source-editor');
+    panel.id = `source-editor-${id}`;
+    panel.dataset.sourceEditor = id;
+    const heading = el('h3', title, 'section-header'); heading.id = `source-title-${id}`;
+    panel.setAttribute('aria-labelledby', heading.id);
+    panel.append(heading);
+    const selector = button('', () => { selectedSourceEditor = id; refresh(); });
+    selector.setAttribute('aria-controls', panel.id);
+    const status = el('small', '', 'source-picker-status');
+    const dirty = el('small', '有未保存修改', 'source-picker-dirty');
+    selector.append(el('span', title), status, dirty);
+    nav.append(selector);
+    panels.append(panel);
+    const save = async updates => {
+      if (saving) throw new Error('另一项来源设置正在保存，请稍候。');
+      saving = true; panel.inert = true;
+      const focused = document.activeElement;
+      try {
+        const toggles = sourceSettings.filter(item => item.id === 'openalex' || data.some(row => row.id === `${item.id}.enabled`));
+        const mapped = sourceSettingUpdates(updates, sourceEntry, toggles);
+        await api('/api/settings', { updates: mapped });
+        return mapped;
+      } finally {
+        saving = false; panel.inert = false;
+        if (!panel.hidden && panel.contains?.(focused) && document.activeElement === document.body) focused?.focus?.();
+      }
+    };
+    const saved = updates => {
+      const item = editors.get(id);
+      for (const [field] of item.baseline) if (field.type !== 'password') item.baseline.set(field, fieldValue(field));
+      for (const { id: key, value } of updates) {
+        const setting = data.find(row => row.id === key);
+        if (setting) setting.value = value;
+        if (key === 'sources.override') {
+          for (const [field, before] of editors.get('selection')?.baseline || []) {
+            if (field.type !== 'checkbox') continue;
+            const checked = value.includes(field.value);
+            if (field.checked === before) field.checked = checked;
+            editors.get('selection').baseline.set(field, checked);
+          }
+        }
+        const editor = editors.get(key.split('.')[0]);
+        if (key.endsWith('.enabled') && editor) {
+          const input = editor.controls?.syncToggle(key, value);
+          if (input) editor.baseline.set(input, value);
+        }
+      }
+      refresh();
+    };
+    const controls = render(panel, { persist: save, saved });
+    const baseline = new Map([...panel.querySelectorAll('input, select, textarea')].map(field => [field, fieldValue(field)]));
+    editors.set(id, { panel, selector, status, dirty, controls, baseline });
+    panel.addEventListener('input', refresh);
+    panel.addEventListener('change', refresh);
+    panel.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      const details = event.target.closest('details[open]');
+      if (details) { details.open = false; details.querySelector('summary').focus(); }
+      else selector.focus();
+      event.preventDefault();
+    });
+  };
+  if (sourceEntry) add('selection', '启用来源', (panel, options) => appendControls(panel, [sourceEntry], '文献数据库', '保存本组', [], options));
+  const pubmed = data.filter(row => row.id === 'pubmed.days' && visibleSetting(row));
+  if (pubmed.length) add('pubmed_pmc', 'PubMed / PMC', (panel, options) => appendControls(panel, pubmed, 'PubMed / PMC', '保存 PubMed / PMC', [], options));
+  for (const source of available) add(source.id, source.name, (panel, options) => {
+    const entries = data.filter(row => row.category === source.category && visibleSetting(row));
+    const controls = appendControls(panel, entries, source.name, `保存 ${source.name}`, [`${source.id}.enabled`], options);
+    const key = credentials.find(row => row.id === source.credential);
+    const initialConnection = () => !source.credential ? '尚未测试连接。'
+      : key?.configured ? '已配置 Key；尚未测试连接。' : '匿名模式；尚未测试连接。';
+    const result = el('p', initialConnection(), 'meta'); result.setAttribute('role', 'status');
+    appendCredentialEditor(panel, key, () => { result.textContent = initialConnection(); refresh(); });
+    const details = el('details', undefined, 'source-help');
+    const link = el('a', source.credential ? '官方 API 与 Key 申请说明' : '官方 API 文档');
+    link.href = source.docs; link.target = '_blank'; link.rel = 'noopener noreferrer';
+    details.append(el('summary', '使用说明'), el('p', source.help, 'meta'), link);
+    panel.append(details);
+    if (source.id === 'crossref') panel.append(button('清除联系邮箱', async () => {
+      await options.persist([{ id: 'crossref.mailto', value: '' }]);
+      controls?.syncValue('crossref.mailto', '');
+      result.textContent = initialConnection();
+      refresh();
+    }));
+    const test = button(`测试 ${source.name} 连接`, async () => {
+      result.textContent = '正在测试已保存的配置…';
+      try {
+        const response = await api(`/api/sources/${source.path}/test`, {});
+        const mode = source.id === 'crossref' ? (response.accessMode === 'polite' ? 'Polite：' : 'Public：')
+          : source.id === 'semantic_scholar' ? (response.accessMode === 'key' ? 'Key：' : '匿名：') : '';
+        const time = response.checkedAt && source.id === 'openalex' ? ` ${new Date(response.checkedAt).toLocaleString()}` : '';
+        result.textContent = `${mode}${response.message}${time}`;
+      } catch (error) {
+        result.textContent = '连接测试未完成。';
+        throw error;
+      }
+    });
+    panel.append(test, result);
+    return controls;
+  });
+  if (!editors.has(selectedSourceEditor)) selectedSourceEditor = editors.keys().next().value;
+  refresh();
 }
 
 async function settings(group = settingsGroup, view = settingsView) {
@@ -1220,7 +1456,7 @@ async function settings(group = settingsGroup, view = settingsView) {
     }
     const orderedEntries = toggleIds.size ? [...entries].sort((a, b) => Number(toggleIds.has(b.id)) - Number(toggleIds.has(a.id))) : entries;
     for (const entry of orderedEntries) {
-      const advanced = advancedFields && /\.(request_budget|max_pages|max_results|overlap_days|update_id_limit)$/.test(entry.id);
+      const advanced = advancedFields && /\.(page_size|request_budget|max_pages|max_results|overlap_days|update_id_limit)$/.test(entry.id);
       const rowContainer = featureOptions.rowContainer?.(entry) || (advanced ? advancedFields : featureFields && !toggleIds.has(entry.id) ? featureFields : container);
       const setting = { ...entry, sourceEntry: entry, optionScope: settingsView, description: entry.description.replace(/translation/g, '智能翻译').replace(/preference/g, '自适应学习').replace(/required/g, '必要').replace(/optional/g, '补充').replace(/negative/g, '排除').replace(/owner/g, '配置服务').replace(/workflow/g, '工作流').replace(/Weekly/g, '研究简报') };
       if (setting.id === 'sources.override') setting.description = settingsView === 'rss' ? 'RSS 订阅状态' : '选择 PaperEcho 用于检索论文的数据库来源';
@@ -1250,36 +1486,25 @@ async function settings(group = settingsGroup, view = settingsView) {
       if (setting.validation.min !== undefined || setting.validation.max !== undefined) row.append(el('small', `允许范围：${setting.validation.min ?? '不限'}–${setting.validation.max ?? '不限'}`));
       saves.push({ setting, input, read: () => settingValue(setting, input) }); rowContainer.append(row);
     }
-    let syncFeatureStatus = () => {};
-    if (toggleIds.size && featureOptions.statusText) {
-      const row = el('div', undefined, 'feature-dependent capability-status'); const status = el('p'); syncFeatureStatus = () => { status.textContent = typeof featureOptions.statusText === 'function' ? featureOptions.statusText() : featureOptions.statusText; }; syncFeatureStatus(); row.append(el('strong', '当前配置状态'), status); featureFields.append(row); dependentRows.push({ row });
-    }
-    for (const item of featureOptions.credentials || []) {
-      const row = appendCredentialEditor(featureFields || container, item, async () => { await featureOptions.refresh?.(); syncFeatureStatus(); }); if (row) { row.className += ' feature-dependent'; dependentRows.push({ row }); }
-    }
-    if (featureOptions.extraContent) { (featureFields || container).append(featureOptions.extraContent); dependentRows.push({ row: featureOptions.extraContent }); }
     if (advancedFields?.children.length) {
       const advanced = el('details', undefined, 'source-help');
       advanced.append(el('summary', '高级检索设置'), advancedFields);
       featureFields.append(advanced);
     }
     if (featureFields) container.append(featureFields);
-    if (featureToggles.length) {
-      let editWhileDisabled = false;
-      const syncFeatureState = () => {
-        const expanded = featureToggles.some((input) => input.checked) || editWhileDisabled; container.dataset.featureCollapsed = String(!expanded);
-        for (const input of featureToggles) { input.setAttribute('aria-controls', featureFields.id); input.setAttribute('aria-expanded', String(expanded)); }
-        featureFields.hidden = !expanded;
-        dependentRows.forEach(({ row, input }) => { row.hidden = !expanded; if (input) input.disabled = !expanded; });
-      };
-      for (const input of featureToggles) input.addEventListener('change', () => { editWhileDisabled = false; syncFeatureState(); }); syncFeatureState();
-      if (featureOptions.allowDisabledEditing) {
-        const diagnostic = button(featureOptions.diagnosticLabel || '配置与测试邮箱（不启用通知）', () => { editWhileDisabled = !editWhileDisabled; syncFeatureState(); diagnostic.setAttribute('aria-expanded', String(editWhileDisabled)); });
-        const syncDiagnostic = () => { diagnostic.hidden = featureToggles.some((input) => input.checked); diagnostic.setAttribute('aria-expanded', String(editWhileDisabled)); };
-        for (const input of featureToggles) input.addEventListener('change', syncDiagnostic); syncDiagnostic();
-        diagnostic.setAttribute('aria-expanded', 'false'); container.append(diagnostic);
+    const syncFeatureState = () => {
+      const expanded = featureToggles.some(input => input.checked);
+      if (!featureFields) return;
+      container.dataset.featureCollapsed = String(!expanded);
+      for (const input of featureToggles) {
+        input.setAttribute('aria-controls', featureFields.id);
+        input.setAttribute('aria-expanded', String(expanded));
       }
-    }
+      featureFields.hidden = !expanded;
+      for (const { row, input } of dependentRows) { row.hidden = !expanded; input.disabled = !expanded; }
+    };
+    for (const input of featureToggles) input.addEventListener('change', syncFeatureState);
+    syncFeatureState();
     if (unavailable) container.append(el('p', '当前配置未提供此组的部分常用字段；已有值仍由原配置维护。', 'meta'));
     if (!saves.length) return;
     const actions = el('div', undefined, 'actions group-save section-actions'); const save = button(saveLabel, async () => {
@@ -1290,16 +1515,41 @@ async function settings(group = settingsGroup, view = settingsView) {
       } const value = entry.read(); if (value === undefined || entry.setting.synthetic && !entry.setting.changed) return []; return (entry.setting.writeIds || [entry.setting.id]).map((id) => [id, value]); });
       if (!values.length) { notice.textContent = '没有需要修改的设置。留空字段保持原值。'; return; }
       const updates = values.map(([id, value]) => ({ id, value }));
-      await api('/api/settings', { updates: featureOptions.mapUpdates ? featureOptions.mapUpdates(updates) : updates });
+      const committed = featureOptions.persist
+        ? await featureOptions.persist(updates)
+        : (await api('/api/settings', { updates }), updates);
       for (const entry of saves) {
         const value = entry.read();
         if (toggleIds.has(entry.setting.id)) { entry.setting.value = entry.input.checked; entry.setting.sourceEntry.value = entry.input.checked; if (entry.setting.stateText) entry.setting.stateText.textContent = entry.input.checked ? '当前已开启' : '当前已关闭'; }
         else if (entry.setting.type === 'boolean') { entry.setting.value = entry.input.checked; entry.setting.sourceEntry.value = entry.input.checked; if (entry.setting.stateText) entry.setting.stateText.textContent = entry.input.checked ? '当前已开启' : '当前已关闭'; }
         else if (value !== undefined && entry.input.dataset?.replacement === 'true') { entry.setting.value = value; entry.setting.sourceEntry.value = value; entry.input.value = ''; if (entry.setting.currentValue) entry.setting.currentValue.textContent = `当前：${currentSettingText(entry.setting)}`; }
       }
-      await featureOptions.refresh?.(); syncFeatureStatus();
+      featureOptions.saved?.(committed);
+      await featureOptions.refresh?.();
       notice.textContent = `“${saveName}”已保存，下次运行生效。`;
     }); save.className = 'primary'; actions.append(save); container.append(actions);
+    return {
+      syncToggle(id, value) {
+        const entry = saves.find(row => row.setting.id === id);
+        if (!entry || !toggleIds.has(id)) return null;
+        if (entry.input.checked === entry.setting.value && entry.input.checked !== value) {
+          entry.input.checked = value;
+          syncFeatureState();
+        }
+        entry.setting.value = value;
+        entry.setting.stateText.textContent = entry.input.checked === value
+          ? value ? '当前已开启' : '当前已关闭'
+          : `待保存：${entry.input.checked ? '开启' : '关闭'}`;
+        return entry.input;
+      },
+      syncValue(id, value) {
+        const entry = saves.find(row => row.setting.id === id);
+        if (!entry) return;
+        entry.setting.value = entry.setting.sourceEntry.value = value;
+        entry.input.value = '';
+        if (entry.setting.currentValue) entry.setting.currentValue.textContent = `当前：${currentSettingText(entry.setting)}`;
+      },
+    };
   };
   const active = (views.find(([key]) => key === settingsView) || settingViews[settingsGroup][0]);
   if (settingsGroup === 'review') {
@@ -1471,57 +1721,22 @@ async function settings(group = settingsGroup, view = settingsView) {
     if (requestedChannel && cards.has(requestedChannel)) openChannel(cards.get(requestedChannel).channel, cards.get(requestedChannel).open);
     return;
   }
-  const sourceHelp = (section, link, note) => {
-    const help = el('details', undefined, 'source-help');
-    help.append(el('summary', '使用说明'), el('p', note, 'meta'), link);
-    section.append(help);
-  };
-  for (const group of active[2]) {
-    const groupTitle = group === 'Semantic Scholar API' ? 'Semantic Scholar · 来源 API' : group === 'arXiv API' ? 'arXiv · 来源 API' : group === 'Europe PMC API' ? 'Europe PMC · 来源 API' : group === 'Crossref API' ? 'Crossref · 来源 API' : group === 'Source APIs' ? 'OpenAlex · 来源 API' : group === 'Sources' && settingsView === 'rss' ? 'RSS 订阅状态' : settingGroupNames[group];
-    const section = el('section', undefined, 'settings-section section'); section.append(el('h3', groupTitle, 'section-header'));
-    let entries = data.filter((entry) => entry.category === group && visibleSetting(entry));
-    const sourceEntry = data.find(row => row.id === 'sources.override');
-    if(group==='Semantic Scholar API') {
-      appendSettingsControls(section,entries,'Semantic Scholar','保存 Semantic Scholar',['semantic_scholar.enabled'],{mapUpdates:updates=>semanticScholarSettingUpdates(updates,sourceEntry),refresh:render});
-      const key=credentials.find(row=>row.id==='SEMANTIC_SCHOLAR_API_KEY');appendCredentialEditor(section,key,render);
-      const help=el('a','官方 API 与 Key 申请入口');help.href='https://www.semanticscholar.org/product/api';help.target='_blank';help.rel='noopener noreferrer';sourceHelp(section, help, 'Key 选填。匿名访问共用限额，注册 Key 后仍有限流。按发表日期检索可能遗漏旧论文的更新。');
-      const result=el('p',key?.configured?'已配置 Key；尚未测试连接。':'匿名模式；尚未测试连接。','meta');result.setAttribute('aria-live','polite');
-      section.append(button('测试 Semantic Scholar 连接',async()=>{const response=await api('/api/sources/semantic-scholar/test',{});result.textContent=`${response.accessMode==='key'?'Key':'匿名'}：${response.message}`;}),result);
-    } else if(group==='arXiv API') {
-      appendSettingsControls(section,entries,'arXiv','保存 arXiv',['arxiv.enabled'],{mapUpdates:updates=>arxivSettingUpdates(updates,sourceEntry),refresh:render});
-      const help=el('a','arXiv 官方 API 文档');help.href='https://info.arxiv.org/help/api/user-manual.html';help.target='_blank';help.rel='noopener noreferrer';sourceHelp(section, help, '无需 Key。多个实例访问时需共同遵守每三秒最多一次请求的限制。按提交日期检索可能遗漏旧论文的新版本。');
-      const result=el('p','尚未测试连接。','meta');result.setAttribute('aria-live','polite');
-      section.append(button('测试 arXiv 连接',async()=>{const response=await api('/api/sources/arxiv/test',{});result.textContent=response.message;}),result);
-    } else if (group === 'Europe PMC API') {
-      appendSettingsControls(section,entries,'Europe PMC','保存 Europe PMC',['europe_pmc.enabled'],{mapUpdates:updates=>europePmcSettingUpdates(updates,sourceEntry),refresh:render});
-      const help=el('a','Europe PMC 官方 REST 文档');help.href='https://europepmc.org/RestfulWebService';help.target='_blank';help.rel='noopener noreferrer';sourceHelp(section, help, '无需 Key。按数据库更新或收录日期查找新记录，可能包含较早发表的文献。');
-      const result=el('p','尚未测试连接。','meta');result.setAttribute('aria-live','polite');
-      section.append(button('测试 Europe PMC 连接',async()=>{const response=await api('/api/sources/europe-pmc/test',{});result.textContent=response.message;}),result);
-    } else if (group === 'Crossref API') {
-      appendSettingsControls(section, entries, 'Crossref', '保存 Crossref', ['crossref.enabled'], {mapUpdates:updates=>crossrefSettingUpdates(updates,sourceEntry),refresh:render});
-      const help=el('a','Crossref 官方 API 文档');help.href='https://www.crossref.org/documentation/retrieve-metadata/rest-api/';help.target='_blank';help.rel='noopener noreferrer';sourceHelp(section, help, '无需 Key。填写联系邮箱可使用限额更高的 Polite 模式，邮箱仅发送给 Crossref。');
-      section.append(button('清除联系邮箱',async()=>{await api('/api/settings',{updates:[{id:'crossref.mailto',value:''}]});await render();}));
-      const result=el('p','尚未测试连接。','meta');result.setAttribute('aria-live','polite');
-      section.append(button('测试 Crossref 连接',async()=>{const response=await api('/api/sources/crossref/test',{});result.textContent=`${response.accessMode==='polite'?'Polite':'Public'}：${response.message}`;}),result);
-    } else if (group === 'Source APIs') {
-      appendSettingsControls(section, entries, 'OpenAlex', '保存 OpenAlex', ['openalex.enabled'], { mapUpdates:updates => openAlexSettingUpdates(updates, sourceEntry), refresh:render });
-      const key = credentials.find(row => row.id === 'OPENALEX_API_KEY');
-      appendCredentialEditor(section, key, render);
-      const help = el('a', '免费 Key 申请说明'); help.href = 'https://help.openalex.org/api/authentication/'; help.target = '_blank'; help.rel = 'noopener noreferrer'; sourceHelp(section, help, '匿名访问仅能获取第一页。免费 Key 支持分页，仍有额度限制。按发表日期检索可能遗漏晚收录论文及旧论文的更新。');
-      const result = el('p', key?.configured ? '已配置 Key；尚未测试连接。' : '匿名模式；尚未测试连接。', 'meta'); result.setAttribute('aria-live', 'polite');
-      const test = button('测试 OpenAlex 连接', async () => {
-        test.disabled = true; result.textContent = '正在测试已保存的访问配置…';
-        try { const response = await api('/api/sources/openalex/test', {}); result.textContent = `${response.message} ${response.checkedAt ? new Date(response.checkedAt).toLocaleString() : ''}`; }
-        finally { test.disabled = false; }
-      });
-      section.append(test, result);
-    } else appendSettingsControls(section, entries, groupTitle, '保存本组', [], group === 'Sources' && settingsView === 'databases' ? { mapUpdates:updates => semanticScholarSettingUpdates(arxivSettingUpdates(europePmcSettingUpdates(crossrefSettingUpdates(openAlexSettingUpdates(updates, sourceEntry), sourceEntry, data.some(row=>row.id==='crossref.enabled')),sourceEntry,data.some(row=>row.id==='europe_pmc.enabled')),sourceEntry,data.some(row=>row.id==='arxiv.enabled')),sourceEntry,data.some(row=>row.id==='semantic_scholar.enabled')), refresh:render } : {});
-    if (group === 'Credentials') {
+  if (settingsGroup === 'common' && settingsView === 'databases') {
+    appendSourceSettings(body, data, credentials, appendSettingsControls);
+    return;
+  }
+  for (const category of active[2]) {
+    const title = category === 'Sources' && settingsView === 'rss' ? 'RSS 订阅状态' : settingGroupNames[category];
+    const section = el('section', undefined, 'settings-section section');
+    section.append(el('h3', title, 'section-header'));
+    const entries = data.filter(entry => entry.category === category && visibleSetting(entry));
+    appendSettingsControls(section, entries, title);
+    if (category === 'Credentials') {
       section.append(el('p', '凭据是敏感操作，仍需逐项明确替换或清除；原值永不回显。', 'meta'));
       for (const item of credentials.filter((entry) => !['PAPERECHO_MODEL_API_KEY', 'ZOTERO_API_KEY', 'TITLE_TRANSLATION_API_KEY', 'PREFERENCE_LEARNING_API_KEY'].includes(entry.id))) appendCredentialEditor(section, item);
       section.append(el('p', '已配置不代表连接成功。OpenAlex 与 Semantic Scholar 可在文献数据库页测试连接；其他凭据连接测试尚未开放。', 'muted'));
     }
-    if (entries.length || group === 'Credentials') body.append(section);
+    if (entries.length || category === 'Credentials') body.append(section);
   }
 }
 async function setup() {

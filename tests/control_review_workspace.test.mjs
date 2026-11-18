@@ -80,7 +80,7 @@ function ui() {
   const nodes = { '#content': main, '#notice': notice, '#page-title': new Element('h1'), '#menu-toggle': new Element('button') };
   const document = { body, activeElement: null, querySelector: (key) => nodes[key] || body.querySelector(key), querySelectorAll: (key) => body.querySelectorAll(key), createElement: (tag) => Object.assign(new Element(tag), { ownerDocument: document }) };
   Object.values(nodes).forEach(node => { node.ownerDocument = document; }); body.append(main, notice);
-  const context = vm.createContext({ document, window: { addEventListener() {} }, fetch: () => new Promise(() => {}), crypto: { randomUUID }, URL, structuredClone, location: { hash: '' }, confirm: () => true });
+  const context = vm.createContext({ document, Intl, Date, setTimeout, clearTimeout, window: { addEventListener() {} }, fetch: () => new Promise(() => {}), crypto: { randomUUID }, URL, structuredClone, location: { hash: '' }, confirm: () => true });
   vm.runInContext(aiCapabilities, context);
   vm.runInContext(script + '\nglobalThis.testing = { appendCredentialEditor, clearCredentialInputs, createReviewQueue, shortcutAction, gradeCounts, pendingPaperCounts, completionPlan, showCompletionModal, loadWeekly, loadPendingSummary, home, weekly, paperReview, research, suggestions, settings: (...args) => { page = "settings"; return settings(...args); }, settingGroups, settingViews, parseRoute, setApi: (value) => { api = value; } };', context);
   return { ...context.testing, main, notice, body, document, location: context.location };
@@ -122,14 +122,26 @@ test('OpenAlex Settings UI persists source toggles, replaces and clears secrets,
   const action = (node, text) => { const found = node.querySelectorAll('button').find(button => button.textContent === text); assert.ok(found, text); return found; };
   const keyRow = () => app.main.querySelector('[data-credential="OPENALEX_API_KEY"]');
   await app.settings('common', 'databases');
-  assert.equal(card().parentElement, app.main.querySelector('.source-settings'));
+  const pick = id => app.main.querySelector('.source-picker').querySelectorAll('button').find(node => node.getAttribute('aria-controls') === `source-editor-${id}`);
+  assert.equal(card().hidden, true);
+  await pick('openalex').click();
+  assert.equal(card().hidden, false);
+  assert.equal(pick('openalex').getAttribute('aria-pressed'), 'true');
   const [advanced, help] = card().querySelectorAll('details');
   assert.equal(advanced.querySelector('summary').textContent, '高级检索设置');
   assert.match(advanced.textContent, /每次请求上限/);
   assert.equal(help.querySelector('summary').textContent, '使用说明');
   assert.match(help.textContent, /匿名访问仅能获取第一页/);
-  await card().querySelectorAll('input').find(node => node.type === 'checkbox').click();
+  const checkbox = card().querySelectorAll('input').find(node => node.type === 'checkbox');
+  await checkbox.click();
+  await pick('crossref').click();
+  assert.equal(card().hidden, true);
+  assert.equal((await config.list()).find(row => row.id === 'openalex.enabled').value, false);
+  await pick('openalex').click();
+  assert.equal(checkbox.checked, true);
+  assert.equal(pick('openalex').querySelector('.source-picker-dirty').hidden, false);
   await action(card(), '保存 OpenAlex').click();
+  assert.equal(pick('openalex').querySelector('.source-picker-dirty').hidden, true);
   assert.equal((await config.list()).find(row => row.id === 'openalex.enabled').value, true);
   assert.deepEqual((await config.list()).find(row => row.id === 'sources.override').value, ['pubmed_pmc','rss','openalex']);
   for (const key of ['fixture-first', 'fixture-second']) {
@@ -263,9 +275,11 @@ test('Feedback and Manual cards render shared translated venue metadata and esca
     assert.match(app.main.textContent,/统一中文副标题/);assert.match(app.main.textContent,/Science Advances · RSS/);
     assert.doesNotMatch(app.main.textContent,/AAAS:|Table of Contents|Latest Results/);
     assert.equal(app.main.querySelector('h3').textContent,item.title);
-    const toolbar = app.main.querySelector('.review-toolbar');
-    assert.equal(toolbar.querySelector('details').querySelector('summary').textContent, '数字键快速审阅');
-    assert.equal(app.main.children[app.main.children.indexOf(toolbar) + 1], app.main.querySelector('.review-workspace'));
+    const columns = app.main.querySelector('.review-columns');
+    assert.equal(columns.children[0], app.main.querySelector('.review-workspace'));
+    assert.equal(columns.children[1].querySelector('details').querySelector('summary').textContent, '数字键快速审阅');
+    assert.match(columns.children[1].textContent, section === 'manual' ? /人工复核进度/ : /文献评级进度/);
+    assert.match(columns.children[1].textContent, /待处理 1/);
     assert.equal(app.main.querySelectorAll('img').length,0);
   }
 });
@@ -625,28 +639,29 @@ test('delivery pages contain no demo entry points or bundled demo data', async (
   assert.equal(Object.hasOwn(app.parseRoute('#home/radar-demo'), 'homeView'), false);
 });
 
-test('Overview places its single action row after today task and before statistics without changing routes', async () => {
+test('Overview prioritizes actionable work and keeps run history separate from live run state', async () => {
   const app=ui();
-  app.setApi(async url => {
-    if (url === '/api/run') return idleNativeRun();
-    if (url === '/api/status') return {pendingSuggestions:3,needsReview:2,lastRun:{status:'completed'},integrity:{newlyConfirmedRetractions:1,newCorrections:2,newExpressionsOfConcern:3}};
-    if (url === '/api/schedule-status') return {status:'ready',scheduledTime:'15:00',today:{selectedFlow:'radar'},weekly:{lastSuccessfulPlannedSlot:'2026-10-01T07:00:00Z'}};
+  let writes = 0;
+  app.setApi(async (url, payload) => {
+    if (url === '/api/run') { if (payload) writes++; return idleNativeRun(); }
+    if (url === '/api/status') return {pendingSuggestions:3,needsReview:2,lastRun:{status:'completed'},lastWeekly:'2026-10-01T07:00:00Z',integrity:{newlyConfirmedRetractions:1}};
+    if (url === '/api/schedule-status') return {status:'unsupported',runtimePath:'local',today:{},weekly:{}};
     return {runId:'overview-fixture',total:2,items:papers(2)};
   });
   await app.home();
-  const task=app.main.querySelector('.daily-plan'), actions=app.main.querySelector('.quick-links'), grid=app.main.querySelector('.grid');
-  assert.equal(actions.parentElement,task);
-  assert.equal(task.children.at(-1),actions);
-  assert.equal(app.main.children.indexOf(grid),app.main.children.indexOf(task)+1);
-  assert.equal(app.main.querySelectorAll('.quick-links').length,1);
-  for (const name of ['开始文献评级','提交研究方向反馈']) assert.equal(app.main.querySelectorAll('button').filter(node=>node.textContent===name).length,1);
-  const [review,research]=actions.querySelectorAll('button');
-  assert.equal(review.className,'primary');assert.notEqual(research.className,'primary');
-  await review.click();assert.equal(app.location.hash,'feedback/rating/normal');
-  await research.click();assert.equal(app.location.hash,'feedback/research');
-  assert.match(app.main.textContent,/今日任务.*开始文献评级.*提交研究方向反馈.*最近研究简报.*最近每日雷达.*本次文献数量.*待确认规则建议.*A级.*最近运行.*需人工复核.*完整性提醒/);
-  assert.equal(grid.children[2].querySelector('.metric').textContent,'2');
-  assert.equal(grid.children[3].querySelector('.metric').textContent,'3');
+  const task=app.main.querySelector('.daily-plan'), pending=app.main.querySelector('.home-pending'), results=app.main.querySelector('.home-results');
+  assert.deepEqual(app.main.children.slice(1),[task,pending,results]);
+  assert.equal(byText(task,'立即运行'),undefined);
+  await byText(task,'前往运行路径').click(); assert.equal(app.location.hash,'settings/runtime/path');
+  await pending.querySelectorAll('.home-task-action').find(item => item.getAttribute('aria-label').startsWith('开始文献评级')).click(); assert.equal(app.location.hash,'feedback/rating/normal');
+  await pending.querySelectorAll('.home-task-action').find(item => item.getAttribute('aria-label').startsWith('前往人工复核')).click(); assert.equal(app.location.hash,'feedback/rating/manual');
+  await pending.querySelectorAll('.home-task-action').find(item => item.getAttribute('aria-label').startsWith('前往规则建议')).click(); assert.equal(app.location.hash,'feedback/rules');
+  await byText(pending,'提交研究方向反馈').click(); assert.equal(app.location.hash,'feedback/research');
+  await byText(results,'查看文献').click(); assert.equal(app.location.hash,'weekly');
+  assert.match(task.textContent,/当前路径不可手动运行/);
+  assert.match(results.textContent,/最近一次记录.*已完成.*研究简报（北京时间）.*本次文献 2 篇.*完整性提醒：新撤稿 1/);
+  assert.doesNotMatch(results.textContent,/每日雷达/);
+  assert.equal(writes,0);
 });
 
 test('Overview condenses scheduled status and keeps every actionable exception visible', async () => {
@@ -702,7 +717,7 @@ test('Settings separates databases and RSS, colocates review toggles and preserv
   app.setApi(async (url, value) => { if (url === '/api/credentials') return [{ id: 'TITLE_TRANSLATION_API_KEY', configured: false, writable: true, storageClass: 'unconfigured' }, { id: 'PREFERENCE_LEARNING_API_KEY', configured: true, writable: true, storageClass: 'local-managed' }]; if (!value) return settings; calls.push(value); return { saved: true }; });
   await app.settings(); assert.doesNotMatch(app.main.textContent, /研究领域|required 检索词|pubmed 检索式/);
   assert.ok(byText(app.main, '文献数据库')); assert.ok(byText(app.main, 'RSS 订阅')); assert.ok(byText(app.main, '检索周期'));
-  const sourceSection = app.main.querySelectorAll('.settings-section').find((node) => /文献数据库/.test(node.textContent));
+  const sourceSection = app.main.querySelector('[data-source-editor="selection"]');
   assert.equal(sourceSection.querySelectorAll('input').filter((node) => node.type === 'checkbox').length, 3);
   assert.doesNotMatch(sourceSection.textContent, /RSS 订阅/);
   assert.equal(sourceSection.querySelectorAll('button').filter((node) => node.textContent === '保存本组').length, 1);
@@ -842,6 +857,51 @@ test('Settings uses real state and exposes no demo controls', async () => {
   assert.match(service.querySelector('.field-error').textContent, /请输入模型名称/);
   assert.equal(calls.length, 0);
 });
+test('AI retains per-provider drafts and rejects simultaneous key and service saves', async () => {
+  const app = ui();
+  const config = Object.entries({ provider: 'compatible', endpoint: 'https://fixture.invalid/v1', model: 'fixture-model' }).map(([key, value]) => ({ id: `ai.${key}`, category: 'Models', value, available: true, validation: {} }));
+  const key = { id: 'PAPERECHO_MODEL_API_KEY', configured: false, writable: true, storageClass: 'unconfigured' };
+  let finishKeySave; let settingsSaves = 0;
+  app.setApi(async (url, payload) => {
+    if (url === '/api/settings') { if (payload) settingsSaves++; return config; }
+    if (url === '/api/credentials' && !payload) return [key];
+    if (url === '/api/credentials') return new Promise(resolve => {
+      finishKeySave = () => {
+        Object.assign(key, { configured: true, storageClass: 'local-managed' });
+        resolve({ id: key.id, savedToFile: true, currentServiceUpdated: true, status: 'replaced' });
+      };
+    });
+    throw new Error(`Unexpected fixture endpoint: ${url}`);
+  });
+  await app.settings('review', 'ai');
+  const service = app.main.querySelector('.ai-service');
+  const provider = service.querySelector('select');
+  const model = service.querySelector('[data-ai-field="model"]').querySelector('input');
+  const credential = service.querySelector('.ai-credentials');
+  const input = credential.querySelectorAll('input').find(field => field.type === 'password');
+  const selectProvider = async value => { provider.value = value; await provider.listeners.change({ target: provider }); };
+  model.value = 'compatible-draft';
+  input.value = 'fixture-only-key'; input.oninput();
+  const replacing = byText(credential,'保存密钥').click();
+  assert.equal(typeof finishKeySave, 'function');
+  await selectProvider('anthropic');
+  assert.equal(credential.hidden, true);
+  assert.equal(model.value, '');
+  model.value = 'anthropic-draft';
+  await byText(service,'保存 AI 配置').click();
+  assert.match(service.textContent,/密钥操作进行中/);
+  assert.equal(settingsSaves, 0);
+  finishKeySave(); await replacing;
+  await selectProvider('compatible');
+  assert.equal(model.value, 'compatible-draft');
+  assert.equal(credential.hidden, false);
+  assert.equal(input.value, '');
+  await selectProvider('anthropic');
+  assert.equal(model.value, 'anthropic-draft');
+  await byText(service,'保存 AI 配置').click();
+  assert.equal(settingsSaves, 1);
+});
+
 test('Feedback hides final D items and keeps A/B/C action positions and boundaries stable', async () => {
   const app = ui(); const items = papers(4); const calls = [];
   items[0].finalGrade = 'A'; items[1].finalGrade = 'C'; items[2].finalGrade = 'D'; items[3].finalGrade = 'B';
