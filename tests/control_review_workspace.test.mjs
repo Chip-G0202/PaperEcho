@@ -961,7 +961,9 @@ test('automation switch saves through its owner and updates visible state', asyn
   await app.settings('automation', 'radar'); assert.match(app.main.textContent, /每日雷达.*在研究简报间隔期间运行每日检索/);
   const row=app.main.querySelector('[data-setting="radar.enabled"]');const toggle=row.querySelector('input');assert.equal(toggle.checked,false);
   toggle.checked=true;await byText(row,'保存').click();assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{id:'radar.enabled',value:true}]);
-  assert.equal(settings[0].value,true);assert.equal(toggle.checked,true);assert.match(app.notice.textContent,/每日雷达配置已保存.*系统任务已注册/);
+  assert.equal(settings[0].value,true);assert.equal(toggle.checked,true);
+  assert.match(row.querySelector('.automation-feedback').textContent,/每日雷达配置已保存/);
+  assert.match(app.main.querySelector('.automation-status').textContent,/系统任务已注册/);
   app.main.replaceChildren();await app.settings('automation','radar');assert.equal(app.main.querySelector('[data-setting="radar.enabled"]').querySelector('input').checked,true);
 });
 test('Settings uses real state and exposes no demo controls', async () => {
@@ -1122,6 +1124,7 @@ test('A configured but disabled QQ channel can send a test without enabling noti
     if (url === '/api/settings') return settings;
     if (url === '/api/credentials' && !input) return [credential];
     if (url === '/api/notifications') return { channels: [channel] };
+    if (url === '/api/schedule-status') return { registration: { state: 'paused' } };
     calls.push([url, input]);
     if (url === '/api/credentials') { credential.configured = input.action !== 'clear'; credential.storageClass = credential.configured ? 'local-managed' : 'unconfigured'; return { id: input.id, status: credential.configured ? 'replaced' : 'cleared', savedToFile: true, currentServiceUpdated: true }; }
     if (url === '/api/notifications/test') { channel.lastDelivery = { status: 'success', kind: 'test' }; return { status: 'success' }; }
@@ -1245,6 +1248,11 @@ test('one channel picker and independent event switches never write each other�
   const { app, calls } = notificationUiFixture(); await app.settings('connections', 'notifications');
   assert.equal(app.main.querySelectorAll('.settings-editor-picker').length, 1);
   assert.equal(app.main.querySelectorAll('.notification-global-channels').length, 0);
+  const section = app.main.querySelector('.settings-body');
+  const overall = section.querySelector('.automation-settings');
+  assert.equal(section.children[0], overall);
+  assert.ok(overall.querySelector('.notification-preferences'));
+  assert.equal(section.children[2].className, 'settings-editor-layout');
   const events = app.main.querySelectorAll('.notification-event'); assert.equal(events.length, 2);
   for (const event of events) assert.equal(event.querySelectorAll('input').length, 1);
   assert.equal(events[0].querySelector('input').checked, true); assert.equal(events[1].querySelector('input').checked, false);

@@ -1527,6 +1527,79 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
   refresh();
 }
 
+async function appendAutomationSettings(body, data) {
+  const registrationText = registration => {
+    if (registration?.state === 'registered') return `系统任务已注册：北京时间 ${registration.time || '15:00'} 自动运行，退出工作台后仍有效。`;
+    if (registration?.state === 'paused') return '自动化配置已保留，系统定时执行尚未启用。请重新保存自动化设置。';
+    if (registration?.state === 'disabled' && registration.enabled === false && registration.taskPresent === false) return '系统自动化已关闭，任务已注销。';
+    const reasons = { SCHEDULER_MODE_UNSUPPORTED: '当前本地运行模式不支持系统自动化，请在运行路径中配置 Zotero Desktop 或 Web。', SCHEDULER_LAUNCHCTL_FAILED: '无法连接 macOS 任务服务，请在当前用户桌面会话中重试。', SCHEDULER_PATH_UNSAFE: '任务路径权限不符合安全要求。', SCHEDULER_REGISTER_UNCONFIRMED: 'macOS 未确认任务注册，请检查系统状态后重试。', SCHEDULER_PREVIEW_ONLY: '当前为模拟预览，不会创建系统任务。', SCHEDULER_HOST_TIMEZONE_REQUIRED: '当前 macOS 时区不受支持，需使用 Asia/Shanghai 时区。', SCHEDULER_PREFLIGHT_BLOCKED: '配置或运行状态未通过安全检查。', SCHEDULER_GUI_SESSION_REQUIRED: '需要在当前用户的桌面会话中启动。', SCHEDULER_TASK_RUNNING: '任务正在执行，请完成后重新保存。', SCHEDULER_PACKAGED_LAYOUT_REQUIRED: '当前启动方式不支持系统任务，请使用安装后的桌面应用。' };
+    return `${registration?.state === 'failed' ? '系统任务注册失败。' : '系统任务注册尚未确认。'}${reasons[registration?.code] || '请检查配置后重新保存，或重新启动应用。'}`;
+  };
+  const taskStatus = el('p', '正在核对系统任务…', 'meta'); taskStatus.setAttribute('aria-live', 'polite');
+  const card = el('section', undefined, 'settings-section automation-settings');
+  card.append(el('h3', '总体任务与调度'));
+  for (const [id, title, description] of [
+    ['radar.enabled', '每日雷达', '在研究简报间隔期间运行每日检索。'],
+    ['weekly.interval', '研究简报', '按设定间隔汇总文献。'],
+    ['integrity.enabled', '撤稿检测', '运行时检查文献的撤稿与更正状态。'],
+    ['scheduler.time', '自动执行时间', '北京时间（Asia/Shanghai），每日雷达与研究简报共用。'],
+  ]) {
+    const entry = data.find(item => item.id === id);
+    const row = el('div', undefined, 'automation-row setting'); row.dataset.setting = id;
+    const controlId = `automation-${id.replaceAll('.', '-')}`;
+    const titleLabel = el('label', title); titleLabel.htmlFor = controlId;
+    row.append(titleLabel, el('p', description, 'automation-description meta'));
+    const controls = el('div', undefined, 'automation-controls');
+    row.append(controls); card.append(row);
+    if (!entry?.available) { controls.append(el('p', '配置暂不可用，请稍后重试。', 'field-error')); continue; }
+    const input = ['weekly.interval', 'scheduler.time'].includes(id) ? el('input') : settingControl(entry);
+    input.id = controlId;
+    const field = el('div', undefined, 'automation-field');
+    const valueRow = el('div', undefined, 'automation-value');
+    const fieldFeedback = el('div', undefined, 'field-feedback');
+    field.append(valueRow, fieldFeedback);
+    valueRow.append(input);
+    let hint;
+    if (id === 'weekly.interval') {
+      input.type = 'number'; input.min = entry.validation.min; input.max = entry.validation.max;
+      input.step = '1'; input.required = true; input.value = entry.value;
+      const unit = el('span', '天'); unit.id = `${controlId}-unit`; valueRow.append(unit);
+      input.setAttribute('aria-describedby', unit.id);
+      hint = fieldNote(fieldFeedback, input, entry.enabled === false
+        ? '已停用，保存新间隔后启用。'
+        : `允许范围：${input.min}–${input.max} 天`);
+    } else if (id === 'scheduler.time') {
+      input.type = 'time'; input.step = '60'; input.required = true; input.value = entry.value;
+    }
+    const feedback = el('div', undefined, 'automation-feedback');
+    const save = button('保存', async () => {
+      const value = id === 'scheduler.time' ? input.value : id === 'weekly.interval' ? Number(input.value) : input.checked;
+      if (id === 'scheduler.time' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) {
+        throw Object.assign(new Error('请输入有效的 HH:mm 时间。'), { field: input });
+      }
+      if (id === 'weekly.interval' && (!input.value.trim() || !Number.isInteger(value) || value < Number(input.min) || value > Number(input.max))) {
+        throw Object.assign(new Error(`请输入 ${input.min}–${input.max} 之间的正整数天数。`), { field: input });
+      }
+      save.textContent = '保存中…';
+      try {
+        const result = await api('/api/settings', { id, value }, { announce: false });
+        entry.value = value;
+        if (hint) { entry.enabled = true; hint.textContent = `允许范围：${input.min}–${input.max} 天`; }
+        taskStatus.textContent = registrationText(result.scheduling);
+        notice.textContent = `${title}配置已保存。`;
+      } finally { save.textContent = '保存'; }
+    });
+    save.formFeedback = feedback;
+    controls.append(field, save, feedback);
+  }
+  taskStatus.classList.add('automation-status');
+  card.append(taskStatus);
+  body.append(card);
+  try { taskStatus.textContent = registrationText((await api('/api/schedule-status')).registration); }
+  catch { taskStatus.textContent = '系统任务注册状态未知，请重新读取。'; }
+  return card;
+}
+
 async function settings(group = settingsGroup, view = settingsView) {
   clearCredentialInputs();
   settingsGroup = Object.hasOwn(settingViews, group) ? group : 'common';
@@ -1543,53 +1616,7 @@ async function settings(group = settingsGroup, view = settingsView) {
   const body = el('div', undefined, 'settings-body page-content');
   main.append(body);
   if (settingsGroup === 'automation') {
-    const registrationText = registration => {
-      if (registration?.state === 'registered') return `系统任务已注册：北京时间 ${registration.time || '15:00'} 自动运行，退出工作台后仍有效。`;
-      if (registration?.state === 'paused') return '自动化配置已保留，系统定时执行尚未启用。请重新保存自动化设置。';
-      if (registration?.state === 'disabled' && registration.enabled === false && registration.taskPresent === false) return '系统自动化已关闭，任务已注销。';
-      const reasons = { SCHEDULER_MODE_UNSUPPORTED: '当前本地运行模式不支持系统自动化，请在运行路径中配置 Zotero Desktop 或 Web。', SCHEDULER_LAUNCHCTL_FAILED: '无法连接 macOS 任务服务，请在当前用户桌面会话中重试。', SCHEDULER_PATH_UNSAFE: '任务路径权限不符合安全要求。', SCHEDULER_REGISTER_UNCONFIRMED: 'macOS 未确认任务注册，请检查系统状态后重试。', SCHEDULER_PREVIEW_ONLY: '当前为模拟预览，不会创建系统任务。', SCHEDULER_HOST_TIMEZONE_REQUIRED: '当前 macOS 时区不受支持，需使用 Asia/Shanghai 时区。', SCHEDULER_PREFLIGHT_BLOCKED: '配置或运行状态未通过安全检查。', SCHEDULER_GUI_SESSION_REQUIRED: '需要在当前用户的桌面会话中启动。', SCHEDULER_TASK_RUNNING: '任务正在执行，请完成后重新保存。', SCHEDULER_PACKAGED_LAYOUT_REQUIRED: '当前启动方式不支持系统任务，请使用安装后的桌面应用。' };
-      return `${registration?.state === 'failed' ? '系统任务注册失败。' : '系统任务注册尚未确认。'}${reasons[registration?.code] || '请检查配置后重新保存，或重新启动应用。'}`;
-    };
-    const taskStatus = el('p', '正在核对系统任务…', 'meta'); taskStatus.setAttribute('aria-live', 'polite');
-    const card = el('section', undefined, 'settings-section automation-settings');
-    for (const [id, title, description] of [
-      ['radar.enabled', '每日雷达', '在研究简报间隔期间运行每日检索。'],
-      ['weekly.interval', '研究简报', '按间隔生成研究简报，默认每 7 天一次。'],
-      ['integrity.enabled', '撤稿检测', '运行时检查文献的撤稿与更正状态。'],
-      ['scheduler.time', '自动执行时间', '北京时间（Asia/Shanghai），每日雷达与研究简报共用。'],
-    ]) {
-      const entry = data.find(item => item.id === id); const row = el('div', undefined, 'automation-row'); row.dataset.setting = id;
-      const copy = el('div', undefined, 'automation-copy'); const controlId = `automation-${id.replaceAll('.', '-')}`;
-      const titleLabel = el('label', title); titleLabel.htmlFor = controlId;
-      const hintText = id === 'weekly.interval' && entry?.enabled === false ? '当前已停用。保存新间隔后启用。' : description;
-      copy.append(titleLabel); row.append(copy);
-      const controls = el('div', undefined, 'automation-controls');
-      if (!entry?.available) { controls.append(el('p', '配置暂不可用，请稍后重试。', 'field-error')); row.append(controls); card.append(row); continue; }
-      const input = ['weekly.interval', 'scheduler.time'].includes(id) ? el('input') : settingControl(entry); input.id = controlId;
-      if (id === 'weekly.interval') { input.type = 'number'; input.min = entry.validation.min; input.max = entry.validation.max; input.step = '1'; input.required = true; input.value = entry.value; input.setAttribute('aria-describedby', `${controlId}-unit`); }
-      if (id === 'scheduler.time') { input.type = 'time'; input.step = '60'; input.required = true; input.value = entry.value; }
-      controls.append(input);
-      if (id === 'weekly.interval') { const unit = el('span', '天'); unit.id = `${controlId}-unit`; controls.append(unit); }
-      const save = button('保存', async () => {
-        const value = id === 'scheduler.time' ? input.value : id === 'weekly.interval' ? Number(input.value) : input.checked;
-        if (id === 'scheduler.time' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) { notice.textContent = '请输入有效的 HH:mm 时间，未保存。'; return; }
-        if (id === 'weekly.interval' && (!input.value.trim() || !Number.isInteger(value) || value < Number(input.min) || value > Number(input.max))) {
-          input.setCustomValidity(`请输入 ${input.min}–${input.max} 之间的正整数天数。`); input.reportValidity(); notice.textContent = `研究简报间隔须为 ${input.min}–${input.max} 天的正整数，未保存。`; return;
-        }
-        notice.textContent = '正在保存并核对系统任务…';
-        const result = await api('/api/settings', { id, value }); entry.value = value;
-        if (id === 'weekly.interval') { entry.enabled = true; hint.textContent = description; }
-        taskStatus.textContent = registrationText(result.scheduling);
-        notice.textContent = `${title}配置已保存。${taskStatus.textContent}`;
-      });
-      input.addEventListener('input', () => input.setCustomValidity(''));
-      controls.append(save);
-      const hint = fieldNote(controls, input, hintText);
-      row.append(controls); card.append(row);
-    }
-    body.append(card, taskStatus);
-    try { taskStatus.textContent = registrationText((await api('/api/schedule-status')).registration); }
-    catch { taskStatus.textContent = '系统任务注册状态未知，请重新读取。'; }
+    await appendAutomationSettings(body, data);
     return;
   }
   const appendSettingsControls = (container, entries, saveName, saveLabel = '保存本组', options = {}) => {
@@ -1730,6 +1757,24 @@ async function settings(group = settingsGroup, view = settingsView) {
     const actions = el('div', undefined, 'actions group-save section-actions'); save = button('', async () => { const selected = options.value; if (!selected) throw new Error('请先选择一种运行路径。'); const selectedRecords = records.filter((entry) => entry.pathName === selected || entry.pathName === 'shared' && selected !== 'local'); const updates = [{ id: 'runtime.mode', value: selected }]; for (const record of selectedRecords) { const value = settingValue(record.entry, record.input); if (record.required && value === undefined && !String(record.entry.value || '').trim()) throw Object.assign(new Error(`请先填写${record.entry.description}，原设置未改变。`), { field: record.input }); if (record.input.checkValidity?.() === false) throw Object.assign(new Error('请按字段要求输入有效值，原设置未改变。'), { field: record.input }); if (value !== undefined) updates.push({ id: record.entry.id, value }); } await api('/api/settings', { updates }); mode.value = selected; mode.ownerPresent = true; current.textContent = `当前运行路径：${runtimePaths[selected].title}`; current.className = 'runtime-current'; for (const record of selectedRecords) { const value = settingValue(record.entry, record.input); record.entry.ownerPresent = true; if (value !== undefined) { record.entry.value = value; if (record.input.dataset?.replacement === 'true') record.input.value = ''; } if (record.currentValue) record.currentValue.textContent = settingNoteText(record.entry, record.entry.id === 'web.userId' ? 'Zotero 数字 User ID，PaperEcho 的 Web 路径使用个人文库' : '留空保留当前值'); } panels[selected].querySelector('.runtime-readiness').textContent = readinessFor[selected](); notice.textContent = selected === 'web' ? 'Zotero Web 配置已保存；下次运行生效。连接状态仍由运行前检测确认。' : '“运行路径”已保存，下次运行生效；连接与路径可用性仍由运行前检查确认。'; }); save.className = 'primary'; actions.append(save); section.append(actions); sync(); body.append(section); return;
   }
   if (settingsGroup === 'connections' && settingsView === 'notifications') {
+    const overall = await appendAutomationSettings(body, data);
+    const preferences = el('section', undefined, 'settings-subgroup notification-preferences');
+    preferences.append(el('h4', '通知发送时机'));
+    const events = new Map();
+    for (const [event, title] of [['radar', '每日雷达通知'], ['weekly', '研究简报通知']]) {
+      const region = el('section', undefined, 'notification-event'); region.dataset.event = event;
+      region.append(el('h4', title)); preferences.append(region); events.set(`notification.${event}`, region);
+    }
+    const other = el('details', undefined, 'notification-other'); other.append(el('summary', '其它提醒')); preferences.append(other);
+    const preferenceEntries = data.filter(entry => entry.id.startsWith('notification.')).map(entry => ({
+      ...entry, description: events.has(entry.id) ? '启用通知' : entry.description,
+    }));
+    appendSettingsControls(preferences, preferenceEntries, '通知偏好', '保存通知偏好', {
+      rowContainer: entry => events.get(entry.id) || other,
+    });
+    other.hidden = !preferenceEntries.some(entry => !events.has(entry.id));
+    overall.append(preferences);
+    body.append(el('h3', '通知渠道', 'notification-channels-title'));
     const { channels } = await api('/api/notifications');
     const names = { email: 'Email', qq: 'QQ', wechat: '微信', feishu: '飞书', wecom: '企业微信' };
     const readinessLabels = { configured: '配置完整', incomplete: '配置不完整', invalid: '配置错误' };
@@ -1885,22 +1930,6 @@ async function settings(group = settingsGroup, view = settingsView) {
     }
     showSelectedChannel();
 
-    const preferences = el('section', undefined, 'settings-section section notification-preferences');
-    preferences.append(el('h3', '发送时机', 'section-header'));
-    const events = new Map();
-    for (const [event, title] of [['radar', '每日雷达通知'], ['weekly', '研究简报通知']]) {
-      const region = el('section', undefined, 'notification-event'); region.dataset.event = event;
-      region.append(el('h4', title)); preferences.append(region); events.set(`notification.${event}`, region);
-    }
-    const other = el('details', undefined, 'notification-other'); other.append(el('summary', '其它提醒')); preferences.append(other);
-    const preferenceEntries = data.filter(entry => entry.id.startsWith('notification.')).map(entry => ({
-      ...entry, description: events.has(entry.id) ? '启用通知' : entry.description,
-    }));
-    appendSettingsControls(preferences, preferenceEntries, '通知偏好', '保存通知偏好', {
-      rowContainer: entry => events.get(entry.id) || other,
-    });
-    other.hidden = !preferenceEntries.some(entry => !events.has(entry.id));
-    body.append(preferences);
     return;
   }
   if (settingsGroup === 'common') {
