@@ -242,6 +242,28 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .workbench-view .channel-dialog.settings-section{max-height:calc(100dvh - var(--preview-banner-height,0px) - 48px)}
 .workbench-view .channel-dialog-body,.workbench-view .channel-credentials{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 24px;align-items:start}
 .workbench-view .channel-dialog-body>:not(.setting),.workbench-view .channel-credentials>:not(.setting){grid-column:1/-1}
+.workbench-view .channel-dialog .channel-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 20px;
+  min-width: 0;
+  align-items: start;
+}
+.channel-fields > :not(.setting) { grid-column: 1 / -1; }
+.workbench-view .channel-dialog .channel-enable {
+  grid-column: 1 / -1;
+  padding-bottom: 8px;
+}
+.workbench-view .channel-dialog .channel-enable label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+body.workbench-view .channel-dialog:has(.channel-fields[hidden]) .channel-dialog-body { flex: 0 0 auto; }
+@media (max-width: 760px) {
+  .workbench-view .channel-dialog .channel-fields { grid-template-columns: minmax(0, 1fr); }
+}
 .workbench-view .channel-dialog .setting{padding:0;margin:0;border:0}
 .workbench-view .channel-dialog label{max-width:none;margin:0;font-size:14px;line-height:22px}
 .workbench-view .channel-dialog .setting-current{margin:0 0 8px;font-size:13px}
@@ -451,10 +473,36 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 }
 .workbench-view #content[data-workbench-page=home] .manual-run-heading { flex-wrap: wrap; }
 [data-workbench-page=home] .manual-run-entry[data-state=failed] .manual-run-state { color: var(--danger); }
+.workbench-view #content[data-workbench-page=home] .manual-run-details {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 8px 20px;
+  padding-block-start: 12px;
+  border-top: 1px solid var(--border);
+}
+.workbench-view #content .manual-run-details > :not(ol, .manual-run-output) { grid-column: 1 / -1; }
+.workbench-view #content .manual-run-details :is(.manual-run-facts, .manual-run-output) { margin: 0; padding: 0; border-top: 0; }
+.workbench-view #content .manual-run-details .manual-run-facts { padding-bottom: 12px; }
+.workbench-view #content .manual-run-details :is(ol, .manual-run-output) { min-width: 0; max-height: 320px; overflow: auto; overscroll-behavior: contain; }
+.home-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 16px var(--workbench-gutter);
+  align-items: start;
+}
+@media (max-width: 950px) {
+  .home-overview, .workbench-view #content[data-workbench-page=home] .manual-run-details { grid-template-columns: minmax(0, 1fr); }
+  .workbench-view #content .manual-run-details > :is(ol, .manual-run-output) { max-height: none; }
+}
 .workbench-view #content[data-workbench-page=home] .home-section {
-  margin-block: 0 20px;
-  padding-block: 0 14px;
-  border-bottom: 1px solid var(--border);
+  min-width: 0;
+  margin: 0;
+  padding: clamp(14px, 2.1vw, 22px);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
 }
 [data-workbench-page=home] .home-section h3 { margin: 0 0 8px; font-size: 18px; }
 .home-task-list {
@@ -498,48 +546,6 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .home-result-facts dd { margin: 0; font-variant-numeric: tabular-nums; font-size: 14px; }
 .home-results .plan-alert { margin-top: 12px; }
 
-.run-summary {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  align-items: center;
-  gap: 8px 24px;
-  margin-bottom: 14px;
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: var(--surface);
-}
-.run-overview { grid-row: span 2; }
-.run-overview h3 { margin: 0 0 2px; font-size: 14px; color: var(--secondary); }
-.run-total { display: flex; gap: 5px; align-items: baseline; margin: 0; }
-.run-total strong { font-size: clamp(24px, 3vw, 32px); line-height: 1.15; color: var(--text); font-variant-numeric: tabular-nums; }
-.run-fact-group { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
-.run-fact-label { flex: none; color: var(--secondary); font-size: 12px; font-weight: 650; }
-.run-fact-group ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 6px;
-  min-width: 0;
-  max-width: 100%;
-  padding: 0;
-  margin: 0;
-  list-style: none;
-}
-.run-fact-group li {
-  display: flex;
-  gap: 5px;
-  align-items: baseline;
-  min-width: 0;
-  max-width: 100%;
-  padding: 3px 8px;
-  border-radius: 20px;
-  background: var(--surface-subtle);
-  color: var(--secondary);
-  font-size: 12px;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-.run-fact-group strong { font-variant-numeric: tabular-nums; }
-.run-grades li { background: var(--tint); color: var(--primary); font-size: 13px; padding: 4px 9px; }
 .review-columns {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(200px, 25%);
@@ -677,6 +683,29 @@ body.workbench-view .channel-dialog .channel-dialog-actions { gap: 8px; }
   border-top: 0;
 }
 .workbench-view #content .source-editor > .credential-setting > p:first-child { border-bottom: 0; }
+.field-note {
+  display: block;
+  margin: 5px 0 0;
+  color: var(--secondary);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.setting > .field-error, .automation-controls > .field-error { margin: 5px 0 0; font-weight: 600; }
+.workbench-view #content .automation-controls > :is(.field-note, .field-error) { grid-column: 1 / -1; flex-basis: 100%; }
+.workbench-view #content .automation-controls { flex-wrap: wrap; }
+.workbench-view #content .source-editor .source-credential { grid-column: 1 / -1; }
+.workbench-view #content .source-editor .source-credential .credential-editor {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+}
+.workbench-view #content .source-editor .source-credential .credential-editor > label { flex: 1 1 14rem; }
+.workbench-view #content .source-editor .source-credential .credential-editor > button { margin: 0; }
+.source-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.source-checks p { margin: 0; }
 .source-form-note { grid-column: 1 / -1; margin: 0; }
 .workbench-view #content .source-editor > .credential-setting > .credential-editor { margin-top: 4px; }
 .workbench-view #content .source-editor .rss-row {
@@ -724,22 +753,16 @@ body.workbench-view .channel-dialog .channel-dialog-actions { gap: 8px; }
   min-width: 0;
   padding: 0;
 }
-.workbench-view #content .feature-fields > :is(.credential-setting, .capability-status, :not(.setting)) { grid-column: 1 / -1; }
+.workbench-view #content .feature-fields > :is(.credential-setting, .capability-status, .setting:has(.rss-row), :not(.setting)) { grid-column: 1 / -1; }
 .workbench-view #content .feature-fields label { overflow-wrap: anywhere; }
 .workbench-view #content .feature-fields > .feature-field {
   display: grid;
-  grid-template-rows: subgrid;
-  grid-row: span 4;
-  row-gap: 4px;
+  align-content: start;
+  row-gap: 0;
+  min-width: 0;
   padding-block: 4px;
 }
-.workbench-view #content .feature-fields .feature-field > label {
-  display: grid;
-  grid-template-rows: subgrid;
-  grid-row: span 2;
-  row-gap: 6px;
-}
-.workbench-view #content .feature-fields .feature-field :is(.setting-current, label, label > input) { margin: 0; }
+.workbench-view #content .feature-fields .feature-field > label { margin: 0; }
 .workbench-view #content .feature-fields > .setting:not(.feature-field) { grid-column: 1 / -1; }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -775,8 +798,6 @@ body.workbench-view .channel-dialog .channel-dialog-actions { gap: 8px; }
   }
 }
 @media (max-width: 560px) {
-  .run-summary { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .run-overview { grid-row: auto; display: flex; align-items: baseline; gap: 10px; }
   .ai-workspace .ai-toggle-controls { flex-basis: 100%; }
   .workbench-view #content .feature-fields { grid-template-columns: minmax(0, 1fr); }
   .workbench-view #content .feature-fields > .feature-field,

@@ -53,8 +53,14 @@ function button(text, action) { const node = el('button', text); node.type = 'bu
   modal?.setBusy(true);
   const scope = modal?.dialog || node.closest('.setting, article, .research-form, .settings-subgroup, .settings-section');
   const previousNotice = notice.textContent;
-  scope?.querySelectorAll('.field-error,.save-state').forEach((entry) => entry.remove());
-  scope?.querySelectorAll('[aria-invalid]').forEach((entry) => { entry.removeAttribute('aria-invalid'); entry.removeAttribute('aria-describedby'); });
+  const previousErrors = new Set([...(scope?.querySelectorAll('.field-error') || [])].map(entry => entry.id));
+  scope?.querySelectorAll('.field-error,.save-state').forEach(entry => entry.remove());
+  scope?.querySelectorAll('[aria-invalid]').forEach(entry => {
+    entry.removeAttribute('aria-invalid');
+    const descriptions = (entry.getAttribute('aria-describedby') || '').split(' ').filter(id => id && !previousErrors.has(id));
+    if (descriptions.length) entry.setAttribute('aria-describedby', descriptions.join(' '));
+    else entry.removeAttribute('aria-describedby');
+  });
   try { await action(); if (scope?.isConnected && notice.textContent && notice.textContent !== previousNotice) { const state = el('p', notice.textContent, 'save-state meta'); state.setAttribute('role', 'status'); scope.append(state); } } catch (error) {
     const fields = [...(scope?.querySelectorAll('input,select,textarea') || [])];
     const field = fields.includes(error.field) ? error.field : null;
@@ -64,9 +70,12 @@ function button(text, action) { const node = el('button', text); node.type = 'bu
       message.id = `error-${crypto.randomUUID()}`;
       message.setAttribute('role', 'alert');
       message.tabIndex = -1;
-      scope.append(message);
-      const invalid = field ? [field] : fields;
-      invalid.forEach(entry => { entry.setAttribute('aria-invalid', 'true'); entry.setAttribute('aria-describedby', message.id); });
+      const fieldRow = field?.closest('.setting, .automation-controls');
+      (fieldRow || scope).append(message);
+      if (field) {
+        field.setAttribute('aria-invalid', 'true');
+        field.setAttribute('aria-describedby', [field.getAttribute('aria-describedby'), message.id].filter(Boolean).join(' '));
+      }
       if (field) field.focus();
       else if (modal) message.focus();
     }
@@ -75,6 +84,13 @@ function button(text, action) { const node = el('button', text); node.type = 'bu
 }); return node; }
 function select(values, selected) { const node = el('select'); for (const [value, label] of values) { const option = el('option', label); option.value = value; node.append(option); } node.value = selected || ''; return node; }
 function label(text, input) { const node = el('label', text); input.id ||= `field-${crypto.randomUUID()}`; input.setAttribute('aria-label', text); node.htmlFor = input.id; node.append(input); return node; }
+function fieldNote(container, input, text) {
+  const note = el('small', text, 'field-note');
+  note.id = `hint-${crypto.randomUUID()}`;
+  container.append(note);
+  input.setAttribute('aria-describedby', [input.getAttribute('aria-describedby'), note.id].filter(Boolean).join(' '));
+  return note;
+}
 function pageIntro(title, text) { const intro = el('header', undefined, 'page-intro page-header'); intro.append(el('h2', title)); if (text) intro.append(el('p', text, 'lead')); return intro; }
 function tertiaryNav(label, entries, current, routePrefix) {
   const nav = el('nav', undefined, 'tertiary-nav page-toolbar'); nav.setAttribute('aria-label', label);
@@ -421,7 +437,7 @@ async function home() {
   const grades = gradeCounts(items);
   main.append(pageIntro('研究工作空间'));
   const task = taskCard(schedule);
-  task.append(manualRunView(schedule));
+  task.append(...manualRunView(schedule));
   main.append(task);
 
   const pending = el('section', undefined, 'home-section home-pending');
@@ -445,7 +461,8 @@ async function home() {
   const research = el('div', undefined, 'home-research');
   research.append(el('span', '研究方向有变化？'), button('提交研究方向反馈', () => navigate('feedback/research')));
   pending.append(research);
-  main.append(pending);
+  const overview = el('div', undefined, 'home-overview');
+  overview.append(pending);
 
   const results = el('section', undefined, 'home-section home-results');
   results.append(el('h3', '最近成果'));
@@ -473,7 +490,8 @@ async function home() {
       results.append(alert);
     }
   }
-  main.append(results);
+  overview.append(results);
+  main.append(overview);
 }
 // Preview and real execution use separate controllers with the same view.
 function workflowPreview() {
@@ -522,7 +540,7 @@ function manualRunView(plan) {
   actions.append(toggle); heading.append(copy, actions); view.append(heading);
   const labels = { idle: '未运行', running: '运行中', success: '成功', failed: '失败', unknown: '状态未知' };
   const recent = el('span', undefined, 'meta'); view.append(recent);
-  const detail = el('div', undefined, 'manual-run-details'); detail.id = 'manual-run-detail'; view.append(detail);
+  const detail = el('div', undefined, 'manual-run-details'); detail.id = 'manual-run-detail';
   toggle.setAttribute('aria-controls', detail.id);
   const syncExpanded = () => { detail.hidden = !manualRunExpanded; toggle.textContent = manualRunExpanded ? '收起详情' : '展开详情'; toggle.setAttribute('aria-expanded', String(manualRunExpanded)); };
   const facts = el('dl', undefined, 'manual-run-facts'); const values = {};
@@ -557,7 +575,8 @@ function manualRunView(plan) {
     recent.textContent = state?.startedAt ? `最近${preview ? '模拟' : '手动'}运行：${time(state.startedAt)}` : '';
     syncExpanded();
     values.elapsed.textContent = state.startedAt && Number.isFinite(state.elapsed) ? `${Math.floor(state.elapsed / 60)} 分 ${state.elapsed % 60} 秒` : '—'; values.startedAt.textContent = time(state.startedAt); values.endedAt.textContent = time(state.endedAt);
-    current.textContent = state.status === 'idle' ? '尚未开始' : `${state.status === 'failed' ? '失败阶段' : '当前阶段'}：${state.phase || state.stages[state.current]?.name || '尚未确认'}`;
+    current.hidden = state.status === 'running';
+    current.textContent = state.status === 'idle' ? '尚未开始' : `${state.status === 'failed' ? '失败阶段' : '最后阶段'}：${state.phase || state.stages[state.current]?.name || '尚未确认'}`;
     progress.hidden = !preview;
     const list = detail.querySelector('ol');
     if (stageRows.length !== state.stages.length) {
@@ -575,7 +594,7 @@ function manualRunView(plan) {
     if (state.settingTarget) output.append(button('前往设置', () => state.settingTarget === 'runtime.path' ? navigate('settings/runtime/path') : goToSetting(state.settingTarget))); output.append(el('strong', preview && state.status === 'success' ? '模拟产物 · 未创建文件' : '本次运行产物'), el('p', state.status === 'failed' && !state.products.length ? (preview ? '本次模拟未生成最终产物。' : '尚无已确认产物。') : state.products.length ? '' : '尚无产物。', 'meta'));
     for (const product of state.products) output.append(el('p', product.name), el('code', product.path));
   };
-  refresh(); disposeManualRunView = controller.subscribe(refresh); return view;
+  refresh(); disposeManualRunView = controller.subscribe(refresh); return [view, detail];
 }
 function empty(title, text) { const box = el('section', undefined, 'empty-state'); box.append(el('h3', title), el('p', text)); main.append(box); }
 async function downloadSupportBundle() {
@@ -710,36 +729,13 @@ async function weekly() {
   if (!visibleItems.length) { empty('暂时没有可查看的文献', '当前实例尚无可用的 A、B、C 级文献。'); return; }
   const counts = gradeCounts(visibleItems); const filters = el('nav', undefined, 'grade-filters page-toolbar'); filters.setAttribute('aria-label', '按最终等级筛选');
   const list = el('section', undefined, 'document-list page-content document-column');
-  const sourceCounts = new Map();
-  for (const item of visibleItems) {
-    const source = item.source || '来源未标注';
-    sourceCounts.set(source, (sourceCounts.get(source) || 0) + 1);
-  }
-  const summary = el('div', undefined, 'run-summary'); summary.setAttribute('role', 'region'); summary.setAttribute('aria-label', '本次运行');
-  const total = el('p', undefined, 'run-total');
-  total.append(el('span', '共'), el('strong', String(visibleItems.length)), el('span', '篇'));
-  const overview = el('div', undefined, 'run-overview');
-  overview.append(el('h3', '本次运行'), total);
-  const badges = (title, entries, className) => {
-    const group = el('div', undefined, `run-fact-group ${className}`);
-    const list = el('ul'); list.setAttribute('aria-label', title);
-    for (const [name, count] of entries) {
-      const badge = el('li');
-      badge.append(el('span', name), el('strong', String(count)));
-      list.append(badge);
-    }
-    group.append(el('span', title, 'run-fact-label'), list);
-    return group;
-  };
-  summary.append(overview, badges('评级', Object.entries(counts).map(([grade, count]) => [`${grade}级`, count]), 'run-grades'),
-    badges('来源', sourceCounts, 'run-sources'));
   const range = el('span');
   range.setAttribute('role', 'status');
   const pages = el('div', undefined, 'actions');
   const previous = button('上一页', () => move(-50));
   const next = button('下一页', () => move(50));
   pages.append(previous, range, next);
-  main.append(summary, filters, list, pages);
+  main.append(filters, list, pages);
   let selected = 'all';
   let start = 0;
   const choices = new Map();
@@ -1024,9 +1020,11 @@ function rssEditor(setting, container, changed = () => {}) {
     list.replaceChildren();
     entries.forEach((entry, index) => {
       const row = el('div', undefined, 'rss-row'); const name = el('input'); name.value = entry.name; name.placeholder = '例如：期刊或机构名称'; const url = el('input'); url.type = 'url'; url.value = entry.url; url.placeholder = '例如：https://example.com/feed.xml'; const enabled = el('input'); enabled.type = 'checkbox'; enabled.checked = entry.enabled;
-      const publicationTitle = el('input'); publicationTitle.value = entry.publicationTitle ?? ''; publicationTitle.maxLength = 200; publicationTitle.placeholder = '仅填写该 Feed 对应的正式期刊名；综合来源留空';
+      const publicationTitle = el('input'); publicationTitle.value = entry.publicationTitle ?? ''; publicationTitle.maxLength = 200; publicationTitle.placeholder = '正式期刊名';
       name.oninput = () => { entry.name = name.value; }; url.oninput = () => { entry.url = url.value; }; enabled.onchange = () => { entry.enabled = enabled.checked; }; publicationTitle.oninput = () => { entry.publicationTitle = publicationTitle.value; };
-      row.append(label('Feed 名称（订阅源显示名称）', name), label('期刊名称 / Publication Title（可选）', publicationTitle), label('RSS URL', url), label('启用', enabled), button('删除该订阅', () => { entries.splice(index, 1); draw(); changed(); })); list.append(row);
+      const venue = label('期刊名称 / Publication Title（可选）', publicationTitle);
+      fieldNote(venue, publicationTitle, '综合来源可留空。');
+      row.append(label('Feed 名称（订阅源显示名称）', name), venue, label('RSS URL', url), label('启用', enabled), button('删除该订阅', () => { entries.splice(index, 1); draw(); changed(); })); list.append(row);
     });
   };
   draw(); container.append(list, button('添加 RSS', () => { entries.push({ name: '', url: '', enabled: false }); draw(); changed(); }));
@@ -1046,12 +1044,17 @@ function currentSettingText(setting) {
   if (['runtime.projectRoot', 'local.input', 'local.output', 'local.feedback', 'desktop.zoteroExe', 'translation.model', 'preference.model', 'web.userId'].includes(setting.id)) return `${prefix}${String(setting.value)}`;
   return `${prefix}${['number', 'integer'].includes(setting.type) ? String(setting.value) : '已配置'}`;
 }
+function settingNoteText(entry, context = '') {
+  const range = entry.validation?.min !== undefined || entry.validation?.max !== undefined
+    ? `允许范围：${entry.validation.min ?? '不限'}–${entry.validation.max ?? '不限'}` : '';
+  return [`当前：${currentSettingText(entry)}`, range, context].filter(Boolean).join(' · ');
+}
 function settingControl(setting) {
   let input;
   if (setting.id === 'sources.override') {
     input = el('fieldset', undefined, 'setting-options source-options'); input.append(el('legend', setting.description));
-    const labels = { rss: '启用 RSS 期刊订阅', pubmed_pmc: 'PubMed / PMC', openalex: 'OpenAlex', semantic_scholar: 'Semantic Scholar', crossref: 'Crossref', europe_pmc: 'Europe PMC', arxiv: 'arXiv' };
-    const shown = setting.optionScope === 'rss' ? ['rss'] : setting.validation.values.filter((value) => value !== 'rss');
+    const labels = { rss: '启用 RSS 期刊订阅', pubmed_pmc: setting.optionScope === 'pubmed_pmc' ? '启用 PubMed / PMC' : 'PubMed / PMC', openalex: 'OpenAlex', semantic_scholar: 'Semantic Scholar', crossref: 'Crossref', europe_pmc: 'Europe PMC', arxiv: 'arXiv' };
+    const shown = ['rss', 'pubmed_pmc'].includes(setting.optionScope) ? [setting.optionScope] : setting.validation.values.filter(value => value !== 'rss');
 
     for (const value of shown) { const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.value = value; checkbox.checked = (setting.value || []).includes(value); input.append(label(labels[value] || value, checkbox)); }
     Object.defineProperty(input, 'value', { get: () => [...(setting.sourceEntry?.value || setting.value || []).filter(value => !shown.includes(value)), ...[...input.querySelectorAll('input')].filter((entry) => entry.checked).map((entry) => entry.value)] });
@@ -1093,7 +1096,7 @@ function appendCredentialEditor(section, item, onStatusChange = () => {}, { comp
   status.textContent = statusText(); row.append(status); section.append(row);
   if (!writable()) { if (compact) { const field = el('input'); field.type = 'password'; field.readOnly = true; field.placeholder = item.configured ? '已配置，由外部管理' : '来源待确认'; row.append(label(names[item.id], field)); } row.append(el('p', item.reason || '请在原配置入口维护并重启；此处不允许写入。', 'muted')); return row; }
   let editing = !item.configured, busy = false, focusTarget = null;
-  const input = el('input'); input.type = 'password'; input.value = ''; input.autocomplete = 'new-password'; input.maxLength = 4096; input.placeholder = '输入新值；原值不会回显';
+  const input = el('input'); input.type = 'password'; input.value = ''; input.autocomplete = 'new-password'; input.maxLength = 4096; input.placeholder = '输入新值';
   const editor = el('div', undefined, 'credential-editor');
   const sync = () => {
     status.textContent = statusText();
@@ -1132,7 +1135,9 @@ function appendCredentialEditor(section, item, onStatusChange = () => {}, { comp
   const configure = button('修改', () => { input.value = ''; editing = true; sync(); input.focus(); }); configure.setAttribute('aria-label', `修改${names[item.id]}`);
   const clear = button(item.id === 'ZOTERO_API_KEY' ? '清除' : '清除凭据', () => update('clear')); clear.syncDisabled = restoreControls;
   input.oninput = sync;
-  editor.append(label(compact ? names[item.id] : `${names[item.id]}（新值）`, input), save, cancel);
+  const keyLabel = label(compact ? names[item.id] : `${names[item.id]}（新值）`, input);
+  fieldNote(keyLabel, input, '已保存的值不会回显。');
+  editor.append(keyLabel, save, cancel);
   const actions = el('div', undefined, 'actions credential-actions'); actions.append(configure, clear); row.append(actions, editor); if (compact) editor.append(configure, clear); sync();
   row.refreshCredential = sync;
   return row;
@@ -1325,7 +1330,7 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
       const focused = document.activeElement;
       try {
         const toggles = sourceSettings.filter(item => item.id === 'openalex' || data.some(row => row.id === `${item.id}.enabled`));
-        const mapped = id === 'rss' ? updates : sourceSettingUpdates(updates, sourceEntry, toggles);
+        const mapped = ['rss', 'pubmed_pmc'].includes(id) ? updates : sourceSettingUpdates(updates, sourceEntry, toggles);
         await api('/api/settings', { updates: mapped });
         return mapped;
       } finally {
@@ -1335,18 +1340,21 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
     };
     const saved = updates => {
       const item = editors.get(id);
-      for (const [field] of item.baseline) if (field.type !== 'password') item.baseline.set(field, fieldValue(field));
+      for (const [field] of item.baseline) {
+        if (field.type !== 'password' && !field.disabled && !field.closest('.feature-fields[hidden]')) item.baseline.set(field, fieldValue(field));
+      }
       for (const { id: key, value } of updates) {
         const setting = data.find(row => row.id === key);
         if (setting) setting.value = value;
         if (key === 'sources.override') {
-          for (const target of ['selection', 'rss']) {
+          for (const target of ['selection', 'rss', 'pubmed_pmc']) {
             const editor = editors.get(target);
             for (const field of editor?.panel.querySelector('.source-options')?.querySelectorAll('input') || []) {
               const checked = value.includes(field.value);
               if (field.checked === editor.baseline.get(field)) field.checked = checked;
               editor.baseline.set(field, checked);
             }
+            editor?.controls?.syncDisclosure();
           }
         }
         const editor = editors.get(key.split('.')[0]);
@@ -1360,7 +1368,7 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
     const mount = () => {
       panel.replaceChildren(heading);
       const controls = render(panel, {
-        persist: save, saved, changed: refresh, optionScope: id === 'rss' ? 'rss' : 'databases',
+        persist: save, saved, changed: refresh, optionScope: ['rss', 'pubmed_pmc'].includes(id) ? id : 'databases',
         credentialBusy: busy => { credentialBusy = busy; cancel.syncDisabled(); },
       });
       const fields = id === 'rss' ? panel.querySelector('.source-options')?.querySelectorAll('input') || []
@@ -1383,10 +1391,12 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
   if (sourceEntry) add('selection', '启用来源', (panel, options) => appendControls(panel, [sourceEntry], '文献数据库', '保存本组', [], options));
   const rss = data.filter(row => row.category === 'RSS' && visibleSetting(row));
   if (rss.length || sourceEntry) add('rss', 'RSS 订阅', (panel, options) => {
-    return appendControls(panel, [...(sourceEntry ? [sourceEntry] : []), ...rss], 'RSS 订阅', '保存本组', [], options);
+    return appendControls(panel, [...(sourceEntry ? [sourceEntry] : []), ...rss], 'RSS 订阅', '保存本组', ['sources.override'], options);
   });
   const pubmed = data.filter(row => row.id === 'pubmed.days' && visibleSetting(row));
-  if (pubmed.length) add('pubmed_pmc', 'PubMed / PMC', (panel, options) => appendControls(panel, pubmed, 'PubMed / PMC', '保存 PubMed / PMC', [], options));
+  if (pubmed.length || sourceEntry) add('pubmed_pmc', 'PubMed / PMC', (panel, options) => {
+    return appendControls(panel, [...(sourceEntry ? [sourceEntry] : []), ...pubmed], 'PubMed / PMC', '保存 PubMed / PMC', ['sources.override'], options);
+  });
   for (const source of available) add(source.id, source.name, (panel, options) => {
     const entries = data.filter(row => (row.category === source.category || source.id === 'openalex' && row.id === 'openalex.days') && visibleSetting(row));
     const controls = appendControls(panel, entries, source.name, `保存 ${source.name}`, [`${source.id}.enabled`], options);
@@ -1394,13 +1404,16 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
     const initialConnection = () => !source.credential ? '尚未测试连接。'
       : key?.configured ? '已配置 Key；尚未测试连接。' : '匿名模式；尚未测试连接。';
     const result = el('p', initialConnection(), 'meta'); result.setAttribute('role', 'status');
-    appendCredentialEditor(panel, key, () => { result.textContent = initialConnection(); refresh(); }, { onBusyChange: options.credentialBusy });
+    const fields = controls?.fields || panel;
+    const credential = el('div', undefined, 'source-credential');
+    if (appendCredentialEditor(credential, key, () => { result.textContent = initialConnection(); refresh(); }, { onBusyChange: options.credentialBusy })) fields.prepend(credential);
     const details = el('details', undefined, 'source-help');
     const link = el('a', source.credential ? '官方 API 与 Key 申请说明' : '官方 API 文档');
     link.href = source.docs; link.target = '_blank'; link.rel = 'noopener noreferrer';
     details.append(el('summary', '使用说明'), el('p', source.help, 'meta'), link);
-    panel.append(details);
-    if (source.id === 'crossref') panel.append(button('清除联系邮箱', async () => {
+    fields.append(details);
+    const checks = el('div', undefined, 'source-checks');
+    if (source.id === 'crossref') checks.append(button('清除联系邮箱', async () => {
       await options.persist([{ id: 'crossref.mailto', value: '' }]);
       controls?.syncValue('crossref.mailto', '');
       result.textContent = initialConnection();
@@ -1419,7 +1432,7 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
         throw error;
       }
     });
-    panel.append(test, result);
+    checks.append(test, result); fields.append(checks);
     return controls;
   });
   if (!editors.has(selectedSourceEditor)) selectedSourceEditor = editors.keys().next().value;
@@ -1461,8 +1474,8 @@ async function settings(group = settingsGroup, view = settingsView) {
       const entry = data.find(item => item.id === id); const row = el('div', undefined, 'automation-row'); row.dataset.setting = id;
       const copy = el('div', undefined, 'automation-copy'); const controlId = `automation-${id.replaceAll('.', '-')}`;
       const titleLabel = el('label', title); titleLabel.htmlFor = controlId;
-      const hint = el('p', id === 'weekly.interval' && entry?.enabled === false ? '当前已停用；保存新间隔后启用。' : description, 'meta');
-      copy.append(titleLabel, hint); row.append(copy);
+      const hintText = id === 'weekly.interval' && entry?.enabled === false ? '当前已停用。保存新间隔后启用。' : description;
+      copy.append(titleLabel); row.append(copy);
       const controls = el('div', undefined, 'automation-controls');
       if (!entry?.available) { controls.append(el('p', '配置暂不可用，请稍后重试。', 'field-error')); row.append(controls); card.append(row); continue; }
       const input = ['weekly.interval', 'scheduler.time'].includes(id) ? el('input') : settingControl(entry); input.id = controlId;
@@ -1483,7 +1496,9 @@ async function settings(group = settingsGroup, view = settingsView) {
         notice.textContent = `${title}配置已保存。${taskStatus.textContent}`;
       });
       input.addEventListener('input', () => input.setCustomValidity(''));
-      controls.append(save); row.append(controls); card.append(row);
+      controls.append(save);
+      const hint = fieldNote(controls, input, hintText);
+      row.append(controls); card.append(row);
     }
     body.append(card, taskStatus);
     try { taskStatus.textContent = registrationText((await api('/api/schedule-status')).registration); }
@@ -1507,7 +1522,7 @@ async function settings(group = settingsGroup, view = settingsView) {
       if (setting.id === 'sources.override') setting.description = setting.optionScope === 'rss' ? 'RSS 订阅状态' : '参与工作流的数据库';
       if (setting.id === 'pubmed.days') setting.description = 'PubMed / PMC 检索天数';
       if (setting.id === 'openalex.days') setting.description = 'OpenAlex 检索天数';
-      const toggle = toggleIds.has(setting.id); const row = el('div', undefined, `setting${toggle ? ' feature-toggle' : toggleIds.size ? ' feature-dependent' : ''}`);
+      const toggle = toggleIds.has(setting.id) && setting.type === 'boolean'; const row = el('div', undefined, `setting${toggle ? ' feature-toggle' : toggleIds.size ? ' feature-dependent' : ''}`);
       if (!setting.available && !toggle) {
         unavailable += 1;
         continue;
@@ -1518,7 +1533,6 @@ async function settings(group = settingsGroup, view = settingsView) {
       if (setting.synthetic) { input.addEventListener('change', () => { setting.changed = true; }); }
       if (toggle) { input.id ||= `field-${crypto.randomUUID()}`; input.setAttribute('aria-label', setting.description); const switchLabel = el('label'); switchLabel.htmlFor = input.id; const switchCopy = el('span', undefined, 'feature-toggle-copy'); const stateText = el('small', setting.value === true ? '当前已开启' : '当前已关闭'); switchCopy.append(el('strong', setting.description), stateText); switchLabel.append(switchCopy, input); row.append(switchLabel); input.addEventListener('change', () => { stateText.textContent = `待保存：${input.checked ? '开启' : '关闭'}`; }); if (setting.mixed) row.append(el('p', '现有相关开关状态不一致；切换并保存后会同步。', 'meta')); setting.stateText = stateText; }
       else { if (input.className.includes('setting-options')) row.append(input); else if (setting.type === 'boolean') { const stateText = el('p', setting.value === true ? '当前已开启' : '当前已关闭', 'meta'); row.append(label(setting.description, input), stateText); setting.stateText = stateText; } else {
-        const currentValue = el('p', `当前：${currentSettingText(setting)}`, 'setting-current');
         const title = featureFields ? setting.description : `${setting.description}（留空不变）`;
         const fieldLabel = label(featureFields ? '' : title, input);
         if (featureFields) {
@@ -1526,13 +1540,24 @@ async function settings(group = settingsGroup, view = settingsView) {
           fieldLabel.prepend(el('span', title));
           row.classList.add('feature-field');
         }
-        row.append(currentValue, fieldLabel); setting.currentValue = currentValue;
+        row.append(fieldLabel); setting.currentValue = fieldNote(row, input, settingNoteText(setting));
       } }
-      if (setting.validation.min !== undefined || setting.validation.max !== undefined) row.append(el('small', `允许范围：${setting.validation.min ?? '不限'}–${setting.validation.max ?? '不限'}`));
       saves.push({ setting, input, row, read: () => settingValue(setting, input) }); rowContainer.append(row);
     }
+    const owner = saves.find(entry => toggleIds.has(entry.setting.id));
+    const enabled = () => !owner || (owner.setting.type === 'list' ? owner.read().includes(owner.setting.optionScope) : owner.read() === true);
+    const syncDisclosure = () => {
+      if (!featureFields) return;
+      featureFields.hidden = !enabled();
+      const switchInput = owner?.setting.type === 'list' ? owner.input.querySelector('input') : owner?.input;
+      switchInput?.setAttribute('aria-controls', featureFields.id);
+      switchInput?.setAttribute('aria-expanded', String(!featureFields.hidden));
+    };
     if (featureFields) {
-      container.append(featureFields, el('p', '留空保留当前值。', 'meta source-form-note'));
+      featureFields.append(el('p', '留空保留当前值。', 'meta source-form-note'));
+      container.append(featureFields);
+      owner?.input.addEventListener('change', syncDisclosure);
+      syncDisclosure();
     }
     for (const [id, triggerId, expected] of [
       ['semantic_scholar.page_size', 'semantic_scholar.search_mode', 'search'],
@@ -1551,7 +1576,7 @@ async function settings(group = settingsGroup, view = settingsView) {
     const actions = el('div', undefined, 'actions group-save section-actions'); const save = button(saveLabel, async () => {
       const values = saves.flatMap(entry => {
         const { input, setting } = entry;
-        if (input.disabled) return [];
+        if (input.disabled || !enabled() && entry !== owner) return [];
         const fields = setting.type === 'rss' ? input.querySelectorAll('input') : [input];
         for (const field of fields) if (field.checkValidity?.() === false) {
           throw Object.assign(new Error('请按字段要求输入有效值，原设置未改变。'), { field });
@@ -1559,8 +1584,8 @@ async function settings(group = settingsGroup, view = settingsView) {
         const value = entry.read();
         if (value === undefined || setting.synthetic && !setting.changed) return [];
         if (setting.type === 'rss' && !rssChanged(entry)) return [];
-        if (setting.id === 'sources.override' && setting.optionScope === 'rss'
-          && value.includes('rss') === (setting.sourceEntry.value || []).includes('rss')) return [];
+        if (setting.id === 'sources.override' && ['rss', 'pubmed_pmc'].includes(setting.optionScope)
+          && value.includes(setting.optionScope) === (setting.sourceEntry.value || []).includes(setting.optionScope)) return [];
         return (setting.writeIds || [setting.id]).map(id => [id, value]);
       });
       if (!values.length) { notice.textContent = '没有需要修改的设置。留空字段保持原值。'; return; }
@@ -1573,22 +1598,24 @@ async function settings(group = settingsGroup, view = settingsView) {
         if (!submitted && !(entry.setting.writeIds || []).some(id => updates.some(update => update.id === id))) continue;
         const value = submitted ? submitted.value : entry.read();
         if (entry.setting.type === 'rss' || entry.setting.type === 'enum') entry.setting.sourceEntry.value = value;
-        if (toggleIds.has(entry.setting.id)) { entry.setting.value = entry.input.checked; entry.setting.sourceEntry.value = entry.input.checked; if (entry.setting.stateText) entry.setting.stateText.textContent = entry.input.checked ? '当前已开启' : '当前已关闭'; }
+        if (entry.setting.type === 'boolean' && toggleIds.has(entry.setting.id)) { entry.setting.value = entry.input.checked; entry.setting.sourceEntry.value = entry.input.checked; if (entry.setting.stateText) entry.setting.stateText.textContent = entry.input.checked ? '当前已开启' : '当前已关闭'; }
         else if (entry.setting.type === 'boolean') { entry.setting.value = entry.input.checked; entry.setting.sourceEntry.value = entry.input.checked; if (entry.setting.stateText) entry.setting.stateText.textContent = entry.input.checked ? '当前已开启' : '当前已关闭'; }
-        else if (value !== undefined && entry.input.dataset?.replacement === 'true') { entry.setting.value = value; entry.setting.sourceEntry.value = value; entry.input.value = ''; if (entry.setting.currentValue) entry.setting.currentValue.textContent = `当前：${currentSettingText(entry.setting)}`; }
+        else if (value !== undefined && entry.input.dataset?.replacement === 'true') { entry.setting.value = value; entry.setting.sourceEntry.value = value; entry.input.value = ''; if (entry.setting.currentValue) entry.setting.currentValue.textContent = settingNoteText(entry.setting); }
       }
       featureOptions.saved?.(committed);
       await featureOptions.refresh?.();
       notice.textContent = `“${saveName}”已保存，下次运行生效。`;
     }); save.className = 'primary'; actions.append(save); container.append(actions);
     return {
+      fields: featureFields, syncDisclosure,
       rssChanged: () => saves.some(entry => entry.setting.type === 'rss' && rssChanged(entry)),
       syncToggle(id, value) {
         const entry = saves.find(row => row.setting.id === id);
-        if (!entry || !toggleIds.has(id)) return null;
+        if (!entry || entry.setting.type !== 'boolean') return null;
         if (entry.input.checked === entry.setting.value) entry.input.checked = value;
-        entry.setting.value = value;
-        entry.setting.stateText.textContent = entry.input.checked === value
+        entry.setting.value = entry.setting.sourceEntry.value = value;
+        syncDisclosure();
+        if (entry.setting.stateText) entry.setting.stateText.textContent = entry.input.checked === value
           ? value ? '当前已开启' : '当前已关闭'
           : `待保存：${entry.input.checked ? '开启' : '关闭'}`;
         return entry.input;
@@ -1598,7 +1625,7 @@ async function settings(group = settingsGroup, view = settingsView) {
         if (!entry) return;
         entry.setting.value = entry.setting.sourceEntry.value = value;
         entry.input.value = '';
-        if (entry.setting.currentValue) entry.setting.currentValue.textContent = `当前：${currentSettingText(entry.setting)}`;
+        if (entry.setting.currentValue) entry.setting.currentValue.textContent = settingNoteText(entry.setting);
       },
     };
   };
@@ -1629,9 +1656,9 @@ async function settings(group = settingsGroup, view = settingsView) {
         if (!entry?.available) continue;
         const input = settingControl(entry); const row = el('div', undefined, 'setting'); let currentValue = null;
         if (spec.required && !String(entry.value || '').trim()) input.required = true;
-        currentValue = el('p', `当前：${currentSettingText(entry)}`, 'setting-current');
-        row.append(currentValue, label(`${entry.description}${spec.required ? '（必填；留空保持现值）' : '（选填；留空不变）'}`, input));
-        if (id === 'web.userId') row.append(el('small', 'Zotero 数字 User ID，不是用户名或邮箱。PaperEcho 的 Web 路径使用个人文库。'));
+        row.append(label(`${entry.description}${spec.required ? '（必填）' : '（选填）'}`, input));
+        const hint = id === 'web.userId' ? 'Zotero 数字 User ID，PaperEcho 的 Web 路径使用个人文库' : '留空保留当前值';
+        currentValue = fieldNote(row, input, settingNoteText(entry, hint));
         panel.append(row); records.push({ pathName, entry, input, currentValue, required: spec.required, row });
       }
       if (pathName === 'web') {
@@ -1642,16 +1669,16 @@ async function settings(group = settingsGroup, view = settingsView) {
     }
     const workspace = el('div', undefined, 'runtime-shared-panel'); workspace.append(el('h4', 'PaperEcho 本地工作区'), el('p', '这是 PaperEcho 用于保存运行状态、索引与报告的本地目录，不是 Zotero Web API 配置。留空时沿用当前运行根目录。', 'meta'));
     const projectEntry = data.find((item) => item.id === 'runtime.projectRoot');
-    if (projectEntry?.available) { const input = settingControl(projectEntry); const currentValue = el('p', `当前：${currentSettingText(projectEntry)}`, 'setting-current'); const row = el('div', undefined, 'setting'); row.append(currentValue, label(`${projectEntry.description}（选填；留空不变）`, input)); workspace.append(row); records.push({ pathName: 'shared', entry: projectEntry, input, currentValue, required: false, row }); }
+    if (projectEntry?.available) { const input = settingControl(projectEntry); const row = el('div', undefined, 'setting'); row.append(label(`${projectEntry.description}（选填）`, input)); const currentValue = fieldNote(row, input, settingNoteText(projectEntry, '留空保留当前值')); workspace.append(row); records.push({ pathName: 'shared', entry: projectEntry, input, currentValue, required: false, row }); }
     section.append(workspace);
     function sync() { for (const [name, panel] of Object.entries(panels)) panel.hidden = name !== selectedMode; workspace.hidden = selectedMode === 'local'; if (save) save.textContent = selectedMode === 'web' ? '保存 Zotero Web 配置' : '保存运行路径'; }
     sync();
-    const actions = el('div', undefined, 'actions group-save section-actions'); save = button('', async () => { const selected = options.value; if (!selected) throw new Error('请先选择一种运行路径。'); const selectedRecords = records.filter((entry) => entry.pathName === selected || entry.pathName === 'shared' && selected !== 'local'); const updates = [{ id: 'runtime.mode', value: selected }]; for (const record of selectedRecords) { const value = settingValue(record.entry, record.input); if (record.required && value === undefined && !String(record.entry.value || '').trim()) throw new Error(`请先填写${record.entry.description}，原设置未改变。`); if (record.input.checkValidity?.() === false) throw new Error('请按字段要求输入有效值，原设置未改变。'); if (value !== undefined) updates.push({ id: record.entry.id, value }); } await api('/api/settings', { updates }); mode.value = selected; mode.ownerPresent = true; current.textContent = `当前运行路径：${runtimePaths[selected].title}`; current.className = 'runtime-current'; for (const record of selectedRecords) { const value = settingValue(record.entry, record.input); record.entry.ownerPresent = true; if (value !== undefined) { record.entry.value = value; if (record.input.dataset?.replacement === 'true') record.input.value = ''; } if (record.currentValue) record.currentValue.textContent = `当前：${currentSettingText(record.entry)}`; } panels[selected].querySelector('.runtime-readiness').textContent = readinessFor[selected](); notice.textContent = selected === 'web' ? 'Zotero Web 配置已保存；下次运行生效。连接状态仍由运行前检测确认。' : '“运行路径”已保存，下次运行生效；连接与路径可用性仍由运行前检查确认。'; }); save.className = 'primary'; actions.append(save); section.append(actions); sync(); body.append(section); return;
+    const actions = el('div', undefined, 'actions group-save section-actions'); save = button('', async () => { const selected = options.value; if (!selected) throw new Error('请先选择一种运行路径。'); const selectedRecords = records.filter((entry) => entry.pathName === selected || entry.pathName === 'shared' && selected !== 'local'); const updates = [{ id: 'runtime.mode', value: selected }]; for (const record of selectedRecords) { const value = settingValue(record.entry, record.input); if (record.required && value === undefined && !String(record.entry.value || '').trim()) throw Object.assign(new Error(`请先填写${record.entry.description}，原设置未改变。`), { field: record.input }); if (record.input.checkValidity?.() === false) throw Object.assign(new Error('请按字段要求输入有效值，原设置未改变。'), { field: record.input }); if (value !== undefined) updates.push({ id: record.entry.id, value }); } await api('/api/settings', { updates }); mode.value = selected; mode.ownerPresent = true; current.textContent = `当前运行路径：${runtimePaths[selected].title}`; current.className = 'runtime-current'; for (const record of selectedRecords) { const value = settingValue(record.entry, record.input); record.entry.ownerPresent = true; if (value !== undefined) { record.entry.value = value; if (record.input.dataset?.replacement === 'true') record.input.value = ''; } if (record.currentValue) record.currentValue.textContent = settingNoteText(record.entry, record.entry.id === 'web.userId' ? 'Zotero 数字 User ID，PaperEcho 的 Web 路径使用个人文库' : '留空保留当前值'); } panels[selected].querySelector('.runtime-readiness').textContent = readinessFor[selected](); notice.textContent = selected === 'web' ? 'Zotero Web 配置已保存；下次运行生效。连接状态仍由运行前检测确认。' : '“运行路径”已保存，下次运行生效；连接与路径可用性仍由运行前检查确认。'; }); save.className = 'primary'; actions.append(save); section.append(actions); sync(); body.append(section); return;
   }
   if (settingsGroup === 'connections' && settingsView === 'notifications') {
     const channelSettings = await api('/api/notifications');
     const preferences = el('section', undefined, 'settings-section section notification-preferences');
-    preferences.append(el('h3', '通知偏好', 'section-header'), el('p', '选择一次通知渠道，再分别开启 每日雷达 与 Weekly 通知。平台配置在下方卡片中管理。', 'meta'));
+    preferences.append(el('h3', '通知偏好', 'section-header'), el('p', '选择通知渠道和发送时机。各渠道的配置在下方管理。', 'meta'));
     const names = { email: 'Email', qq: 'QQ', wechat: '微信', feishu: '飞书', wecom: '企业微信' };
     const globalIds = notificationChannelIds.map(id => `${id}.enabled`);
     const selector = el('fieldset', undefined, 'notification-global-channels'); selector.append(el('legend', '通知渠道'), el('p', 'PaperEcho 使用哪些平台发送通知。', 'meta')); preferences.append(selector);
@@ -1662,7 +1689,7 @@ async function settings(group = settingsGroup, view = settingsView) {
     }
     const other = el('details', undefined, 'notification-other'); other.append(el('summary', '其它提醒')); preferences.append(other);
     const preferenceEntries = data.filter(entry => globalIds.includes(entry.id) || entry.id.startsWith('notification.')).map(entry => ({ ...entry, description: globalIds.includes(entry.id) ? names[entry.id.split('.')[0]] : events.has(entry.id) ? '启用通知' : entry.description }));
-    appendSettingsControls(preferences, preferenceEntries, '通知偏好', '保存通知偏好', [], {
+    const preferenceControls = appendSettingsControls(preferences, preferenceEntries, '通知偏好', '保存通知偏好', [], {
       rowContainer: entry => globalIds.includes(entry.id) ? selector : events.get(entry.id) || other,
       refresh: async () => { for (const next of (await api('/api/notifications')).channels) { const card = cards.get(next.id); if (card) { Object.assign(card.channel, next); card.sync(); } } },
     });
@@ -1708,30 +1735,48 @@ async function settings(group = settingsGroup, view = settingsView) {
       };
       const header = el('header', undefined, 'channel-dialog-header'); const copy = el('div'); copy.append(title, status, el('p', descriptions[channel.id], 'meta')); const dismiss = button('关闭', () => close(true)); dismiss.setAttribute('aria-label', '关闭通知设置'); header.append(copy, dismiss); dialog.append(header);
       const form = el('div', undefined, 'channel-dialog-body'); dialog.append(form);
-      form.append(el('p', '渠道选择在通知偏好中管理。配置完整不代表平台已验证；测试使用已保存的设置，与渠道选择及事件开关无关。', 'meta'));
-      if (channel.id === 'qq') form.append(el('p', '使用 QQ 机器人 AppID / AppSecret；目标是机器人对应的用户或群 OpenID，不是 QQ 号码。', 'meta'));
-      if (channel.id === 'wechat') form.append(el('p', 'WxPusher API 接受不等于微信已送达；绑定与激活状态由客户端确认。', 'meta'));
+      const enable = el('input');
+      enable.type = 'checkbox'; enable.checked = channel.enabled; enable.setAttribute('role', 'switch');
+      const toggle = el('div', undefined, 'setting channel-enable');
+      toggle.append(label(`启用 ${name} 通知`, enable));
+      form.append(toggle);
+      const fields = el('div', undefined, 'channel-fields'); fields.id = 'channel-fields';
+      enable.setAttribute('aria-controls', fields.id);
+      const syncFields = () => {
+        fields.hidden = !enable.checked;
+        enable.setAttribute('aria-expanded', String(enable.checked));
+      };
+      enable.addEventListener('change', syncFields); syncFields();
+      form.append(fields);
+      const credentialsSection = el('section', undefined, 'channel-credentials');
+      for (const credential of (channel.credentials || [channel.credential]).filter(Boolean)) appendCredentialEditor(credentialsSection, credential, refresh);
+      if (credentialsSection.children.length) fields.append(credentialsSection);
+      if (channel.id === 'qq') fields.append(el('p', '目标使用机器人对应的用户或群 OpenID。', 'meta'));
+      if (channel.id === 'wechat') fields.append(el('p', '请在微信端确认 WxPusher 已绑定并激活。', 'meta'));
       const records = [];
       for (const entry of data.filter(entry => entry.category === 'Notifications' && entry.id !== `${channel.id}.enabled` && (channel.id === 'email' ? entry.id.startsWith('email.') || entry.id.startsWith('smtp.') : entry.id.startsWith(channel.id + '.')))) {
         if (!entry.available) continue;
         const row = el('div', undefined, 'setting');
-        if (entry.readOnly) { row.append(el('p', `${entry.description}：${currentSettingText(entry)}（只读）`)); form.append(row); continue; }
+        if (entry.readOnly) { row.append(el('p', `${entry.description}：${currentSettingText(entry)}（只读）`)); fields.append(row); continue; }
         const input = settingControl(entry);
-        if (entry.type !== 'boolean' && entry.type !== 'enum') row.append(el('p', `当前：${currentSettingText(entry)}`, 'setting-current'));
-        row.append(input.className.includes('setting-options') ? input : label(entry.description + (input.dataset.replacement === 'true' ? '（留空不变）' : ''), input));
-        form.append(row); records.push({ entry, input });
+        row.append(input.className.includes('setting-options') ? input : label(entry.description, input));
+        if (entry.type !== 'boolean' && entry.type !== 'enum') fieldNote(row, input, settingNoteText(entry, '留空保留当前值'));
+        fields.append(row); records.push({ entry, input });
       }
-      const credentialsSection = el('section', undefined, 'channel-credentials'); credentialsSection.append(el('h3', '凭据'), el('p', '原值永不回显；替换或清除凭据会单独保存。', 'meta'));
-      for (const credential of (channel.credentials || [channel.credential]).filter(Boolean)) appendCredentialEditor(credentialsSection, credential, refresh);
-      form.append(credentialsSection);
       const testState = el('p', '测试不会自动启用渠道。', 'meta notification-test-state'); testState.setAttribute('role', 'status'); form.append(testState);
       const footer = el('footer', undefined, 'actions channel-dialog-actions'); footer.append(button('取消', () => close(true)));
       const save = button('保存设置', async () => {
-        const updates = records.flatMap(({ entry, input }) => {
-          if (input.checkValidity?.() === false) throw new Error('请按字段要求输入有效值，原设置未改变。');
+        const updates = (enable.checked ? records : []).flatMap(({ entry, input }) => {
+          if (input.checkValidity?.() === false) throw Object.assign(new Error('请按字段要求输入有效值，原设置未改变。'), { field: input });
           const value = settingValue(entry, input); return value === undefined ? [] : [{ id: entry.id, value }];
         });
-        if (updates.length) await api('/api/settings', { updates }); await refresh();
+        const enableId = `${channel.id}.enabled`;
+        if (enable.checked !== channel.enabled) updates.push({ id: enableId, value: enable.checked });
+        if (updates.length) await api('/api/settings', { updates });
+        await refresh();
+        const enableEntry = data.find(entry => entry.id === enableId);
+        if (enableEntry) enableEntry.value = channel.enabled;
+        preferenceControls?.syncToggle(enableId, channel.enabled);
         for (const { entry } of records) { const update = updates.find(item => item.id === entry.id); if (update) entry.value = update.value; }
         notice.textContent = `${name}通知设置已保存。`; close(true);
       }); save.className = 'primary';
