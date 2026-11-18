@@ -33,55 +33,75 @@ test('System renders application metadata and the shared update panel without a 
   assert.match(app, /PaperEcho 的 Web 路径使用个人文库/);
 });
 
-test('update panel prevents duplicate clicks and renders progress, release text and official download or fallback', async () => {
+test('update panel keeps a short result, prevents duplicate clicks and offers official download or fallback', async () => {
   const source = app.slice(app.indexOf('function updateCheckPanel('), app.indexOf('async function system()'));
   const el = (tag, textContent, className) => ({
     tag, textContent, className, children: [], append(...nodes) { this.children.push(...nodes); },
     replaceChildren() { this.children = []; }, setAttribute() {},
   });
   const latest = {
-    version: '2.10.0', publishedAt: '2026-10-01T12:00:00Z', notes: '<img src=x onerror=alert(1)>',
+    version: '2.10.0', publishedAt: '2026-10-01T12:00:00Z', notes: '# README <img src=x onerror=alert(1)>',
     downloadUrl: 'https://github.com/Chip-G0202/PaperEcho/releases/download/v2.10.0/PaperEcho-2.10.0-darwin-arm64-529d77da.dmg',
     pageUrl: 'https://github.com/Chip-G0202/PaperEcho/releases/tag/v2.10.0',
   };
   let requests = 0;
-  let respond;
+  let respond, reject;
   const scope = vm.createContext({ el, button: (text, click) => Object.assign(el('button', text), { click }),
     api: async (route, body) => {
       assert.equal(route, '/api/update-check'); assert.deepEqual(Object.keys(body), []);
       requests++;
-      return new Promise(resolve => { respond = resolve; });
+      return new Promise((resolve, fail) => { respond = resolve; reject = fail; });
     },
   });
-  const panel = vm.runInContext(source + ';updateCheckPanel({ development: true })', scope);
-  const [, check, status, checked, details] = panel.children;
+  const panel = vm.runInContext(source + ';updateCheckPanel()', scope);
+  const [, check, status, actions] = panel.children;
   assert.equal(requests, 0);
+  assert.equal(status.textContent, '');
   const pending = check.click();
   assert.equal(status.textContent, '正在检查更新…');
   await check.click();
   assert.equal(requests, 1);
   respond({ status: 'available', checkedAt: latest.publishedAt, latest });
   await pending;
-  assert.match(checked.textContent, /最近检查：/);
-  assert.match(details.children[0].textContent, /最新正式版本：v2\.10\.0/);
-  assert.equal(details.children[1].textContent, latest.notes);
-  assert.equal(details.children[2].textContent, '下载更新');
-  assert.equal(details.children[2].href, latest.downloadUrl);
-  assert.equal(details.children[2].rel, 'noopener noreferrer');
+  assert.equal(status.textContent, '发现新版本 v2.10.0。');
+  assert.equal(panel.children.length, 4);
+  assert.equal(actions.children.length, 1);
+  const download = actions.children[0];
+  assert.equal(download.textContent, '下载更新');
+  assert.equal(download.href, latest.downloadUrl);
+  assert.equal(download.target, '_blank');
+  assert.equal(download.rel, 'noopener noreferrer');
+  assert.doesNotMatch(JSON.stringify(panel), /README|onerror|2026-10-01|最近检查|发布于/);
+
   for (const [report, expectedText] of [
-    [{ status: 'available', latest: { ...latest, downloadUrl: null } }, '有新版本可下载。'],
-    [{ status: 'latest', latest }, '构建版本号与最新正式版相同。'],
-    [{ status: 'none' }, '暂无可用正式更新。'],
-    [{ status: 'timeout' }, '检查超时，请重试。'],
-    [{ status: 'rate_limited' }, 'GitHub 请求受限，请稍后重试。'],
+    [{ status: 'available', latest: { ...latest, downloadUrl: null } }, '发现新版本 v2.10.0。'],
+    [{ status: 'latest', latest }, '已是最新版本。'],
+    [{ status: 'ahead', latest }, '暂无可用正式版本。'],
+    [{ status: 'none' }, '暂无可用正式版本。'],
+    [{ status: 'unknown', latest }, '检查失败，请重试。'],
+    [{ status: 'timeout' }, '检查失败，请重试。'],
+    [{ status: 'rate_limited' }, '检查失败，请重试。'],
+    [{ status: 'unavailable' }, '检查失败，请重试。'],
   ]) {
     const attempt = check.click();
+    assert.equal(actions.children.length, 0);
     respond({ checkedAt: latest.publishedAt, ...report });
     await attempt;
     assert.equal(status.textContent, expectedText);
-    if (report.status === 'available') assert.equal(details.children[2].href, latest.pageUrl);
-    else assert.equal(details.children.some(child => child.tag === 'a'), false);
+    if (report.status === 'available') {
+      assert.equal(actions.children.length, 1);
+      assert.equal(actions.children[0].textContent, '查看下载页面');
+      assert.equal(actions.children[0].href, latest.pageUrl);
+    } else assert.equal(actions.children.length, 0);
   }
+  const failedRequest = check.click();
+  reject(new Error('internal network error'));
+  await failedRequest;
+  assert.equal(status.textContent, '检查失败，请重试。');
+  const retry = check.click();
+  respond({ status: 'latest', latest });
+  await retry;
+  assert.equal(status.textContent, '已是最新版本。');
 });
 test('support download selects a destination before POST and handles cancellation, permissions and size safely', async () => {
   const source = app.slice(app.indexOf('async function downloadSupportBundle()'), app.indexOf('async function system()'));

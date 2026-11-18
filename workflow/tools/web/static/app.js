@@ -462,55 +462,49 @@ function applicationVersionLabel({ version, commit, development }) {
   const label = version ? `PaperEcho v${version}` : 'PaperEcho（版本未标定）';
   return [label, development ? '开发 / 源码构建' : '', commit].filter(Boolean).join(' · ');
 }
-function updateCheckPanel(build) {
+function updateCheckPanel() {
   const panel = el('section', undefined, 'settings-section system-update');
-  const status = el('p', '尚未检查。', 'meta');
+  const status = el('p', '', 'meta');
   status.setAttribute('role', 'status');
-  const checked = el('p', '最近检查：暂无', 'meta');
-  const details = el('div');
-  const displayDate = value => new Date(value).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
-  const labels = {
-    available: '有新版本可下载。', latest: build.development ? '构建版本号与最新正式版相同。' : '已是最新版本。',
-    ahead: '当前版本号高于最新正式版本。', unknown: '当前版本未标定，无法比较。',
-    none: '暂无可用正式更新。', timeout: '检查超时，请重试。', rate_limited: 'GitHub 请求受限，请稍后重试。',
-    unavailable: '暂时无法从 GitHub 获取更新。请检查网络后重试。',
-  };
+  const actions = el('div');
+  const failure = '检查失败，请重试。';
   let busy = false;
   const check = button('检查更新', async () => {
     if (busy) return;
     busy = true;
     status.textContent = '正在检查更新…';
-    details.replaceChildren();
+    actions.replaceChildren();
     try {
-      const { status: outcome, checkedAt, latest } = await api('/api/update-check', {});
-      checked.textContent = `最近检查：${displayDate(checkedAt)}`;
-      status.textContent = labels[outcome] || labels.unavailable;
-      if (!latest) return;
-      details.append(el('p', `最新正式版本：v${latest.version} · 发布于 ${displayDate(latest.publishedAt)}`));
-      if (latest.notes) details.append(el('p', latest.notes, 'update-notes'));
-      if (outcome === 'available' || outcome === 'unknown') {
-        const link = el('a', latest.downloadUrl ? '下载更新' : '在 GitHub 查看此版本');
+      const { status: outcome, latest } = await api('/api/update-check', {});
+      if (outcome === 'available' && latest?.version) {
+        status.textContent = `发现新版本 v${latest.version}。`;
+        const link = el('a', latest.downloadUrl ? '下载更新' : '查看下载页面', 'update-download');
         link.href = latest.downloadUrl || latest.pageUrl;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
-        details.append(link);
-        if (!latest.downloadUrl) details.append(el('p', '请在发布页手动选择安装包。', 'meta'));
+        actions.append(link);
+      } else if (outcome === 'latest') {
+        status.textContent = '已是最新版本。';
+      } else if (outcome === 'none' || outcome === 'ahead') {
+        status.textContent = '暂无可用正式版本。';
+      } else {
+        status.textContent = failure;
       }
-    } catch (error) {
-      status.textContent = error.message;
+    } catch {
+      status.textContent = failure;
     } finally {
       busy = false;
     }
   });
-  panel.append(el('h3', '软件更新'), check, status, checked, details);
+  panel.append(el('h3', '软件更新'), check, status, actions);
   return panel;
 }
 async function system() {
-  main.append(pageIntro('系统健康 · System Health', '本地诊断和软件更新。检查更新仅在点击后访问 GitHub。'));
+  main.append(pageIntro('系统健康 · System Health', '本地诊断和软件更新。'));
   const facts = el('dl', undefined, 'status-list');
   const build = await api('/api/version');
   for (const [name, value] of [['应用版本', applicationVersionLabel(build)], ['本地服务', '已响应 · 仅本机访问']]) facts.append(el('dt', name), el('dd', value));
-  const statusPanel = el('section', undefined, 'settings-section system-status'); statusPanel.append(facts); main.append(statusPanel, updateCheckPanel(build));
+  const statusPanel = el('section', undefined, 'settings-section system-status'); statusPanel.append(facts); main.append(statusPanel, updateCheckPanel());
   const support = el('section', undefined, 'settings-section system-support');
   const supportState = el('p', '尚未导出。', 'meta'); supportState.setAttribute('role', 'status'); supportState.setAttribute('aria-live', 'polite'); supportState.dataset.supportStatus = 'idle';
   const exportButton = button('导出诊断包', async () => {

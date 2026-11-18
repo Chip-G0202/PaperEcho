@@ -7,8 +7,8 @@
   font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; font-size:16px; line-height:1.65; color:var(--text); background:var(--bg); color-scheme:light;
 }
 *{box-sizing:border-box}body{margin:0}button,input,select,textarea{font:inherit}button,a,input,select,textarea{touch-action:manipulation}
-button{border:1px solid var(--border);border-radius:var(--radius);padding:9px 15px;cursor:pointer;color:var(--primary);background:var(--surface);font-size:15px;font-weight:600}
-button:hover{background:var(--tint);border-color:#abc5bb}button:disabled{color:#899890;background:#eef2ef;border-color:#d4ddd7;opacity:1;cursor:not-allowed}button:disabled::after{content:''}
+button,.system-update .update-download{border:1px solid var(--border);border-radius:var(--radius);padding:9px 15px;cursor:pointer;color:var(--primary);background:var(--surface);font-size:15px;font-weight:600}
+button:hover,.system-update .update-download:hover{background:var(--tint);border-color:#abc5bb}button:disabled{color:#899890;background:#eef2ef;border-color:#d4ddd7;opacity:1;cursor:not-allowed}button:disabled::after{content:''}
 button.primary{background:var(--primary);color:#fff;border-color:var(--primary)}button.primary:hover{background:var(--primary-hover)}button.danger{color:#8d3f39;background:#fbf5f3;border-color:#e6d2cd}button.danger:hover{background:#f5e9e6;border-color:#d9bdb7}
 :focus-visible{outline:3px solid var(--focus);outline-offset:3px}main:focus{outline:none}a{color:var(--primary);text-underline-offset:3px}
 [hidden]{display:none!important}.skip-link{position:fixed;top:-80px;left:16px;z-index:20;background:var(--surface);padding:12px}.skip-link:focus{top:8px}
@@ -68,7 +68,8 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 
 /* System-only spacing and compact responsive diagnostics. */
 .system-support,.doctor-results{padding:20px;min-width:0}
-.update-notes{white-space:pre-wrap;overflow-wrap:anywhere}
+.system-update .meta:empty{display:none}
+.system-update .update-download{display:inline-block;text-decoration:none}
 .system-support>button{margin:12px 0 4px}
 .system-refresh{margin:16px 0}
 .doctor-group{margin-top:16px;min-width:0}
