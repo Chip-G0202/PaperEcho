@@ -13,7 +13,7 @@ let reviewSection = 'normal';
 let activeReview = null;
 let disposeManualRunView = () => {};
 let manualRunExpanded = false;
-let activeChannelModal = null;
+let selectedNotificationChannel = null;
 let dismissCompletionModal = null;
 let setupState = null;
 let setupStep = 0;
@@ -50,9 +50,9 @@ const settingViews = {
 function el(tag, text, className) { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; }
 function button(text, action) { const node = el('button', text); node.type = 'button'; node.addEventListener('click', async () => {
   node.disabled = true; node.setAttribute('aria-busy', 'true'); notice.dataset.kind = 'success';
-  const modal = node.closest('.channel-dialog') ? activeChannelModal : null;
-  modal?.setBusy(true);
-  const scope = modal?.dialog || node.closest('.setting, article, .research-form, .settings-subgroup, .settings-section');
+  const scope = node.closest('.setting, article, .research-form, .settings-subgroup, .settings-section');
+  const feedback = node.formFeedback;
+  if (feedback) notice.textContent = '';
   const previousNotice = notice.textContent;
   const previousErrors = new Set([...(scope?.querySelectorAll('.field-error') || [])].map(entry => entry.id));
   scope?.querySelectorAll('.field-error,.save-state').forEach(entry => entry.remove());
@@ -62,28 +62,62 @@ function button(text, action) { const node = el('button', text); node.type = 'bu
     if (descriptions.length) entry.setAttribute('aria-describedby', descriptions.join(' '));
     else entry.removeAttribute('aria-describedby');
   });
-  try { await action(); if (scope?.isConnected && notice.textContent && notice.textContent !== previousNotice) { const state = el('p', notice.textContent, 'save-state meta'); state.setAttribute('role', 'status'); scope.append(state); } } catch (error) {
+  try {
+    await action();
+    if (scope?.isConnected && notice.textContent && notice.textContent !== previousNotice) {
+      const state = el('p', notice.textContent, 'save-state meta');
+      state.setAttribute('role', 'status');
+      (feedback || scope).append(state);
+      if (feedback) notice.textContent = '';
+    }
+  } catch (error) {
     const fields = [...(scope?.querySelectorAll('input,select,textarea') || [])];
     const field = fields.includes(error.field) ? error.field : null;
-    if (!field) { notice.dataset.kind = 'error'; notice.textContent = error.message; }
+    notice.dataset.kind = 'error';
+    notice.textContent = field || feedback ? '' : error.message;
     if (scope) {
       const message = el('p', error.message, 'field-error');
       message.id = `error-${crypto.randomUUID()}`;
       message.setAttribute('role', 'alert');
       message.tabIndex = -1;
-      const fieldRow = field?.closest('.setting, .automation-controls');
-      (fieldRow || scope).append(message);
+      const fieldRow = field?.closest('.credential-field, .setting, .automation-controls');
+      (fieldRow || feedback || scope).append(message);
       if (field) {
         field.setAttribute('aria-invalid', 'true');
         field.setAttribute('aria-describedby', [field.getAttribute('aria-describedby'), message.id].filter(Boolean).join(' '));
       }
       if (field) field.focus();
-      else if (modal) message.focus();
+      else if (feedback) message.focus();
     }
-  } finally { modal?.setBusy(false); if (!modal) node.disabled = false; node.removeAttribute('aria-busy'); }
+  } finally { node.disabled = false; node.removeAttribute('aria-busy'); }
   node.syncDisabled?.();
 }); return node; }
 function select(values, selected) { const node = el('select'); for (const [value, label] of values) { const option = el('option', label); option.value = value; node.append(option); } node.value = selected || ''; return node; }
+function settingsEditorLayout(container, name) {
+  const layout = el('div', undefined, 'settings-editor-layout');
+  const picker = el('nav', undefined, 'settings-editor-picker');
+  picker.setAttribute('aria-label', name);
+  const panels = el('div', undefined, 'settings-editor-panels');
+  layout.append(picker, panels);
+  container.append(layout);
+  return { picker, panels };
+}
+function settingsEditorChoice(picker, panel, name, selectPanel) {
+  const selector = button('', selectPanel);
+  selector.setAttribute('aria-controls', panel.id);
+  const status = el('small', '', 'settings-editor-status');
+  const dirty = el('small', '有未保存修改', 'settings-editor-dirty');
+  selector.append(el('span', name), status, dirty);
+  picker.append(selector);
+  return { selector, status, dirty };
+}
+function settingsActionRow() {
+  const root = el('footer', undefined, 'settings-action-row');
+  const buttons = el('div', undefined, 'actions settings-action-buttons');
+  const feedback = el('div', undefined, 'settings-action-feedback');
+  root.append(buttons, feedback);
+  return { root, buttons, feedback, clearReceipt: () => feedback.querySelector('.save-state')?.remove() };
+}
 function label(text, input) { const node = el('label', text); input.id ||= `field-${crypto.randomUUID()}`; input.setAttribute('aria-label', text); node.htmlFor = input.id; node.append(input); return node; }
 function fieldNote(container, input, text) {
   const note = el('small', text, 'field-note');
@@ -471,8 +505,8 @@ async function home() {
   }
   if (work.children.length) pending.append(work);
   else pending.append(el('p', status.needsReview == null || status.pendingSuggestions == null ? '暂无可确认的待办。' : '当前没有待处理事项。', 'meta'));
-  const research = el('div', undefined, 'home-research');
-  research.append(el('span', '研究方向有变化？'), button('提交研究方向反馈', () => navigate('feedback/research')));
+  const research = el('div', undefined, 'home-card-actions');
+  research.append(button('提交研究方向反馈', () => navigate('feedback/research')));
   pending.append(research);
   const overview = el('div', undefined, 'home-overview');
   overview.append(pending);
@@ -492,7 +526,7 @@ async function home() {
   else results.append(el('p', '暂无运行记录。', 'meta'));
   if (items.length) {
     const summary = el('div', undefined, 'home-literature');
-    summary.append(el('strong', `本次文献 ${items.length} 篇`), el('span', `A ${grades.A} · B ${grades.B} · C ${grades.C}`, 'meta'), button('查看文献', () => navigate('weekly')));
+    summary.append(el('strong', `本次文献 ${items.length} 篇`), el('span', `A ${grades.A} · B ${grades.B} · C ${grades.C}`, 'meta'));
     results.append(summary);
   }
   if (status.integrity) {
@@ -502,6 +536,11 @@ async function home() {
       alert.setAttribute('role', 'status');
       results.append(alert);
     }
+  }
+  if (items.length) {
+    const actions = el('div', undefined, 'home-card-actions');
+    actions.append(button('查看文献', () => navigate('weekly')));
+    results.append(actions);
   }
   overview.append(results);
   main.append(overview);
@@ -1113,23 +1152,30 @@ function settingValue(setting, input) {
   if (['integer', 'number'].includes(setting.type)) return Number(input.value);
   return input.value;
 }
-function appendCredentialEditor(section, item, onStatusChange = () => {}, { compact = false, canUpdate = () => true, onBusyChange = () => {} } = {}) {
+function appendCredentialEditor(section, item, onStatusChange = () => {}, { compact = false, canUpdate = () => true, onBusyChange = () => {}, onDraftChange = () => {} } = {}) {
   const names = { OPENALEX_API_KEY: 'OpenAlex API Key（可选）', PAPERECHO_MODEL_API_KEY: 'API Key', TITLE_TRANSLATION_API_KEY: '智能翻译 API 密钥', PREFERENCE_LEARNING_API_KEY: '智能评审 API 密钥', SEMANTIC_SCHOLAR_API_KEY: 'Semantic Scholar API 密钥', EASYSCHOLAR_SECRET_KEY: '期刊指标密钥', SMTP_PASS: '邮件 SMTP 密码', ZOTERO_API_KEY: 'Zotero Web API Key', QQ_BOT_APP_SECRET: 'QQ 机器人 AppSecret', WXPUSHER_APP_TOKEN: 'WxPusher appToken', WECOM_WEBHOOK_URL: '企业微信群机器人 Webhook', FEISHU_WEBHOOK_URL: '飞书机器人 Webhook', FEISHU_SIGNING_SECRET: '飞书签名密钥（可选；开启签名校验时必填）' };
   if (!item || !Object.hasOwn(names, item.id)) return null;
   const writable = () => item.writable === true && ['local-managed', 'unconfigured'].includes(item.storageClass);
-  const row = el('div', undefined, 'setting credential-setting'); row.dataset.credential = item.id; if (compact) row.classList.add('credential-compact');
-  const status = el('p'); status.setAttribute('role', 'status');
-  const statusText = () => `${names[item.id]}：${item.storageClass === 'external-managed' ? '由外部环境管理' : !['local-managed', 'unconfigured'].includes(item.storageClass) ? '来源无法确认（只读）' : item.configured ? '已配置' : '未配置'}`;
-  status.textContent = statusText(); row.append(status); section.append(row);
-  if (!writable()) { if (compact) { const field = el('input'); field.type = 'password'; field.readOnly = true; field.placeholder = item.configured ? '已配置，由外部管理' : '来源待确认'; row.append(label(names[item.id], field)); } row.append(el('p', item.reason || '请在原配置入口维护并重启；此处不允许写入。', 'muted')); return row; }
+  const row = el('div', undefined, 'setting credential-setting'); row.dataset.credential = item.id;
+  const header = el('div', undefined, 'credential-header');
+  const title = el(writable() ? 'label' : 'span', names[item.id]);
+  const status = el('span', undefined, 'credential-status'); status.setAttribute('role', 'status');
+  const showStatus = () => {
+    status.textContent = item.storageClass === 'external-managed' ? '由外部环境管理' : !writable() ? '来源无法确认（只读）' : item.configured ? '已配置' : '未配置';
+    status.dataset.configured = String(item.configured === true);
+  };
+  showStatus(); header.append(title, status); row.append(header); section.append(row);
+  if (!writable()) { row.append(el('p', item.reason || '请在原配置入口维护并重启；此处不允许写入。', 'field-note')); return row; }
   let editing = !item.configured, busy = false, focusTarget = null;
-  const input = el('input'); input.type = 'password'; input.value = ''; input.autocomplete = 'new-password'; input.maxLength = 4096; input.placeholder = '输入新值';
+  const input = el('input'); input.type = 'password'; input.value = ''; input.autocomplete = 'new-password'; input.maxLength = 4096; input.placeholder = '输入新密钥';
+  input.id = `field-${crypto.randomUUID()}`; title.htmlFor = input.id;
+  input.setAttribute('aria-label', names[item.id]);
   const editor = el('div', undefined, 'credential-editor');
   const sync = () => {
-    status.textContent = statusText();
+    showStatus();
     if (!writable()) input.value = '';
     editor.hidden = !writable() || !editing && !compact;
-    if (compact) { input.readOnly = !editing; input.placeholder = item.configured && !editing ? '已保存，原值不回显' : '输入 API Key'; save.hidden = !editing; }
+    if (compact) { input.readOnly = !editing; input.placeholder = item.configured && !editing ? '密钥已保存' : '输入 API Key'; save.hidden = !editing; }
     configure.hidden = !writable() || editing || !item.configured;
     clear.hidden = !writable() || editing || !item.configured;
     cancel.hidden = !item.configured || !editing;
@@ -1153,19 +1199,21 @@ function appendCredentialEditor(section, item, onStatusChange = () => {}, { comp
       notice.textContent = action === 'clear' ? '已清除此凭据。历史配置未删除。' : '凭据已保存。';
       if (row.isConnected) focusTarget = item.configured ? configure : input;
     } catch (error) {
-      throw new Error(persisted ? '写入已返回，但状态刷新未完成；请重新读取后确认，不要重复提交。' : Object.values(errorMessages).includes(error.message) ? error.message : '凭据操作未完成，请检查连接、会话与权限后重试或取消。');
+      const message = persisted ? '写入已返回，但状态刷新未完成；请重新读取后确认，不要重复提交。' : Object.values(errorMessages).includes(error.message) ? error.message : '凭据操作未完成，请检查连接、会话与权限后重试或取消。';
+      throw Object.assign(new Error(message), { field: action === 'replace' ? input : undefined });
     } finally { busy = false; onBusyChange(false); sync(); }
   };
   const restoreControls = () => { sync(); if (focusTarget && !busy) { const target = focusTarget; focusTarget = null; target.focus(); } };
-  const save = button(item.id === 'PAPERECHO_MODEL_API_KEY' ? '保存密钥' : '保存', () => update('replace')); save.className = 'primary'; save.syncDisabled = restoreControls;
-  const cancel = button('取消', () => { input.value = ''; editing = false; sync(); focusTarget = configure; }); cancel.syncDisabled = restoreControls;
+  const save = button('保存密钥', () => update('replace')); save.className = 'primary'; save.syncDisabled = restoreControls;
+  const cancel = button('取消', () => { input.value = ''; editing = false; sync(); onDraftChange(); focusTarget = configure; }); cancel.syncDisabled = restoreControls;
   const configure = button('修改', () => { input.value = ''; editing = true; sync(); input.focus(); }); configure.setAttribute('aria-label', `修改${names[item.id]}`);
   const clear = button(item.id === 'ZOTERO_API_KEY' ? '清除' : '清除凭据', () => update('clear')); clear.syncDisabled = restoreControls;
   input.oninput = sync;
-  const keyLabel = label(compact ? names[item.id] : `${names[item.id]}（新值）`, input);
-  fieldNote(keyLabel, input, '已保存的值不会回显。');
-  editor.append(keyLabel, save, cancel);
-  const actions = el('div', undefined, 'actions credential-actions'); actions.append(configure, clear); row.append(actions, editor); if (compact) editor.append(configure, clear); sync();
+  const field = el('div', undefined, 'credential-field');
+  field.append(input); fieldNote(field, input, '已保存的密钥不会回显。');
+  const editActions = el('div', undefined, 'actions credential-actions'); editActions.append(save, cancel);
+  editor.append(field, editActions);
+  const actions = el('div', undefined, 'actions credential-actions'); actions.append(configure, clear); row.append(editor, actions); sync();
   row.refreshCredential = sync;
   return row;
 }
@@ -1306,10 +1354,7 @@ function sourceSettingUpdates(updates, sourceEntry, availableSources) {
 function appendSourceSettings(body, data, credentials, appendControls, view) {
   const sourceEntry = data.find(row => row.id === 'sources.override');
   const available = sourceSettings.filter(source => data.some(row => row.category === source.category && visibleSetting(row)));
-  const nav = el('nav', undefined, 'source-picker');
-  nav.setAttribute('aria-label', '选择要编辑的来源');
-  const panels = el('div', undefined, 'source-panels');
-  body.append(nav, panels);
+  const { picker, panels } = settingsEditorLayout(body, '选择要编辑的来源');
   const editors = new Map();
   let saving = false;
   if (view === 'rss') selectedSourceEditor = 'rss';
@@ -1326,21 +1371,22 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
       dirty.hidden = !changed;
       cancel.hidden = !changed;
       cancel.syncDisabled();
+      if (controls?.fields) {
+        const { switchInput, save, fields } = controls;
+        save.hidden = fields.hidden && (!switchInput || fieldValue(switchInput) === baseline.get(switchInput));
+        panel.dataset.enabled = String(!fields.hidden);
+        controls.syncActions?.();
+      }
     }
   };
   const add = (id, title, render) => {
-    const panel = el('section', undefined, 'settings-section section source-editor');
+    const panel = el('section', undefined, 'settings-section section settings-editor source-editor');
     panel.id = `source-editor-${id}`;
     panel.dataset.sourceEditor = id;
     const heading = el('h3', title, 'section-header'); heading.id = `source-title-${id}`;
     panel.setAttribute('aria-labelledby', heading.id);
     heading.tabIndex = -1;
-    const selector = button('', () => { selectedSourceEditor = id; refresh(); });
-    selector.setAttribute('aria-controls', panel.id);
-    const status = el('small', '', 'source-picker-status');
-    const dirty = el('small', '有未保存修改', 'source-picker-dirty');
-    selector.append(el('span', title), status, dirty);
-    nav.append(selector);
+    const { selector, status, dirty } = settingsEditorChoice(picker, panel, title, () => { selectedSourceEditor = id; refresh(); });
     panels.append(panel);
     let credentialBusy = false;
     const cancel = button('取消修改', () => {
@@ -1358,7 +1404,7 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
       try {
         const toggles = sourceSettings.filter(item => item.id === 'openalex' || data.some(row => row.id === `${item.id}.enabled`));
         const mapped = ['rss', 'pubmed_pmc'].includes(id) ? updates : sourceSettingUpdates(updates, sourceEntry, toggles);
-        await api('/api/settings', { updates: mapped });
+        await api('/api/settings', { updates: mapped }, { announce: false });
         return mapped;
       } finally {
         saving = false; panel.inert = false;
@@ -1402,11 +1448,15 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
         : panel.querySelectorAll('input, select, textarea');
       const baseline = new Map([...fields].map(field => [field, fieldValue(field)]));
       editors.set(id, { panel, selector, status, dirty, controls, baseline, cancel });
-      (panel.querySelector('.group-save') || panel).append(cancel);
+      if (controls) controls.actions.buttons.append(cancel);
     };
     mount();
-    panel.addEventListener('input', refresh);
-    panel.addEventListener('change', refresh);
+    const updateDraft = () => {
+      editors.get(id).controls?.actions.clearReceipt();
+      refresh();
+    };
+    panel.addEventListener('input', updateDraft);
+    panel.addEventListener('change', updateDraft);
     panel.addEventListener('keydown', event => {
       if (event.key !== 'Escape') return;
       const details = event.target.closest('details[open]');
@@ -1427,27 +1477,34 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
   for (const source of available) add(source.id, source.name, (panel, options) => {
     const entries = data.filter(row => (row.category === source.category || source.id === 'openalex' && row.id === 'openalex.days') && visibleSetting(row));
     const controls = appendControls(panel, entries, source.name, `保存 ${source.name}`, [`${source.id}.enabled`], options);
+    if (!controls) return;
     const key = credentials.find(row => row.id === source.credential);
-    const initialConnection = () => !source.credential ? '尚未测试连接。'
-      : key?.configured ? '已配置 Key；尚未测试连接。' : '匿名模式；尚未测试连接。';
-    const result = el('p', initialConnection(), 'meta'); result.setAttribute('role', 'status');
-    const fields = controls?.fields || panel;
+    const result = el('p', '', 'settings-test-state meta'); result.setAttribute('role', 'status');
+    const fields = controls.fields;
     const credential = el('div', undefined, 'source-credential');
-    if (appendCredentialEditor(credential, key, () => { result.textContent = initialConnection(); refresh(); }, { onBusyChange: options.credentialBusy })) fields.prepend(credential);
+    if (appendCredentialEditor(credential, key, () => { result.textContent = ''; refresh(); }, {
+      onBusyChange: options.credentialBusy, onDraftChange: refresh,
+    })) fields.prepend(credential);
     const details = el('details', undefined, 'source-help');
     const link = el('a', source.credential ? '官方 API 与 Key 申请说明' : '官方 API 文档');
     link.href = source.docs; link.target = '_blank'; link.rel = 'noopener noreferrer';
     details.append(el('summary', '使用说明'), el('p', source.help, 'meta'), link);
     fields.append(details);
-    const checks = el('div', undefined, 'source-checks');
-    if (source.id === 'crossref') checks.append(button('清除联系邮箱', async () => {
-      await options.persist([{ id: 'crossref.mailto', value: '' }]);
-      controls?.syncValue('crossref.mailto', '');
-      result.textContent = initialConnection();
-      refresh();
-    }));
+    const { actions, save } = controls;
+    if (source.id === 'crossref') {
+      const clear = button('清除联系邮箱', async () => {
+        await options.persist([{ id: 'crossref.mailto', value: '' }]);
+        controls.syncValue('crossref.mailto', '');
+        result.textContent = '';
+        notice.textContent = '联系邮箱已清除。';
+        refresh();
+      });
+      clear.formFeedback = actions.feedback;
+      fields.append(clear);
+    }
     const test = button(`测试 ${source.name} 连接`, async () => {
       result.textContent = '正在测试已保存的配置…';
+      save.disabled = true;
       try {
         const response = await api(`/api/sources/${source.path}/test`, {});
         const mode = source.id === 'crossref' ? (response.accessMode === 'polite' ? 'Polite：' : 'Public：')
@@ -1455,11 +1512,14 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
         const time = response.checkedAt && source.id === 'openalex' ? ` ${new Date(response.checkedAt).toLocaleString()}` : '';
         result.textContent = `${mode}${response.message}${time}`;
       } catch (error) {
-        result.textContent = '连接测试未完成。';
-        throw error;
-      }
+        result.textContent = `连接测试未完成。${error.message}`;
+      } finally { save.disabled = false; }
     });
-    checks.append(test, result); fields.append(checks);
+    actions.buttons.prepend(test);
+    actions.feedback.prepend(result);
+    fields.addEventListener('change', () => { result.textContent = ''; });
+    controls.syncActions = () => { test.hidden = fields.hidden; result.hidden = fields.hidden; };
+    controls.syncActions();
     return controls;
   });
   if (!editors.has(selectedSourceEditor)) selectedSourceEditor = editors.keys().next().value;
@@ -1480,7 +1540,6 @@ async function settings(group = settingsGroup, view = settingsView) {
   if (settingsGroup !== 'common' && !views.some(([key]) => key === settingsView)) settingsView = views[0]?.[0] || settingViews[settingsGroup][0][0];
   if (settingsGroup !== 'common' && views.length > 1) main.append(tertiaryNav('设置任务', views.map(([key, title]) => [key, title]), settingsView, `settings/${groupPath}`));
   const body = el('div', undefined, 'settings-body page-content');
-  if (settingsGroup === 'common') body.classList.add('source-settings');
   main.append(body);
   if (settingsGroup === 'automation') {
     const registrationText = registration => {
@@ -1572,11 +1631,11 @@ async function settings(group = settingsGroup, view = settingsView) {
       saves.push({ setting, input, row, read: () => settingValue(setting, input) }); rowContainer.append(row);
     }
     const owner = saves.find(entry => toggleIds.has(entry.setting.id));
+    const switchInput = owner?.setting.type === 'list' ? owner.input.querySelector('input') : owner?.input;
     const enabled = () => !owner || (owner.setting.type === 'list' ? owner.read().includes(owner.setting.optionScope) : owner.read() === true);
     const syncDisclosure = () => {
       if (!featureFields) return;
       featureFields.hidden = !enabled();
-      const switchInput = owner?.setting.type === 'list' ? owner.input.querySelector('input') : owner?.input;
       switchInput?.setAttribute('aria-controls', featureFields.id);
       switchInput?.setAttribute('aria-expanded', String(!featureFields.hidden));
     };
@@ -1600,7 +1659,8 @@ async function settings(group = settingsGroup, view = settingsView) {
     const rssChanged = entry => JSON.stringify(entry.read()) !== JSON.stringify(entry.setting.sourceEntry.value || []);
     if (unavailable) container.append(el('p', '当前配置未提供此组的部分常用字段；已有值仍由原配置维护。', 'meta'));
     if (!saves.length) return;
-    const actions = el('div', undefined, 'actions group-save section-actions'); const save = button(saveLabel, async () => {
+    const actions = settingsActionRow();
+    const save = button(saveLabel, async () => {
       const values = saves.flatMap(entry => {
         const { input, setting } = entry;
         if (input.disabled || !enabled() && entry !== owner) return [];
@@ -1619,7 +1679,7 @@ async function settings(group = settingsGroup, view = settingsView) {
       const updates = values.map(([id, value]) => ({ id, value }));
       const committed = featureOptions.persist
         ? await featureOptions.persist(updates)
-        : (await api('/api/settings', { updates }), updates);
+        : (await api('/api/settings', { updates }, { announce: false }), updates);
       for (const entry of saves) {
         const submitted = updates.find(update => update.id === entry.setting.id);
         if (!submitted && !(entry.setting.writeIds || []).some(id => updates.some(update => update.id === id))) continue;
@@ -1632,9 +1692,11 @@ async function settings(group = settingsGroup, view = settingsView) {
       featureOptions.saved?.(committed);
       await featureOptions.refresh?.();
       notice.textContent = `“${saveName}”已保存，下次运行生效。`;
-    }); save.className = 'primary'; actions.append(save); container.append(actions);
+    });
+    save.className = 'primary'; save.formFeedback = actions.feedback;
+    actions.buttons.append(save); container.append(actions.root);
     return {
-      fields: featureFields, syncDisclosure,
+      actions, save, switchInput, fields: featureFields, syncDisclosure,
       rssChanged: () => saves.some(entry => entry.setting.type === 'rss' && rssChanged(entry)),
       syncToggle(id, value) {
         const entry = saves.find(row => row.setting.id === id);
@@ -1703,145 +1765,175 @@ async function settings(group = settingsGroup, view = settingsView) {
     const actions = el('div', undefined, 'actions group-save section-actions'); save = button('', async () => { const selected = options.value; if (!selected) throw new Error('请先选择一种运行路径。'); const selectedRecords = records.filter((entry) => entry.pathName === selected || entry.pathName === 'shared' && selected !== 'local'); const updates = [{ id: 'runtime.mode', value: selected }]; for (const record of selectedRecords) { const value = settingValue(record.entry, record.input); if (record.required && value === undefined && !String(record.entry.value || '').trim()) throw Object.assign(new Error(`请先填写${record.entry.description}，原设置未改变。`), { field: record.input }); if (record.input.checkValidity?.() === false) throw Object.assign(new Error('请按字段要求输入有效值，原设置未改变。'), { field: record.input }); if (value !== undefined) updates.push({ id: record.entry.id, value }); } await api('/api/settings', { updates }); mode.value = selected; mode.ownerPresent = true; current.textContent = `当前运行路径：${runtimePaths[selected].title}`; current.className = 'runtime-current'; for (const record of selectedRecords) { const value = settingValue(record.entry, record.input); record.entry.ownerPresent = true; if (value !== undefined) { record.entry.value = value; if (record.input.dataset?.replacement === 'true') record.input.value = ''; } if (record.currentValue) record.currentValue.textContent = settingNoteText(record.entry, record.entry.id === 'web.userId' ? 'Zotero 数字 User ID，PaperEcho 的 Web 路径使用个人文库' : '留空保留当前值'); } panels[selected].querySelector('.runtime-readiness').textContent = readinessFor[selected](); notice.textContent = selected === 'web' ? 'Zotero Web 配置已保存；下次运行生效。连接状态仍由运行前检测确认。' : '“运行路径”已保存，下次运行生效；连接与路径可用性仍由运行前检查确认。'; }); save.className = 'primary'; actions.append(save); section.append(actions); sync(); body.append(section); return;
   }
   if (settingsGroup === 'connections' && settingsView === 'notifications') {
-    const channelSettings = await api('/api/notifications');
-    const preferences = el('section', undefined, 'settings-section section notification-preferences');
-    preferences.append(el('h3', '通知偏好', 'section-header'), el('p', '选择通知渠道和发送时机。各渠道的配置在下方管理。', 'meta'));
+    const { channels } = await api('/api/notifications');
     const names = { email: 'Email', qq: 'QQ', wechat: '微信', feishu: '飞书', wecom: '企业微信' };
-    const globalIds = notificationChannelIds.map(id => `${id}.enabled`);
-    const selector = el('fieldset', undefined, 'notification-global-channels'); selector.append(el('legend', '通知渠道'), el('p', 'PaperEcho 使用哪些平台发送通知。', 'meta')); preferences.append(selector);
+    const readinessLabels = { configured: '配置完整', incomplete: '配置不完整', invalid: '配置错误' };
+    const { picker, panels } = settingsEditorLayout(body, '选择通知渠道');
+    const editors = new Map();
+    if (channels.some(channel => channel.id === requestedChannel)) selectedNotificationChannel = requestedChannel;
+    if (!channels.some(channel => channel.id === selectedNotificationChannel)) selectedNotificationChannel = channels[0]?.id;
+    const showSelectedChannel = () => {
+      for (const [id, { panel, selector }] of editors) {
+        panel.hidden = id !== selectedNotificationChannel;
+        selector.setAttribute('aria-pressed', String(!panel.hidden));
+      }
+    };
+    for (const channel of channels) {
+      const name = names[channel.id] || channel.displayName;
+      const panel = el('section', undefined, 'settings-section section settings-editor channel-editor');
+      panel.dataset.channel = channel.id; panel.id = `channel-editor-${channel.id}`;
+      const title = el('h3', `${name}通知设置`); title.id = `channel-title-${channel.id}`;
+      panel.setAttribute('aria-labelledby', title.id);
+      const { selector, status, dirty } = settingsEditorChoice(picker, panel, name, () => {
+        selectedNotificationChannel = channel.id;
+        if (notificationChannelIds.includes(parseRoute(location.hash).settingsView)) {
+          window.history?.replaceState(null, '', `#settings/connections/${channel.id}`);
+        }
+        showSelectedChannel();
+      });
+      editors.set(channel.id, { panel, selector });
+      panels.append(panel);
+      function mountChannel() {
+        panel.replaceChildren(title);
+        const enable = el('input');
+        enable.type = 'checkbox'; enable.checked = channel.enabled; enable.setAttribute('role', 'switch');
+        const toggle = el('div', undefined, 'setting feature-toggle channel-enable');
+        const toggleLabel = label(`启用 ${name} 通知`, enable);
+        toggle.append(toggleLabel); panel.append(toggle);
+
+        const fields = el('div', undefined, 'feature-fields channel-fields'); fields.id = `channel-fields-${channel.id}`;
+        enable.setAttribute('aria-controls', fields.id);
+        const credentialRegion = el('div', undefined, 'channel-credentials');
+        const credentialRows = [];
+        let credentialBusy = false, working = false;
+        const refresh = async () => {
+          const next = (await api('/api/notifications')).channels.find(entry => entry.id === channel.id);
+          if (!next) throw new Error('设置已提交，但渠道状态未能读取，请重新读取后确认。');
+          Object.assign(channel, next);
+          sync();
+        };
+        for (const credential of (channel.credentials || [channel.credential]).filter(Boolean)) {
+          const row = appendCredentialEditor(credentialRegion, credential, refresh, {
+            onBusyChange: busy => { credentialBusy = busy; sync(); },
+            onDraftChange: sync,
+          });
+          if (row) credentialRows.push(row);
+        }
+        if (credentialRows.length) fields.append(credentialRegion);
+        const records = [];
+        const initial = new Map();
+        for (const entry of data.filter(entry => entry.category === 'Notifications' && entry.id !== `${channel.id}.enabled` && (channel.id === 'email' ? entry.id.startsWith('email.') || entry.id.startsWith('smtp.') : entry.id.startsWith(channel.id + '.')))) {
+          if (!entry.available) continue;
+          const row = el('div', undefined, 'setting feature-field');
+          if (entry.readOnly) { row.append(el('p', `${entry.description}：${currentSettingText(entry)}（只读）`)); fields.append(row); continue; }
+          const input = settingControl(entry);
+          row.append(input.className.includes('setting-options') ? input : label(entry.description, input));
+          const context = entry.id === 'qq.targetId' ? '填写机器人对应的用户或群 OpenID。'
+            : entry.id === 'wechat.uid' ? '请先在微信端绑定并激活 WxPusher。' : '';
+          const note = entry.type === 'boolean' || entry.type === 'enum' ? null : fieldNote(row, input, settingNoteText(entry, context));
+          fields.append(row); records.push({ entry, input, note, context });
+          initial.set(input, settingValue(entry, input));
+        }
+        panel.append(fields);
+        const actions = settingsActionRow();
+        const testState = el('p', '', 'settings-test-state notification-test-state meta'); testState.setAttribute('role', 'status');
+        const recent = el('p', '', 'meta delivery-status');
+        actions.feedback.append(testState, recent);
+        panel.append(actions.root);
+        const runAction = async action => {
+          if (working || credentialBusy) return;
+          working = true; sync();
+          try { await action(); }
+          finally { working = false; sync(); }
+        };
+        let requestId = crypto.randomUUID();
+        const test = button('发送测试通知', () => runAction(async () => {
+          testState.textContent = '正在发送测试通知…';
+          let result;
+          try {
+            result = await api('/api/notifications/test', { channel: channel.id, requestId });
+          } catch (error) {
+            testState.textContent = error.message;
+            return;
+          }
+          testState.textContent = result.status === 'success' && channel.id !== 'email' ? '平台 API 已接受消息；请在目标端确认。' : emailErrorLabels[result.error] || emailResultLabels[result.status] || '暂时无法发送';
+          try {
+            await refresh();
+            if (result.status === 'success') requestId = crypto.randomUUID();
+          } catch { testState.textContent += ' · 渠道状态未刷新。'; }
+        }));
+        const cancel = button('取消修改', () => {
+          clearCredentialInputs(panel);
+          mountChannel().focus();
+        });
+        const save = button('保存设置', () => runAction(async () => {
+          const updates = (enable.checked ? records : []).flatMap(({ entry, input }) => {
+            if (input.checkValidity?.() === false) throw Object.assign(new Error('请按字段要求输入有效值，原设置未改变。'), { field: input });
+            const value = settingValue(entry, input); return value === undefined ? [] : [{ id: entry.id, value }];
+          });
+          const enableId = `${channel.id}.enabled`;
+          if (enable.checked !== channel.enabled) updates.push({ id: enableId, value: enable.checked });
+          if (updates.length) await api('/api/settings', { updates }, { announce: false });
+          await refresh();
+          const enableEntry = data.find(entry => entry.id === enableId);
+          if (enableEntry) enableEntry.value = channel.enabled;
+          for (const { entry, input, note, context } of records) {
+            const update = updates.find(item => item.id === entry.id);
+            if (!update) continue;
+            entry.value = update.value;
+            if (input.dataset.replacement === 'true') input.value = '';
+            if (note) note.textContent = settingNoteText(entry, context);
+            initial.set(input, settingValue(entry, input));
+          }
+          notice.textContent = `${name}通知设置已保存。`;
+        }));
+        save.className = 'primary'; save.formFeedback = actions.feedback;
+        actions.buttons.append(test, save, cancel);
+        function sync() {
+          const enableChanged = channel.enabled !== enable.checked;
+          const hasKeyDraft = credentialRows.some(row => row.querySelector('input')?.value);
+          const hasDraft = enableChanged || hasKeyDraft || records.some(({ entry, input }) => settingValue(entry, input) !== initial.get(input));
+          status.textContent = `${channel.enabled ? '已启用' : '未启用'} · ${readinessLabels[channel.readiness] || '配置不完整'}`;
+          dirty.hidden = cancel.hidden = !hasDraft;
+          fields.hidden = !enable.checked; panel.dataset.enabled = String(enable.checked);
+          enable.setAttribute('aria-expanded', String(enable.checked));
+          enable.disabled = working; credentialRegion.inert = working;
+          for (const { input } of records) input.disabled = working;
+          save.hidden = !enable.checked && !enableChanged;
+          save.disabled = cancel.disabled = working || credentialBusy;
+          test.hidden = !enable.checked && channel.readiness !== 'configured';
+          test.disabled = working || credentialBusy || channel.readiness !== 'configured';
+          testState.hidden = test.hidden;
+          recent.textContent = channel.lastDelivery?.status && channel.lastDelivery.status !== 'none' ? emailDeliveryText(channel.lastDelivery) : '';
+          recent.hidden = !enable.checked;
+        }
+        const updateDraft = () => { actions.clearReceipt(); sync(); };
+        enable.addEventListener('change', updateDraft);
+        save.syncDisabled = test.syncDisabled = sync;
+        panel.oninput = panel.onchange = updateDraft;
+        sync();
+        return enable;
+      }
+      mountChannel();
+    }
+    showSelectedChannel();
+
+    const preferences = el('section', undefined, 'settings-section section notification-preferences');
+    preferences.append(el('h3', '发送时机', 'section-header'));
     const events = new Map();
-    for (const [event, title] of [['radar', '每日雷达 通知'], ['weekly', '研究简报通知']]) {
+    for (const [event, title] of [['radar', '每日雷达通知'], ['weekly', '研究简报通知']]) {
       const region = el('section', undefined, 'notification-event'); region.dataset.event = event;
-      region.append(el('h4', title), el('p', `开启后，${event === 'radar' ? '每日雷达' : '研究简报'} 会通过上方选择的通知渠道发送。`, 'meta')); preferences.append(region); events.set(`notification.${event}`, region);
+      region.append(el('h4', title)); preferences.append(region); events.set(`notification.${event}`, region);
     }
     const other = el('details', undefined, 'notification-other'); other.append(el('summary', '其它提醒')); preferences.append(other);
-    const preferenceEntries = data.filter(entry => globalIds.includes(entry.id) || entry.id.startsWith('notification.')).map(entry => ({ ...entry, description: globalIds.includes(entry.id) ? names[entry.id.split('.')[0]] : events.has(entry.id) ? '启用通知' : entry.description }));
-    const preferenceControls = appendSettingsControls(preferences, preferenceEntries, '通知偏好', '保存通知偏好', [], {
-      rowContainer: entry => globalIds.includes(entry.id) ? selector : events.get(entry.id) || other,
-      refresh: async () => { for (const next of (await api('/api/notifications')).channels) { const card = cards.get(next.id); if (card) { Object.assign(card.channel, next); card.sync(); } } },
+    const preferenceEntries = data.filter(entry => entry.id.startsWith('notification.')).map(entry => ({
+      ...entry, description: events.has(entry.id) ? '启用通知' : entry.description,
+    }));
+    appendSettingsControls(preferences, preferenceEntries, '通知偏好', '保存通知偏好', [], {
+      rowContainer: entry => events.get(entry.id) || other,
     });
-    other.hidden = !preferenceEntries.some(entry => entry.id.startsWith('notification.') && !events.has(entry.id));
+    other.hidden = !preferenceEntries.some(entry => !events.has(entry.id));
     body.append(preferences);
-    const grid = el('div', undefined, 'notification-channel-grid'); body.append(grid);
-    const descriptions = { email: '通过邮件接收研究摘要与提醒。', qq: '通过 QQ 官方机器人接收 Markdown 摘要。', wechat: '通过 WxPusher 接收微信通知。', feishu: '通过飞书群机器人接收摘要。', wecom: '通过企业微信群机器人接收摘要。' };
-    const icons = { email: '✉', qq: 'Q', wechat: '微', feishu: '飞', wecom: '企' };
-    const readinessLabels = { configured: '配置完整', incomplete: '配置不完整', invalid: '配置错误' };
-    const cards = new Map();
-    for (const channel of channelSettings.channels) {
-      const name = names[channel.id] || channel.displayName;
-      const card = el('section', undefined, 'settings-section channel-card'); card.dataset.channel = channel.id;
-      const heading = el('div', undefined, 'channel-heading'); const icon = el('span', icons[channel.id], 'channel-icon'); icon.setAttribute('aria-hidden', 'true'); heading.append(icon, el('h3', name));
-      const status = el('p', undefined, 'channel-status'); const recent = el('p', undefined, 'meta delivery-status');
-      const sync = () => { status.textContent = `${channel.enabled ? '已选择' : '未选择'} · ${readinessLabels[channel.readiness] || '配置不完整'}`; recent.textContent = emailDeliveryText(channel.lastDelivery || { status: 'none' }); };
-      sync(); const actions = el('div', undefined, 'actions channel-actions');
-      const open = button('设置', () => openChannel(channel, open)); open.className = 'primary'; open.setAttribute('aria-label', `设置${name}`); actions.append(open);
-      card.append(heading, el('p', descriptions[channel.id], 'channel-description'), status, recent, actions); grid.append(card); cards.set(channel.id, { channel, sync, open });
-    }
-    function openChannel(channel, opener) {
-      activeChannelModal?.close(true, false);
-      const name = names[channel.id] || channel.displayName;
-      const backdrop = el('div', undefined, 'channel-backdrop');
-      const dialog = el('section', undefined, 'channel-dialog settings-section'); dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true'); dialog.tabIndex = -1;
-      const title = el('h2', `${name}通知设置`); title.id = 'channel-dialog-title'; dialog.setAttribute('aria-labelledby', title.id);
-      const status = el('p', undefined, 'channel-status');
-      const sync = () => { status.textContent = `${channel.enabled ? '已选择' : '未选择'} · ${readinessLabels[channel.readiness] || '配置不完整'}`; };
-      const refresh = async () => {
-        const next = (await api('/api/notifications')).channels.find(entry => entry.id === channel.id);
-        if (!next) throw new Error('设置已提交，但渠道状态未能读取，请重新读取后确认。');
-        Object.assign(channel, next); cards.get(channel.id).sync(); sync();
-      };
-      sync(); let busy = false;
-      const background = [...document.body.children].map(node => [node, node.inert]); const overflow = document.body.style.overflow;
-      const close = (force = false, clearRoute = true) => {
-        if (busy && !force) return;
-        clearCredentialInputs(dialog);
-        backdrop.remove(); background.forEach(([node, inert]) => { node.inert = inert; }); document.body.style.overflow = overflow;
-        if (activeChannelModal?.dialog === dialog) activeChannelModal = null;
-        if (clearRoute && notificationChannelIds.includes(parseRoute(location.hash).settingsView)) window.history?.replaceState(null, '', '#settings/connections/notifications');
-        opener?.focus();
-      };
-      const header = el('header', undefined, 'channel-dialog-header'); const copy = el('div'); copy.append(title, status, el('p', descriptions[channel.id], 'meta')); const dismiss = button('关闭', () => close(true)); dismiss.setAttribute('aria-label', '关闭通知设置'); header.append(copy, dismiss); dialog.append(header);
-      const form = el('div', undefined, 'channel-dialog-body'); dialog.append(form);
-      const enable = el('input');
-      enable.type = 'checkbox'; enable.checked = channel.enabled; enable.setAttribute('role', 'switch');
-      const toggle = el('div', undefined, 'setting channel-enable');
-      toggle.append(label(`启用 ${name} 通知`, enable));
-      form.append(toggle);
-      const fields = el('div', undefined, 'channel-fields'); fields.id = 'channel-fields';
-      enable.setAttribute('aria-controls', fields.id);
-      const syncFields = () => {
-        fields.hidden = !enable.checked;
-        enable.setAttribute('aria-expanded', String(enable.checked));
-      };
-      enable.addEventListener('change', syncFields); syncFields();
-      form.append(fields);
-      const credentialsSection = el('section', undefined, 'channel-credentials');
-      for (const credential of (channel.credentials || [channel.credential]).filter(Boolean)) appendCredentialEditor(credentialsSection, credential, refresh);
-      if (credentialsSection.children.length) fields.append(credentialsSection);
-      if (channel.id === 'qq') fields.append(el('p', '目标使用机器人对应的用户或群 OpenID。', 'meta'));
-      if (channel.id === 'wechat') fields.append(el('p', '请在微信端确认 WxPusher 已绑定并激活。', 'meta'));
-      const records = [];
-      for (const entry of data.filter(entry => entry.category === 'Notifications' && entry.id !== `${channel.id}.enabled` && (channel.id === 'email' ? entry.id.startsWith('email.') || entry.id.startsWith('smtp.') : entry.id.startsWith(channel.id + '.')))) {
-        if (!entry.available) continue;
-        const row = el('div', undefined, 'setting');
-        if (entry.readOnly) { row.append(el('p', `${entry.description}：${currentSettingText(entry)}（只读）`)); fields.append(row); continue; }
-        const input = settingControl(entry);
-        row.append(input.className.includes('setting-options') ? input : label(entry.description, input));
-        if (entry.type !== 'boolean' && entry.type !== 'enum') fieldNote(row, input, settingNoteText(entry, '留空保留当前值'));
-        fields.append(row); records.push({ entry, input });
-      }
-      const testState = el('p', '测试不会自动启用渠道。', 'meta notification-test-state'); testState.setAttribute('role', 'status'); form.append(testState);
-      const footer = el('footer', undefined, 'actions channel-dialog-actions'); footer.append(button('取消', () => close(true)));
-      const save = button('保存设置', async () => {
-        const updates = (enable.checked ? records : []).flatMap(({ entry, input }) => {
-          if (input.checkValidity?.() === false) throw Object.assign(new Error('请按字段要求输入有效值，原设置未改变。'), { field: input });
-          const value = settingValue(entry, input); return value === undefined ? [] : [{ id: entry.id, value }];
-        });
-        const enableId = `${channel.id}.enabled`;
-        if (enable.checked !== channel.enabled) updates.push({ id: enableId, value: enable.checked });
-        if (updates.length) await api('/api/settings', { updates });
-        await refresh();
-        const enableEntry = data.find(entry => entry.id === enableId);
-        if (enableEntry) enableEntry.value = channel.enabled;
-        preferenceControls?.syncToggle(enableId, channel.enabled);
-        for (const { entry } of records) { const update = updates.find(item => item.id === entry.id); if (update) entry.value = update.value; }
-        notice.textContent = `${name}通知设置已保存。`; close(true);
-      }); save.className = 'primary';
-      let requestId = crypto.randomUUID();
-      const test = button('发送测试通知', async () => {
-        test.textContent = '发送中…'; testState.textContent = '正在发送测试通知…';
-        try {
-          const result = await api('/api/notifications/test', { channel: channel.id, requestId });
-          testState.textContent = result.status === 'success' && channel.id !== 'email' ? '平台 API 已接受消息；请在目标端确认。' : emailErrorLabels[result.error] || emailResultLabels[result.status] || '暂时无法发送';
-          await refresh(); if (result.status === 'success') requestId = crypto.randomUUID();
-        } finally { test.textContent = '发送测试通知'; }
-      }); footer.append(test, save); dialog.append(footer); backdrop.append(dialog);
-      const setBusy = value => {
-        busy = value; dialog.setAttribute('aria-busy', String(value));
-        dialog.querySelectorAll('button').forEach(node => { node.disabled = value; });
-        dialog.querySelectorAll('input,select,textarea').forEach(node => { node.disabled = value; });
-        if (!value) dialog.querySelectorAll('button').forEach(node => node.syncDisabled?.());
-        test.disabled = value || channel.readiness !== 'configured';
-      };
-      activeChannelModal = { dialog, close, setBusy };
-      background.forEach(([node]) => { node.inert = true; }); document.body.style.overflow = 'hidden'; document.body.append(backdrop); setBusy(false);
-      backdrop.addEventListener('keydown', event => {
-        if (event.key === 'Escape') { event.preventDefault(); close(); return; }
-        if (event.key !== 'Tab') return;
-        const nodes = [...dialog.querySelectorAll('button,input,select,textarea')].filter(node => {
-          if (node.disabled) return false;
-          for (let parent = node; parent && parent !== dialog; parent = parent.parentElement) if (parent.hidden) return false;
-          return true;
-        });
-        const first = nodes[0], last = nodes.at(-1);
-        if (!first) { event.preventDefault(); dialog.focus(); }
-        else if (!nodes.includes(document.activeElement)) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
-        else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-      });
-      dismiss.focus();
-    }
-    if (requestedChannel && cards.has(requestedChannel)) openChannel(cards.get(requestedChannel).channel, cards.get(requestedChannel).open);
     return;
   }
   if (settingsGroup === 'common') {
@@ -1957,7 +2049,6 @@ async function setup() {
 async function render() {
   disposeManualRunView(); disposeManualRunView = () => {};
   clearCredentialInputs();
-  activeChannelModal?.close(true, false);
   dismissCompletionModal?.();
   document.body.classList.toggle('ai-settings-view', page === 'settings' && settingsGroup === 'review');
   document.body.classList.toggle('workbench-view', !(page === 'settings' && settingsGroup === 'review'));
@@ -1999,7 +2090,7 @@ function route() {
   if (location.hash === '#content' && main.getAttribute('aria-busy') === 'false') { main.focus(); return; }
   ({ page, feedbackView, reviewSection, settingsGroup, settingsView } = parseRoute(location.hash));
   notice.textContent = ''; setNavigationOpen(false);
-  return render().then(() => { window.scrollTo?.(0, 0); if (!activeChannelModal) (activeReview?.workspace || main).focus({ preventScroll: true }); focusSettingTarget(); });
+  return render().then(() => { window.scrollTo?.(0, 0); (activeReview?.workspace || main).focus({ preventScroll: true }); focusSettingTarget(); });
 }
 const defaultRoutes = { feedback: 'feedback/rating/normal', settings: 'settings/general/databases' };
 document.querySelectorAll('[data-page]').forEach((node) => node.addEventListener('click', () => navigate(defaultRoutes[node.dataset.page] || node.dataset.page)));
@@ -2017,7 +2108,7 @@ document.querySelector('#menu-toggle').addEventListener('click', () => {
     || sidebar.querySelector('[data-page]:not([disabled])'))?.focus();
 });
 window.addEventListener('keydown', event => {
-  if (event.defaultPrevented || event.key !== 'Escape' || document.querySelector('#sidebar').dataset.open !== 'true' || activeChannelModal || dismissCompletionModal) return;
+  if (event.defaultPrevented || event.key !== 'Escape' || document.querySelector('#sidebar').dataset.open !== 'true' || dismissCompletionModal) return;
   event.preventDefault();
   setNavigationOpen(false);
   document.querySelector('#menu-toggle').focus();

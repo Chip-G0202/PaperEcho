@@ -125,13 +125,17 @@ test('OpenAlex Settings UI persists source toggles, replaces and clears secrets,
   const action = (node, text) => { const found = node.querySelectorAll('button').find(button => button.textContent === text); assert.ok(found, text); return found; };
   const keyRow = () => app.main.querySelector('[data-credential="OPENALEX_API_KEY"]');
   await app.settings('common', 'databases');
-  const pick = id => app.main.querySelector('.source-picker').querySelectorAll('button').find(node => node.getAttribute('aria-controls') === `source-editor-${id}`);
+  const pick = id => app.main.querySelector('.settings-editor-picker').querySelectorAll('button').find(node => node.getAttribute('aria-controls') === `source-editor-${id}`);
   assert.equal(card().hidden, true);
   await pick('openalex').click();
   assert.equal(card().hidden, false);
   assert.equal(pick('openalex').getAttribute('aria-pressed'), 'true');
   const fields = card().querySelector('.feature-fields');
   assert.equal(fields.hidden, true);
+  assert.equal(action(card(), '保存 OpenAlex').hidden, true);
+  const footer = card().querySelector('.settings-action-row');
+  assert.equal(footer.querySelectorAll('button').includes(action(card(), '测试 OpenAlex 连接')), true);
+  assert.equal(footer.querySelectorAll('button').includes(action(card(), '保存 OpenAlex')), true);
   assert.equal(fields.children[0].className, 'source-credential');
   const [help] = card().querySelectorAll('details');
   assert.equal(card().querySelectorAll('details').length, 1);
@@ -147,9 +151,9 @@ test('OpenAlex Settings UI persists source toggles, replaces and clears secrets,
   assert.equal((await config.list()).find(row => row.id === 'openalex.enabled').value, false);
   await pick('openalex').click();
   assert.equal(checkbox.checked, true);
-  assert.equal(pick('openalex').querySelector('.source-picker-dirty').hidden, false);
+  assert.equal(pick('openalex').querySelector('.settings-editor-dirty').hidden, false);
   await action(card(), '保存 OpenAlex').click();
-  assert.equal(pick('openalex').querySelector('.source-picker-dirty').hidden, true);
+  assert.equal(pick('openalex').querySelector('.settings-editor-dirty').hidden, true);
   assert.equal((await config.list()).find(row => row.id === 'openalex.enabled').value, true);
   assert.deepEqual((await config.list()).find(row => row.id === 'sources.override').value, ['pubmed_pmc','rss','openalex']);
   const openAlex = loadOpenAlexConfig({ root });
@@ -176,7 +180,7 @@ test('OpenAlex Settings UI persists source toggles, replaces and clears secrets,
     const row = keyRow();
     if (row.querySelector('input').value === '' && (await secrets.list()).find(item => item.id === 'OPENALEX_API_KEY').configured) await action(row, '修改').click();
     const input = row.querySelector('input'); input.value = key; input.oninput();
-    await action(row, '保存').click();
+    await action(row, '保存密钥').click();
     assert.equal((await secrets.list()).find(item => item.id === 'OPENALEX_API_KEY').configured, true);
     assert.ok(!app.main.textContent.includes(key));
   }
@@ -191,6 +195,7 @@ test('OpenAlex Settings UI persists source toggles, replaces and clears secrets,
   assert.deepEqual((await config.list()).find(row => row.id === 'sources.override').value, ['pubmed_pmc','rss']);
   assert.ok(!(await fs.readFile(path.join(root, 'config/paperecho.config.json'), 'utf8')).includes('fixture-second'));
   assert.equal(loadOpenAlexConfig({ root }).query, openAlexQuery);
+  assert.equal(action(card(), '保存 OpenAlex').hidden, true);
   assert.doesNotMatch(app.main.textContent, /页面暂不可用/);
 });
 
@@ -205,7 +210,7 @@ function credentialUi({ id = 'SMTP_PASS', configured = true, storageClass = conf
     return { id, configured: item.configured, status: item.configured ? 'replaced' : 'cleared', savedToFile: true, currentServiceUpdated: true };
   });
   const row = app.appendCredentialEditor(app.main, { ...item });
-  return { ...app, row, calls, item, input: row.querySelector('input'), save: row.querySelectorAll('button').find(node => node.textContent === '保存'), fail: value => { fail = value; }, refreshFail: value => { refreshFail = value; } };
+  return { ...app, row, calls, item, input: row.querySelector('input'), save: row.querySelectorAll('button').find(node => node.textContent === '保存密钥'), fail: value => { fail = value; }, refreshFail: value => { refreshFail = value; } };
 }
 for (const configured of [true, false]) test(`credential ${configured ? 'configured' : 'unconfigured'} uses empty password, confirmed save and separate clear`, async () => {
   const app = credentialUi({ configured }); const editor = app.row.querySelector('.credential-editor');
@@ -230,10 +235,10 @@ test('credential failures retain only editable input; retry succeeds and refresh
   const app = credentialUi(); await byText(app.row, '修改').click(); app.fail(true);
   const typed = 'private-dummy-edit'; app.input.value = typed; app.input.oninput(); await app.save.click();
   assert.equal(app.item.configured, true); assert.equal(app.input.value === typed, true); assert.equal(app.save.disabled, false);
-  assert.equal(app.notice.dataset.kind, 'error'); assert.equal(app.notice.textContent.includes(typed), false); assert.doesNotMatch(app.notice.textContent, /已保存/);
+  assert.equal(app.notice.dataset.kind, 'error'); assert.equal(app.row.textContent.includes(typed), false); assert.match(app.row.querySelector('.credential-field').textContent, /凭据操作未完成/);
   app.fail(false); await app.save.click(); assert.equal(app.input.value, ''); assert.equal(app.row.querySelector('.credential-editor').hidden, true);
   await byText(app.row, '修改').click(); app.input.value = 'refresh-dummy'; app.input.oninput(); app.refreshFail(true); await app.save.click();
-  assert.equal(app.input.value, ''); assert.equal(app.notice.dataset.kind, 'error'); assert.match(app.notice.textContent, /状态刷新未完成/); assert.doesNotMatch(app.notice.textContent, /private-refresh-detail|已保存/);
+  assert.equal(app.input.value, ''); assert.equal(app.notice.dataset.kind, 'error'); assert.match(app.row.querySelector('.credential-field').textContent, /状态刷新未完成/); assert.doesNotMatch(app.row.querySelector('.field-error').textContent, /private-refresh-detail|已保存/);
 });
 test('credential external, unknown, absent provenance and readonly references never offer an input', () => {
   for (const storageClass of ['external-managed', 'unknown', undefined]) {
@@ -253,15 +258,25 @@ test('every registered credential uses one editor contract and switching Setting
     app.setApi(async () => []); await app.settings('common', 'databases'); assert.equal(app.input.value, ''); assert.equal(app.save.disabled, true);
   }
 });
-test('credential modal close and provider switch erase detached inputs', async () => {
-  const { app } = notificationUiFixture(); await app.settings('connections', 'email');
-  const modal = app.body.querySelector('.channel-dialog'); await byText(modal, '修改').click();
-  const input = modal.querySelector('input[type="password"]') || modal.querySelectorAll('input').find(node => node.type === 'password');
-  input.value = 'discard-on-close'; input.oninput(); await byText(modal, '关闭').click(); assert.equal(input.value, '');
-  await app.settings('connections', 'email'); const previous = app.body.querySelector('.channel-dialog'); await byText(previous, '修改').click();
-  const draft = previous.querySelectorAll('input').find(node => node.type === 'password'); draft.value = 'discard-on-switch'; draft.oninput();
-  await app.settings('connections', 'qq'); assert.equal(draft.value, '');
-  assert.equal(app.body.querySelector('.channel-dialog').querySelectorAll('input').find(node => node.type === 'password').value, '');
+test('notification credential drafts remain masked while switching in-page and clear when leaving Settings', async () => {
+  const { app, calls } = notificationUiFixture();
+  await app.settings('connections', 'email');
+  const panel = channelPanel(app, 'email');
+  await channelToggle(panel).click();
+  await byText(panel, '修改').click();
+  const input = panel.querySelectorAll('input').find(node => node.type === 'password');
+  input.value = 'discard-on-leave'; input.oninput();
+  await channelPicker(app, 'qq').click();
+  assert.equal(panel.hidden, true);
+  assert.equal(channelPanel(app, 'qq').querySelectorAll('input').find(node => node.type === 'password').value, '');
+  await channelPicker(app, 'email').click();
+  assert.equal(input.value, 'discard-on-leave');
+  assert.equal(panel.textContent.includes(input.value), false);
+  app.main.replaceChildren(panel);
+  app.setApi(async () => []);
+  await app.settings('common', 'databases');
+  assert.equal(input.value, '');
+  assert.equal(calls.length, 0);
 });
 
 test('RSS Settings preserve optional venue on repeated edits without copying Feed names', async () => {
@@ -650,9 +665,9 @@ test('runtime path presents three exclusive modes and only the selected owner fi
   assert.match(section.textContent, /当前运行路径：Zotero Desktop.*无需额外必填配置/);
   calls.length = 0; choices.forEach((input) => { input.checked = input.value === 'web'; }); choices.find((input) => input.value === 'web').listeners.change();
   await byText(section, '保存 Zotero Web 配置').click(); assert.equal(JSON.stringify(calls[0][1].updates), JSON.stringify([{ id: 'runtime.mode', value: 'web' }, { id: 'web.userId', value: '7654321' }])); assert.match(app.notice.textContent, /Zotero Web 配置已保存/);
-  const secret = 'fixture-zotero-secret'; await byText(panels.web, '修改').click(); const secretInput = panels.web.querySelectorAll('input').find((input) => input.type === 'password'); secretInput.value = secret; secretInput.oninput(); await byText(panels.web, '保存').click();
-  assert.equal(calls.at(-1)[0], '/api/credentials'); assert.equal(app.main.textContent.includes(secret), false); assert.match(panels.web.textContent, /Zotero Web API Key：已配置/);
-  await byText(panels.web, '清除').click(); assert.equal(calls.at(-1)[1].action, 'clear'); assert.match(panels.web.textContent, /Zotero Web API Key：未配置/); assert.equal(panels.web.querySelector('.credential-editor').hidden, false);
+  const secret = 'fixture-zotero-secret'; await byText(panels.web, '修改').click(); const secretInput = panels.web.querySelectorAll('input').find((input) => input.type === 'password'); secretInput.value = secret; secretInput.oninput(); await byText(panels.web, '保存密钥').click();
+  assert.equal(calls.at(-1)[0], '/api/credentials'); assert.equal(app.main.textContent.includes(secret), false); assert.match(panels.web.textContent, /Zotero Web API Key\s*已配置/);
+  await byText(panels.web, '清除').click(); assert.equal(calls.at(-1)[1].action, 'clear'); assert.match(panels.web.textContent, /Zotero Web API Key\s*未配置/); assert.equal(panels.web.querySelector('.credential-editor').hidden, false);
   assert.doesNotMatch(app.main.textContent, /示例|演示|模型能力未确认/);
 });
 test('completion plans route to remaining queues and end only when all work is done', () => {
@@ -810,7 +825,7 @@ test('Settings separates databases and RSS, colocates review toggles and preserv
   ];
   app.setApi(async (url, value) => { if (url === '/api/credentials') return [{ id: 'TITLE_TRANSLATION_API_KEY', configured: false, writable: true, storageClass: 'unconfigured' }, { id: 'PREFERENCE_LEARNING_API_KEY', configured: true, writable: true, storageClass: 'local-managed' }]; if (!value) return settings; calls.push(value); return { saved: true }; });
   await app.settings(); assert.doesNotMatch(app.main.textContent, /研究领域|required 检索词|pubmed 检索式/);
-  assert.equal(app.main.querySelectorAll('.source-picker').length, 1);
+  assert.equal(app.main.querySelectorAll('.settings-editor-picker').length, 1);
   assert.equal(app.main.querySelectorAll('.tertiary-nav').length, 0);
   const sourceSection = app.main.querySelector('[data-source-editor="selection"]');
   assert.equal(sourceSection.querySelectorAll('input').filter((node) => node.type === 'checkbox').length, 3);
@@ -818,7 +833,7 @@ test('Settings separates databases and RSS, colocates review toggles and preserv
   assert.equal(sourceSection.querySelectorAll('button').filter((node) => node.textContent === '保存本组').length, 1);
   const sourceOptions = sourceSection.querySelector('.source-options');
   assert.equal(sourceOptions.querySelectorAll('label').every((node) => node.htmlFor === node.querySelector('input').id), true);
-  assert.match(sourceSection.querySelector('.group-save').className, /section-actions/);
+  assert.equal(sourceSection.querySelector('.settings-action-buttons').querySelector('button'), byText(sourceSection, '保存本组'));
   await byText(sourceSection, '保存本组').click(); assert.equal(JSON.stringify(calls[0].updates), JSON.stringify([{ id: 'sources.override', value: ['rss', 'pubmed_pmc'] }, { id: 'openalex.enabled', value: false }]));
   calls.length = 0; app.main.replaceChildren(); await app.settings('common', 'rss');
   const rssPanel = app.main.querySelector('[data-source-editor="rss"]');
@@ -869,7 +884,7 @@ test('model capability toggles remain in the real DOM when registry entries are 
   await preference.press('Space'); assert.equal(preference.checked, true); assert.equal(translation.checked, true);
   assert.equal(app.main.querySelectorAll('.ai-service').length, 1);
 });
-test('Email provider modal preserves configuration while globally unselected', async () => {
+test('Email editor preserves configuration while the channel is disabled', async () => {
   const app = ui(); const settings = [
     { category: 'Notifications', available: true, id: 'email.enabled', description: '发送报告邮件', type: 'boolean', value: false, validation: {} },
     { category: 'Notifications', available: true, id: 'email.recipient', description: '收件人', type: 'email', value: 'old@example.test', validation: {} },
@@ -880,17 +895,18 @@ test('Email provider modal preserves configuration while globally unselected', a
   const credential = { id: 'SMTP_PASS', configured: true, writable: true, storageClass: 'local-managed' };
   const channel = { id: 'email', enabled: false, readiness: 'configured', missing: [], credential, lastDelivery: { status: 'none' } };
   app.setApi(async (url) => url === '/api/credentials' ? [credential] : url === '/api/notifications' ? { channels: [channel] } : settings);
-  await app.settings('connections', 'email'); const email = app.body.querySelector('.channel-dialog');
-  assert.match(email.textContent, /Email.*未选择.*配置完整.*SMTP 主机/);
+  await app.settings('connections', 'email'); const email = channelPanel(app, 'email');
+  assert.match(channelPicker(app, 'email').textContent, /Email.*未启用.*配置完整/);
+  assert.match(email.textContent, /SMTP 主机/);
   assert.equal(email.querySelectorAll('input').every(input => !input.disabled), true);
   assert.equal(email.querySelector('.channel-fields').hidden, true);
   await email.querySelector('.channel-enable').querySelector('input').click();
   assert.equal(email.querySelector('.channel-fields').hidden, false);
   assert.equal(channel.enabled, false);
   assert.equal(settings.find((entry) => entry.id === 'email.recipient').value, 'old@example.test');
-  await byText(email.querySelector('.channel-dialog-actions'), '取消').click();
-  assert.equal(app.body.querySelector('.channel-dialog'), null);
-  assert.doesNotMatch(app.main.querySelector('.channel-card').textContent, /SMTP 主机/);
+  await byText(email.querySelector('.settings-action-row'), '取消修改').click();
+  assert.equal(email.querySelector('.channel-fields').hidden, true);
+  assert.equal(byText(email, '保存设置').hidden, true);
 });
 test('notification UI saves event preferences separately and protects test in-flight state', async () => {
   const app = ui(); const calls = []; const credential = { id: 'SMTP_PASS', configured: true, writable: true, storageClass: 'local-managed' };
@@ -913,13 +929,13 @@ test('notification UI saves event preferences separately and protects test in-fl
   assert.equal(app.main.querySelectorAll('.notification-preferences').length, 1);
   assert.doesNotMatch(app.main.textContent, /Weekly 完成后发送邮件/);
   await byText(app.main, '保存通知偏好').click();
-  assert.deepEqual(Array.from(calls[0][1].updates, (entry) => entry.id), ['email.enabled', 'notification.radar', 'notification.weekly']);
+  assert.deepEqual(Array.from(calls[0][1].updates, (entry) => entry.id), ['notification.radar', 'notification.weekly']);
   app.main.replaceChildren(); await app.settings('connections', 'email');
-  const modal = app.body.querySelector('.channel-dialog');
+  const modal = channelPanel(app, 'email');
   const host = modal.querySelectorAll('input').find((input) => input.type === 'text'); host.value = 'new.example.test';
   await byText(modal, '保存设置').click(); assert.equal(host.value, 'new.example.test'); assert.match(modal.textContent, /保存失败/);
   const button = byText(modal, '发送测试通知'); const pending = button.click();
-  await new Promise((resolve) => setImmediate(resolve)); assert.equal(button.disabled, true); assert.equal(button.textContent, '发送中…');
+  await new Promise((resolve) => setImmediate(resolve)); assert.equal(button.disabled, true); assert.match(modal.querySelector('.notification-test-state').textContent, /正在发送/);
   await button.click(); assert.equal(calls.filter(([url]) => url === '/api/notifications/test').length, 1);
   release(); await pending; assert.equal(button.disabled, false); assert.equal(button.textContent, '发送测试通知'); assert.match(modal.textContent, /发送成功/);
 });
@@ -1064,23 +1080,23 @@ test('Research Feedback confirms durable saving and waits for workflow without e
   assert.doesNotMatch(app.main.textContent, /产生 \d+ 条/);
 });
 
-for (const [emailEnabled, qqEnabled] of [[false, false], [true, false], [false, true], [true, true]]) test(`notification cards independently render Email=${emailEnabled}, QQ=${qqEnabled}`, async () => {
+for (const [emailEnabled, qqEnabled] of [[false, false], [true, false], [false, true], [true, true]]) test(`notification panels independently render Email=${emailEnabled}, QQ=${qqEnabled}`, async () => {
   const app = ui();
   const channel = (id, enabled) => ({ id, displayName: id === 'email' ? '邮箱' : 'QQ', enabled, readiness: 'configured', missing: [], credential: { id: id === 'email' ? 'SMTP_PASS' : 'QQ_BOT_APP_SECRET', configured: true, writable: true, storageClass: 'local-managed' }, lastDelivery: { status: id === 'email' ? 'success' : 'failed', error: id === 'email' ? null : 'rate_limited' } });
   const channels = [channel('email', emailEnabled), channel('qq', qqEnabled)];
   const settings = channels.map(item => ({ category: 'Notifications', available: true, id: `${item.id}.enabled`, description: `启用${item.displayName}通知`, type: 'boolean', value: item.enabled, validation: {} }));
   app.setApi(async url => url === '/api/settings' ? settings : url === '/api/credentials' ? [] : { channels });
   await app.settings('connections', 'notifications');
-  assert.equal(app.main.querySelectorAll('.channel-card').length, 2);
-  assert.ok(app.main.querySelectorAll('.channel-card')[0].querySelector('button'));
-  assert.ok(app.main.querySelectorAll('.channel-card')[1].querySelector('button'));
+  assert.equal(app.main.querySelectorAll('.channel-editor').length, 2);
+  assert.ok(channelPicker(app, 'email'));
+  assert.ok(channelPicker(app, 'qq'));
   assert.match(app.main.textContent, /发送成功/);
   assert.match(app.main.textContent, /发送频率受限/);
   assert.deepEqual(app.main.querySelectorAll('input').filter(input => input.type === 'checkbox').map(input => input.checked), [emailEnabled, qqEnabled]);
-  for (const [index, enabled] of [emailEnabled, qqEnabled].entries()) assert.ok(app.main.querySelectorAll('.channel-card')[index].textContent.includes(enabled ? '已选择' : '未选择'));
+  for (const [id, enabled] of [['email', emailEnabled], ['qq', qqEnabled]]) assert.ok(channelPicker(app, id).textContent.includes(enabled ? '已启用' : '未启用'));
 });
 
-test('QQ disabled configuration opens in the global modal; Test and credentials preserve toggle', async () => {
+test('A configured but disabled QQ channel can send a test without enabling notifications', async () => {
   const app = ui(); const calls = [];
   const credential = { id: 'QQ_BOT_APP_SECRET', configured: true, writable: true, storageClass: 'local-managed' };
   const channel = { id: 'qq', displayName: 'QQ', enabled: false, readiness: 'configured', missing: [], credential, lastDelivery: { status: 'none' } };
@@ -1096,8 +1112,8 @@ test('QQ disabled configuration opens in the global modal; Test and credentials 
     throw new Error('unexpected mutation');
   });
   await app.settings('connections', 'qq');
-  const card = app.body.querySelector('.channel-dialog');
-  assert.equal(card.getAttribute('aria-modal'), 'true');
+  const card = channelPanel(app, 'qq');
+  assert.equal(card.hidden, false);
   assert.equal(card.querySelector('.channel-fields').hidden, true);
   assert.match(card.textContent, /单聊用户/);
   assert.match(card.textContent, /群聊/);
@@ -1110,7 +1126,7 @@ test('QQ disabled configuration opens in the global modal; Test and credentials 
   const input = card.querySelectorAll('input').find(input => input.type === 'password');
   assert.equal(input.value, '');
   input.value = 'typed-fixture-secret'; input.oninput();
-  await byText(card, '保存').click();
+  await byText(card, '保存密钥').click();
   assert.equal(input.value, '');
   await byText(card, '清除凭据').click();
   assert.equal(credential.configured, false);
@@ -1124,6 +1140,10 @@ test('zero results, missing identifier, completed queue and neutral selection st
   app.setApi(async () => ({ runId: 'fixture', total: 2, items })); await app.paperReview(); assert.equal(byText(app.main, '升级 1').disabled, true);
   await byText(app.main, '下一篇 ↓').click(); assert.equal(byText(app.main, '不变 2').getAttribute('aria-pressed'), 'true'); assert.equal(byText(app.main, '升级 1').disabled, false);
 });
+const channelPanel = (app, id) => app.main.querySelector(`[data-channel="${id}"]`);
+const channelPicker = (app, id) => app.main.querySelectorAll('button').find(button => button.getAttribute('aria-controls') === `channel-editor-${id}`);
+const channelToggle = panel => panel.querySelector('.channel-enable').querySelector('input');
+
 function notificationUiFixture({ fail = false, external = false } = {}) {
   const app = ui(); const calls = [];
   const ids = ['email', 'qq', 'wechat', 'feishu', 'wecom'];
@@ -1140,78 +1160,95 @@ function notificationUiFixture({ fail = false, external = false } = {}) {
   });
   return { app, calls, channels, entries };
 }
-for (const id of ['email', 'qq', 'wechat', 'feishu', 'wecom']) test(`notification ${id} legacy link opens a global dialog with focus and independent enabled state`, async () => {
+for (const id of ['email', 'qq', 'wechat', 'feishu', 'wecom']) test(`notification ${id} legacy link selects an inline editor with an independent switch`, async () => {
   const { app, calls } = notificationUiFixture();
   assert.equal(app.parseRoute(`#settings/connections/${id}`).settingsView, id);
   assert.deepEqual(Array.from(app.settingViews.connections, entry => entry[0]), ['notifications', 'credentials']);
   await app.settings('connections', id);
-  assert.equal(app.main.querySelectorAll('.channel-card').length, 5);
-  assert.equal(app.main.querySelectorAll('input').length, 7, 'five global choices and two event switches');
-  const modal = app.body.querySelector('.channel-dialog'); const backdrop = app.body.querySelector('.channel-backdrop');
-  assert.equal(modal.getAttribute('role'), 'dialog'); assert.equal(modal.getAttribute('aria-modal'), 'true');
-  assert.equal(app.main.inert, true); assert.equal(app.body.style.overflow, 'hidden');
-  const first = modal.querySelector('button'); const last = byText(modal, '保存设置');
-  assert.equal(app.document.activeElement, first);
-  let prevented = false; app.document.activeElement = first;
-  await backdrop.listeners.keydown({ key: 'Tab', shiftKey: true, preventDefault: () => { prevented = true; } });
-  assert.equal(prevented, true); assert.equal(app.document.activeElement, last);
-  await backdrop.listeners.keydown({ key: 'Tab', shiftKey: false, preventDefault() {} }); assert.equal(app.document.activeElement, first);
-  await backdrop.listeners.keydown({ key: 'Escape', preventDefault() {} });
-  assert.equal(app.body.querySelector('.channel-dialog'), null); assert.notEqual(app.main.inert, true);
-  const opener = app.main.querySelectorAll('.channel-card').find(card => card.dataset.channel === id).querySelector('button');
-  assert.equal(app.document.activeElement, opener); assert.equal(calls.length, 0);
+  assert.equal(app.main.querySelectorAll('.channel-editor').length, 5);
+  assert.equal(app.main.querySelectorAll('.settings-editor-picker').length, 1);
+  assert.equal(app.main.querySelectorAll('.channel-enable').length, 5);
+  const editor = channelPanel(app, id);
+  assert.equal(editor.hidden, false);
+  assert.equal(channelPicker(app, id).getAttribute('aria-pressed'), 'true');
+  assert.equal(app.body.querySelector('.channel-backdrop'), null);
+  assert.notEqual(app.main.inert, true);
+  const other = id === 'email' ? 'qq' : 'email';
+  await channelPicker(app, other).click();
+  assert.equal(editor.hidden, true);
+  assert.equal(channelPanel(app, other).hidden, false);
+  assert.equal(channelPicker(app, other).getAttribute('aria-pressed'), 'true');
+  assert.equal(calls.length, 0);
 });
-test('channel Save persists enable and host together; Cancel leaves saved state alone', async () => {
+
+test('channel Save persists enable and host together; switching and cancelling preserve independent state', async () => {
   const { app, calls } = notificationUiFixture(); await app.settings('connections', 'email');
-  let modal = app.body.querySelector('.channel-dialog');
-  const toggle = () => modal.querySelector('.channel-enable').querySelector('input');
-  const host = () => modal.querySelectorAll('input').find(node => node.type === 'text');
-  assert.equal(modal.querySelector('.channel-fields').hidden, true);
-  await toggle().click(); host().value = 'new.example.test';
-  assert.equal(modal.querySelector('.channel-fields').hidden, false);
-  const field = host().closest('.setting');
-  assert.equal(field.children[1].className, 'field-note');
+  const panel = channelPanel(app, 'email');
+  const host = () => panel.querySelectorAll('input').find(node => node.type === 'text');
+  assert.equal(panel.querySelector('.channel-fields').hidden, true);
+  await channelToggle(panel).click(); host().value = 'new.example.test'; panel.oninput();
+  assert.equal(panel.querySelector('.channel-fields').hidden, false);
+  assert.equal(host().closest('.setting').children[1].className, 'field-note');
   assert.match(host().getAttribute('aria-describedby'), /^hint-/);
-  await byText(modal, '保存设置').click();
-  assert.equal(app.body.querySelector('.channel-dialog'), null);
-  assert.match(app.main.querySelector('.channel-card').textContent, /已选择 · 配置完整/);
+  await channelPicker(app, 'qq').click();
+  await channelToggle(channelPanel(app, 'qq')).click();
+  await channelPicker(app, 'email').click();
+  assert.equal(host().value, 'new.example.test');
+  assert.equal(channelToggle(panel).checked, true);
+  await byText(panel, '保存设置').click();
+  assert.equal(panel.hidden, false);
+  assert.match(channelPicker(app, 'email').textContent, /已启用 · 配置完整/);
   assert.deepEqual(Array.from(calls[0][1].updates, entry => entry.id), ['smtp.host', 'email.enabled']);
-  await app.main.querySelector('.channel-card').querySelector('button').click(); modal = app.body.querySelector('.channel-dialog');
+  assert.match(panel.querySelector('.settings-action-feedback').textContent, /通知设置已保存/);
   host().value = 'cancelled.example.test';
-  await toggle().click();
-  await byText(modal.querySelector('.channel-dialog-actions'), '取消').click();
-  assert.equal(calls.length, 1); assert.match(app.main.querySelector('.channel-card').textContent, /已选择/);
+  await channelToggle(panel).click();
+  assert.equal(panel.querySelector('.save-state'), null);
+  await byText(panel, '取消修改').click();
+  assert.equal(calls.length, 1);
+  assert.equal(host().value, '');
+  assert.equal(channelToggle(panel).checked, true);
+  assert.equal(app.document.activeElement, channelToggle(panel));
+  await channelPicker(app, 'qq').click();
+  assert.equal(channelToggle(channelPanel(app, 'qq')).checked, true);
+  assert.match(channelPicker(app, 'qq').textContent, /未启用.*有未保存修改/);
 });
-test('failed Save keeps modal/input/card state and focuses the error; external credential stays read-only', async () => {
+
+test('failed channel Save keeps the visible input and focuses its action feedback; external credential stays read-only', async () => {
   const { app } = notificationUiFixture({ fail: true, external: true }); await app.settings('connections', 'email');
-  const modal = app.body.querySelector('.channel-dialog'); const input = modal.querySelectorAll('input').find(node => node.type === 'text');
-  await modal.querySelector('.channel-enable').querySelector('input').click();
-  input.value = 'unsaved.example.test'; await byText(modal, '保存设置').click();
-  assert.equal(app.body.querySelector('.channel-dialog'), modal); assert.equal(input.value, 'unsaved.example.test');
-  assert.match(app.main.querySelector('.channel-card').textContent, /未选择/);
-  assert.equal(app.document.activeElement, modal.querySelector('.field-error'));
-  assert.match(modal.textContent, /外部环境管理/); assert.equal(modal.querySelectorAll('input').some(node => node.type === 'password'), false);
+  const panel = channelPanel(app, 'email');
+  const input = panel.querySelectorAll('input').find(node => node.type === 'text');
+  await channelToggle(panel).click();
+  input.value = 'unsaved.example.test'; await byText(panel, '保存设置').click();
+  assert.equal(panel.hidden, false); assert.equal(input.value, 'unsaved.example.test');
+  assert.match(channelPicker(app, 'email').textContent, /未启用/);
+  assert.equal(app.document.activeElement, panel.querySelector('.settings-action-feedback').querySelector('.field-error'));
+  assert.match(panel.textContent, /外部环境管理/); assert.equal(panel.querySelectorAll('input').some(node => node.type === 'password'), false);
 });
-test('one global selector and two independent event switches save once and refresh selected cards', async () => {
+
+test('one channel picker and independent event switches never write each other’s settings', async () => {
   const { app, calls } = notificationUiFixture(); await app.settings('connections', 'notifications');
-  const choices = app.main.querySelectorAll('.notification-global-channels'); assert.equal(choices.length, 1);
-  assert.equal(choices[0].querySelectorAll('input').length, 5);
+  assert.equal(app.main.querySelectorAll('.settings-editor-picker').length, 1);
+  assert.equal(app.main.querySelectorAll('.notification-global-channels').length, 0);
   const events = app.main.querySelectorAll('.notification-event'); assert.equal(events.length, 2);
   for (const event of events) assert.equal(event.querySelectorAll('input').length, 1);
   assert.equal(events[0].querySelector('input').checked, true); assert.equal(events[1].querySelector('input').checked, false);
-  await choices[0].querySelectorAll('input')[1].click(); await events[0].querySelector('input').click();
-  assert.equal(events[1].querySelector('input').checked, false);
+  await channelPicker(app, 'qq').click();
+  await channelToggle(channelPanel(app, 'qq')).click();
+  await events[0].querySelector('input').click();
   await byText(app.main, '保存通知偏好').click();
-  assert.deepEqual(Array.from(calls[0][1].updates, entry => entry.id), ['email.enabled', 'qq.enabled', 'wechat.enabled', 'feishu.enabled', 'wecom.enabled', 'notification.radar', 'notification.weekly']);
-  assert.deepEqual(Array.from(calls[0][1].updates, entry => entry.value), [false, true, false, false, false, false, false]);
-  assert.match(app.main.querySelectorAll('.channel-card')[1].textContent, /已选择/);
-  assert.equal(app.body.querySelector('.channel-dialog'), null);
+  assert.deepEqual(Array.from(calls[0][1].updates, entry => [entry.id, entry.value]), [['notification.radar', false], ['notification.weekly', false]]);
+  assert.match(channelPicker(app, 'qq').textContent, /未启用.*有未保存修改/);
+  await byText(channelPanel(app, 'qq'), '保存设置').click();
+  assert.deepEqual(Array.from(calls[1][1].updates, entry => [entry.id, entry.value]), [['qq.enabled', true]]);
+  assert.match(channelPicker(app, 'qq').textContent, /已启用/);
 });
 
-test('credential-only provider Save closes without posting an empty settings batch', async () => {
+test('disabled credential-only provider hides the unchanged save action', async () => {
   const { app, calls } = notificationUiFixture(); await app.settings('connections', 'wecom');
-  const modal = app.body.querySelector('.channel-dialog'); await byText(modal, '保存设置').click();
-  assert.equal(app.body.querySelector('.channel-dialog'), null); assert.equal(calls.length, 0);
+  const panel = channelPanel(app, 'wecom');
+  assert.equal(byText(panel, '保存设置').hidden, true);
+  assert.equal(byText(panel, '取消修改').hidden, true);
+  assert.equal(calls.length, 0);
 });
 
 test('Crossref Settings UI saves/reloads Public and Polite configuration, tests connections and preserves existing sources', async t => {
@@ -1284,7 +1321,7 @@ test('Semantic Scholar Settings UI saves/reloads mode and source, replaces/clear
   const card=()=>app.main.querySelectorAll('.settings-section').find(node=>node.textContent.includes('保存 Semantic Scholar')),action=(node,text)=>{const button=node.querySelectorAll('button').find(row=>row.textContent===text);assert.ok(button,text);return button;},keyRow=()=>card().querySelector('[data-credential="SEMANTIC_SCHOLAR_API_KEY"]');
   await app.settings('common','databases');assert.equal(modes.length,0);assert.ok(card());assert.equal(keyRow().querySelector('input').type,'password');assert.equal(keyRow().querySelector('input').value,'');
   await card().querySelectorAll('input').find(node=>node.type==='checkbox').click();const choices=card().querySelectorAll('input').filter(node=>node.type==='radio');assert.deepEqual(choices.map(node=>node.value),['bulk','search']);for(const choice of choices)choice.checked=choice.value==='search';await action(card(),'保存 Semantic Scholar').click();assert.equal((await config.list()).find(row=>row.id==='semantic_scholar.search_mode').value,'search');assert.equal(card().querySelectorAll('input').find(node=>node.type==='radio'&&node.checked).value,'search');assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref','europe_pmc','arxiv','semantic_scholar']);
-  for(const key of ['fixture-ui-first','fixture-ui-second']){const row=keyRow();if((await secrets.list()).find(item=>item.id==='SEMANTIC_SCHOLAR_API_KEY').configured)await action(row,'修改').click();const input=row.querySelector('input');input.value=key;input.oninput();await action(row,'保存').click();assert.equal(keyRow().querySelector('input').value,'');assert.ok(!app.main.textContent.includes(key));}
+  for(const key of ['fixture-ui-first','fixture-ui-second']){const row=keyRow();if((await secrets.list()).find(item=>item.id==='SEMANTIC_SCHOLAR_API_KEY').configured)await action(row,'修改').click();const input=row.querySelector('input');input.value=key;input.oninput();await action(row,'保存密钥').click();assert.equal(keyRow().querySelector('input').value,'');assert.ok(!app.main.textContent.includes(key));}
   await action(card(),'测试 Semantic Scholar 连接').click();assert.match(card().textContent,/Key：Semantic Scholar 连接成功/);assert.deepEqual(modes,['fixture-ui-second']);await action(keyRow(),'清除凭据').click();await action(card(),'测试 Semantic Scholar 连接').click();assert.match(card().textContent,/匿名：Semantic Scholar 连接成功/);assert.deepEqual(modes,['fixture-ui-second',undefined]);
   await card().querySelectorAll('input').find(node=>node.type==='checkbox').click();await action(card(),'保存 Semantic Scholar').click();assert.deepEqual((await config.list()).find(row=>row.id==='sources.override').value,['pubmed_pmc','rss','openalex','crossref','europe_pmc','arxiv']);assert.ok(!(await fs.readFile(path.join(root,'config/paperecho.config.json'),'utf8')).includes('fixture-ui-second'));
 });
