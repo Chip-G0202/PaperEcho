@@ -253,7 +253,8 @@ function shortcutAction(event, mode) {
 function pendingPaperCounts(items = []) {
   const visible = displayablePapers(items);
   return {
-    normal: visible.filter((item) => !item.needsReview && item.feedbackAllowed && !item.feedback).length,
+    normal: visible.filter((item) => item.feedbackAllowed && (item.reviewScopeBucket === undefined
+      ? !item.needsReview && !item.feedback : item.reviewScopeBucket === 'feedback' && item.reviewPending)).length,
     manual: items.filter((item) => item.manualReviewPending && item.feedbackAllowed && !item.manualGrade).length,
   };
 }
@@ -340,7 +341,7 @@ async function home() {
   for (const [name, value] of [['最近研究简报', date(status.lastWeekly)], ['最近每日雷达', date(status.lastRadar)], ['本次文献数量', visibleWeekly.length], ['待确认规则建议', status.pendingSuggestions ?? '暂无统计']]) {
     const card = el('section', undefined, 'card'); card.append(el('h3', name), el('p', String(value), 'metric')); grid.append(card);
   }
-  main.append(grid, el('p', `A级 ${grades.A} · B级 ${grades.B} · C级 ${grades.C} · 待处理反馈 ${visibleWeekly.filter((item) => !item.feedback).length}`, 'overview-summary'));
+  main.append(grid, el('p', `A级 ${grades.A} · B级 ${grades.B} · C级 ${grades.C} · 待处理反馈 ${pendingPaperCounts(weeklyData.items).normal}`, 'overview-summary'));
   const strip = el('div', undefined, 'summary-strip page-summary'); strip.append(el('p', `最近运行：${status.lastRun?.status === 'completed' ? '已完成' : status.lastRun?.status === 'failed' ? '未完成，请检查运行报告' : '暂无可靠状态'}`), el('p', `需人工复核：${status.needsReview ?? '暂无统计'}`)); main.append(strip);
   if (status.integrity) main.append(el('p', `完整性提醒：新撤稿 ${status.integrity.newlyConfirmedRetractions ?? 0} · 更正 ${status.integrity.newCorrections ?? 0} · 关注声明 ${status.integrity.newExpressionsOfConcern ?? 0}`, 'meta'));
 }
@@ -579,21 +580,51 @@ async function weekly() {
   const list = el('section', undefined, 'document-list page-content document-column');
   const sourceCounts = visibleItems.reduce((result, item) => { const source = item.source || '来源未标注'; result[source] = (result[source] || 0) + 1; return result; }, {});
   const summary = contextCard('本次运行', [`共 ${visibleItems.length} 篇`, `A级 ${counts.A} · B级 ${counts.B} · C级 ${counts.C}`, `来源：${Object.entries(sourceCounts).map(([name, count]) => `${name} ${count}`).join(' · ')}`]);
-  main.append(workspaceColumns([filters, list], [summary])); let selected = 'all'; let start = 0;
-  const draw = () => {
-    filters.replaceChildren(); list.replaceChildren();
-    for (const [grade, count] of [['all', visibleItems.length], ...Object.entries(counts)]) {
-      const name = grade === 'all' ? '全部' : `${grade}级`;
-      const choice = button(`${name} ${count}`, () => { selected = grade; start = 0; draw(); }); choice.setAttribute('aria-pressed', String(selected === grade)); filters.append(choice);
-    }
-    const items = visibleItems.filter((item) => selected === 'all' || displayGrade(item) === selected);
-    for (const item of items.slice(start, start + 50)) { const card = el('article', undefined, 'literature-item paper-card'); paperHeading(card, item); list.append(card); }
-    if (!items.length) list.append(el('p', '该等级暂无文献。', 'empty-state'));
-    const pages = el('div', undefined, 'actions');
-    const previous = button('上一页', () => { start = Math.max(0, start - 50); draw(); }); previous.disabled = start === 0;
-    const next = button('下一页', () => { start += 50; draw(); }); next.disabled = start + 50 >= items.length;
-    pages.append(previous, el('span', `${items.length ? start + 1 : 0}–${Math.min(start + 50, items.length)} / ${items.length}`), next); list.append(pages);
-  }; draw();
+  const range = el('span');
+  range.setAttribute('role', 'status');
+  const pages = el('div', undefined, 'actions');
+  const previous = button('上一页', () => move(-50));
+  const next = button('下一页', () => move(50));
+  pages.append(previous, range, next);
+  main.append(workspaceColumns([filters, list, pages], [summary]));
+  let selected = 'all';
+  let start = 0;
+  const choices = new Map();
+  for (const [grade, count] of [['all', visibleItems.length], ...Object.entries(counts)]) {
+    const name = grade === 'all' ? '全部' : `${grade}级`;
+    const choice = button(`${name} ${count}`, () => {
+      if (selected === grade) return;
+      selected = grade; start = 0; draw();
+    });
+    choices.set(grade, choice);
+    filters.append(choice);
+  }
+  const currentItems = () => selected === 'all' ? visibleItems : visibleItems.filter(item => displayGrade(item) === selected);
+  const syncPages = () => {
+    previous.disabled = start === 0;
+    next.disabled = start + 50 >= currentItems().length;
+  };
+  previous.syncDisabled = next.syncDisabled = syncPages;
+  function move(step) {
+    const trigger = step < 0 ? previous : next;
+    const focused = document.activeElement === trigger;
+    start = Math.max(0, start + step);
+    draw();
+    if (focused && trigger.disabled) (step < 0 ? next : previous).focus();
+  }
+  function draw() {
+    const items = currentItems();
+    for (const [grade, choice] of choices) choice.setAttribute('aria-pressed', String(grade === selected));
+    const cards = items.slice(start, start + 50).map(item => {
+      const card = el('article', undefined, 'literature-item paper-card');
+      paperHeading(card, item);
+      return card;
+    });
+    list.replaceChildren(...(cards.length ? cards : [el('p', '该等级暂无文献。', 'empty-state')]));
+    range.textContent = `${items.length ? start + 1 : 0}–${Math.min(start + 50, items.length)} / ${items.length}`;
+    syncPages();
+  }
+  draw();
 }
 function reviewNavigation(workspace, queue, draw, unit = '篇') {
   const controls = el('div', undefined, 'actions review-navigation');

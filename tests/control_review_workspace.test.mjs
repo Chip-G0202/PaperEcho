@@ -361,7 +361,14 @@ test('Literature shows only compact A/B/C cards and filters without feedback act
   assert.doesNotMatch(app.main.textContent, /去反馈|前往论文反馈|保存反馈|升级 1|D级|不应显示的摘要|不应显示的复审依据|作者：|Zotero：/);
   assert.ok(app.main.textContent.indexOf(items[0].title) < app.main.textContent.indexOf(items[0].translatedTitle));
   assert.match(app.main.querySelector('section').className, /document-column/);
-  await byText(app.main, 'A级 34').click(); assert.equal(app.main.querySelectorAll('article').length, 34);
+  const filter = byText(app.main, 'A级 34');
+  filter.focus();
+  await filter.click();
+  assert.equal(app.main.querySelectorAll('article').length, 34);
+  assert.equal(byText(app.main, 'A级 34'), filter);
+  assert.equal(app.document.activeElement, filter);
+  assert.equal(filter.getAttribute('aria-pressed'), 'true');
+  assert.match(app.main.textContent, /1–34 \/ 34/);
 });
 test('Weekly pagination fetches beyond 200; a changed run fails closed', async () => {
   const app = ui(); const items = papers(1000); const requests = [];
