@@ -176,8 +176,10 @@ async function appendAiService(container, data, refreshModel, credentials) {
     const row = el('div', undefined, 'setting'); row.dataset.aiField = key; row.append(label(title, input)); grid.append(row);
   }
   const shared = credentials.find(row => row.id === 'PAPERECHO_MODEL_API_KEY');
-  const keyRow = shared && appendCredentialEditor(grid, shared, async () => { await refreshModel(); sync(); }, { compact: true });
-  const keyHint = el('p', '', 'meta ai-key-hint'); section.append(keyHint);
+  const credential = el('div', undefined, 'ai-credentials');
+  const keyRow = shared && appendCredentialEditor(credential, shared, async () => { await refreshModel(); sync(); }, { compact: true });
+  const keyHint = el('p', '', 'meta ai-key-hint');
+  if (keyRow) { credential.append(keyHint); section.append(credential); }
   const capability = el('p', '', 'meta ai-capability'); capability.setAttribute('role', 'status'); grid.querySelector('[data-ai-field=model]').append(capability);
   const state = el('p', '', 'meta'); state.setAttribute('role', 'status');
   const sync = () => {
@@ -920,7 +922,7 @@ function appendCredentialEditor(section, item, onStatusChange = () => {}, { comp
     } finally { busy = false; sync(); }
   };
   const restoreControls = () => { sync(); if (focusTarget && !busy) { const target = focusTarget; focusTarget = null; target.focus(); } };
-  const save = button('保存', () => update('replace')); save.className = 'primary'; save.syncDisabled = restoreControls;
+  const save = button(item.id === 'PAPERECHO_MODEL_API_KEY' ? '保存密钥' : '保存', () => update('replace')); save.className = 'primary'; save.syncDisabled = restoreControls;
   const cancel = button('取消', () => { input.value = ''; editing = false; sync(); focusTarget = configure; }); cancel.syncDisabled = restoreControls;
   const configure = button('修改', () => { input.value = ''; editing = true; sync(); input.focus(); }); configure.setAttribute('aria-label', `修改${names[item.id]}`);
   const clear = button(item.id === 'ZOTERO_API_KEY' ? '清除' : '清除凭据', () => update('clear')); clear.syncDisabled = restoreControls;
@@ -1097,8 +1099,7 @@ async function settings(group = settingsGroup, view = settingsView) {
   settingsView = requestedChannel ? 'notifications' : view;
   main.append(pageIntro(settingsGroup === 'review' ? 'AI 功能配置' : settingsGroup === 'automation' ? '自动化' : '工作空间设置', settingsGroup === 'review' ? '智能翻译与自适应学习共用一个模型服务。' : settingsGroup === 'automation' ? '安排研究任务的运行节奏。' : '设置本机工作空间与服务。'));
   if (settingsGroup === 'common') await appendLoginStartup(main);
-  const data = await api('/api/settings');
-  const credentials = await api('/api/credentials');
+  const [data, credentials] = await Promise.all([api('/api/settings'), api('/api/credentials')]);
   const groupPath = { common: 'general', review: 'models', runtime: 'runtime', automation: 'automation', connections: 'connections' }[settingsGroup];
   const hasContent = ([key, , categories]) => ['ai', 'path'].includes(key) || (key === 'credentials' ? credentials.length > 0 : categories.some((category) => data.some((entry) => entry.category === category && visibleSetting(entry) && (category !== 'Models' || entry.id.startsWith(`${key}.`)))));
   const views = settingViews[settingsGroup].filter(hasContent);
@@ -1575,13 +1576,30 @@ function route() {
   if (location.hash === '#run') { manualRunExpanded = true; location.replace('#home'); return; }
   if (location.hash === '#content' && main.getAttribute('aria-busy') === 'false') { main.focus(); return; }
   ({ page, feedbackView, reviewSection, settingsGroup, settingsView } = parseRoute(location.hash));
-  notice.textContent = ''; document.querySelector('#sidebar').dataset.open = 'false'; document.querySelector('#menu-toggle').setAttribute('aria-expanded', 'false');
+  notice.textContent = ''; setNavigationOpen(false);
   return render().then(() => { window.scrollTo?.(0, 0); if (!activeChannelModal) (activeReview?.workspace || main).focus({ preventScroll: true }); focusSettingTarget(); });
 }
 const defaultRoutes = { feedback: 'feedback/rating/normal', settings: 'settings/general/databases' };
 document.querySelectorAll('[data-page]').forEach((node) => node.addEventListener('click', () => navigate(defaultRoutes[node.dataset.page] || node.dataset.page)));
 document.querySelectorAll('[data-nav-route]').forEach((node) => node.addEventListener('click', () => navigate(node.dataset.navRoute)));
-document.querySelector('#menu-toggle').addEventListener('click', () => { const sidebar = document.querySelector('#sidebar'); const open = sidebar.dataset.open !== 'true'; sidebar.dataset.open = String(open); document.querySelector('#menu-toggle').setAttribute('aria-expanded', String(open)); });
+function setNavigationOpen(open) {
+  const sidebar = document.querySelector('#sidebar');
+  sidebar.dataset.open = String(open);
+  document.querySelector('#menu-toggle').setAttribute('aria-expanded', String(open));
+}
+document.querySelector('#menu-toggle').addEventListener('click', () => {
+  const sidebar = document.querySelector('#sidebar');
+  const open = sidebar.dataset.open !== 'true';
+  setNavigationOpen(open);
+  if (open) (sidebar.querySelector('[data-page][aria-current="page"]:not([disabled])')
+    || sidebar.querySelector('[data-page]:not([disabled])'))?.focus();
+});
+window.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.key !== 'Escape' || document.querySelector('#sidebar').dataset.open !== 'true' || activeChannelModal || document.querySelector('.completion-backdrop')) return;
+  event.preventDefault();
+  setNavigationOpen(false);
+  document.querySelector('#menu-toggle').focus();
+});
 window.addEventListener('hashchange', route);
 window.addEventListener('paperecho:preview-configuration-saved', () => refreshConfigurationDiagnostics());
 window.addEventListener('pagehide', () => clearCredentialInputs());

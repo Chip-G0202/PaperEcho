@@ -95,6 +95,9 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .ai-settings-view #content button{min-height:44px;padding:8px 16px;line-height:1.45}
 .ai-settings-view #content label{display:block;margin:0;max-width:none;font-size:14px;font-weight:600;line-height:22px}
 .ai-grid{display:grid;grid-template-columns:minmax(200px,.85fr) minmax(0,1.65fr);column-gap:24px;row-gap:20px;align-items:start}
+.ai-grid>[data-ai-field=model]{grid-column:1/-1}
+.ai-credentials{margin-top:18px;padding-top:14px;border-top:1px solid var(--border)}
+.ai-credentials .credential-setting{max-width:none;margin:0;padding:0}
 .ai-grid>*{min-width:0}.ai-grid .setting{max-width:none;padding:0;margin:0}
 .ai-settings-view .ai-toggles{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px 24px}
 .ai-settings-view .ai-toggles h3{margin:0;font-size:17px}
@@ -103,9 +106,10 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .ai-toggle-controls input{width:19px;height:19px;margin:0;accent-color:var(--primary)}
 .ai-toggles>button{margin:0}.ai-toggle-status{grid-column:2/-1;margin:0;font-size:13px}.ai-toggle-status:empty{display:none}
 .ai-service .credential-compact{position:relative}
-.ai-service .credential-compact>p:first-child{position:absolute;right:0;top:0;margin:0;font-size:12px;line-height:22px;font-weight:400;color:var(--muted)}
+.ai-service .credential-compact>p:first-child{margin:0 0 6px;font-size:12px;line-height:22px;font-weight:400;color:var(--muted)}
 .ai-service .credential-compact .credential-editor{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:end;margin:0;padding:0;border:0;background:transparent}
 .ai-service .credential-compact .credential-editor button{margin:0}
+@media(max-width:420px){.ai-service .credential-compact .credential-editor{grid-template-columns:repeat(2,minmax(0,1fr))}.ai-service .credential-compact .credential-editor>label{grid-column:1/-1}}
 .ai-service .credential-compact .credential-actions{margin:8px 0 0;gap:8px}
 .ai-service .credential-compact .credential-actions:has(button:not([hidden])){display:flex}
 .ai-service .credential-compact .credential-actions:not(:has(button:not([hidden]))){display:none}
