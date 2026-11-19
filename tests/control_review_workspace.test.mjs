@@ -376,11 +376,13 @@ test('Feedback and Manual cards render shared translated venue metadata and esca
     assert.match(app.main.textContent,/统一中文副标题/);assert.match(app.main.textContent,/Science Advances · RSS/);
     assert.doesNotMatch(app.main.textContent,/AAAS:|Table of Contents|Latest Results/);
     assert.equal(app.main.querySelector('h3').textContent,item.title);
-    const columns = app.main.querySelector('.review-columns');
-    assert.equal(columns.children[0], app.main.querySelector('.review-workspace'));
-    assert.equal(columns.children[1].querySelector('details').querySelector('summary').textContent, '数字键快速审阅');
-    assert.match(columns.children[1].textContent, section === 'manual' ? /人工复核进度/ : /文献评级进度/);
-    assert.match(columns.children[1].textContent, /待处理 1/);
+    const toolbar = app.main.querySelector('.review-toolbar');
+    assert.ok(app.main.children.indexOf(toolbar) < app.main.children.indexOf(app.main.querySelector('.review-workspace')));
+    const shortcuts = toolbar.querySelector('details');
+    assert.equal(shortcuts.querySelector('summary').textContent, '快捷键');
+    assert.ok(!shortcuts.open);
+    assert.equal(toolbar.querySelector('.queue-progress').getAttribute('role'), 'status');
+    assert.match(toolbar.textContent, /待处理 1/);
     assert.equal(app.main.querySelectorAll('img').length,0);
   }
 });
@@ -483,7 +485,7 @@ test('Literature shows only compact A/B/C cards and filters without feedback act
   assert.equal(app.main.querySelectorAll('article').length, 50);
   assert.equal(app.main.querySelector('.run-summary'), null);
   assert.doesNotMatch(app.main.textContent, /本次运行|来源未标注/);
-  assert.equal(app.main.children[1], app.main.querySelector('.grade-filters'));
+  assert.equal(app.main.children[1].querySelector('.grade-filters'), app.main.querySelector('.grade-filters'));
   assert.doesNotMatch(app.main.textContent, /去反馈|前往论文反馈|保存反馈|升级 1|D级|不应显示的摘要|不应显示的复审依据|作者：|Zotero：/);
   assert.ok(app.main.textContent.indexOf(items[0].title) < app.main.textContent.indexOf(items[0].translatedTitle));
   assert.match(app.main.querySelector('section').className, /document-column/);
@@ -495,6 +497,38 @@ test('Literature shows only compact A/B/C cards and filters without feedback act
   assert.equal(app.document.activeElement, filter);
   assert.equal(filter.getAttribute('aria-pressed'), 'true');
   assert.match(app.main.textContent, /1–34 \/ 34/);
+});
+test('Literature searches the current results locally, intersects grades, and resets pagination', async () => {
+  const app = ui();
+  const items = papers(61);
+  items[0].journal = '';
+  items[0].feedDisplayName = 'Environmental Pollution';
+  items[1].journal = 'Environmental Pollution';
+  items[2].title = '<img src=x onerror=alert(1)>';
+  const requests = [];
+  app.setApi(async (url) => { requests.push(url); return { total: items.length, runId: 'search', items }; });
+  await app.weekly();
+  const search = app.main.querySelector('input');
+  const range = app.main.querySelector('.literature-range');
+  const type = (value) => { search.value = value; search.listeners.input(); };
+  await byText(app.main, '下一页').click();
+  assert.equal(range.textContent, '51–61 / 61');
+  type('ｅＮＶＩＲＯＮＭＥＮＴＡＬ 10.1234/test');
+  assert.equal(range.textContent, '1–1 / 1');
+  assert.equal(currentTitle(app.main), items[0].title);
+  await byText(app.main, 'B级 0').click();
+  assert.equal(range.textContent, '0–0 / 0');
+  assert.match(app.main.textContent, /没有匹配的文献/);
+  type('Environmental Pollution');
+  assert.equal(currentTitle(app.main), items[1].title);
+  assert.equal(byText(app.main, 'B级 1').getAttribute('aria-pressed'), 'true');
+  await byText(app.main, '全部 2').click();
+  type('<img src=x');
+  assert.equal(currentTitle(app.main), items[2].title);
+  assert.equal(app.main.querySelectorAll('img').length, 0);
+  type('');
+  assert.equal(range.textContent, '1–50 / 61');
+  assert.equal(requests.length, 1);
 });
 test('Weekly pagination fetches beyond 200; a changed run fails closed', async () => {
   const app = ui(); const items = papers(1000); const requests = [];
@@ -518,7 +552,7 @@ test('single paper card: immediate click saves existing values, advances, revisi
   const state = await readCanonicalFeedback(root); assert.deepEqual(state.history.map((entry) => entry.feedback), ['upgrade', 'downgrade']); assert.deepEqual(state.history.map((entry) => entry.revision), [1, 2]);
   assert.deepEqual(items.map((item) => [item.ruleGrade, item.semanticGrade, item.finalGrade]), before);
   assert.equal(PAPER_FEEDBACK.relevant, 'keep'); assert.equal(PAPER_FEEDBACK.irrelevant, 'drop');
-  app.main.replaceChildren(); await app.paperReview(true, 'manual'); assert.match(app.main.textContent, /规则评级.*语义评级.*最终评级/); assert.equal(currentTitle(app.main), items[99].title);
+  app.main.replaceChildren(); await app.paperReview(true, 'manual'); assert.match(app.main.textContent, /规则评级.*语义评级.*系统暂定/); assert.equal(currentTitle(app.main), items[99].title);
   assert.equal(byText(app.main, 'A 1').disabled, false); assert.equal(byText(app.main, 'D 4').disabled, false); assert.doesNotMatch(app.main.textContent, /最终评级是否正确？|升级 1/);
 });
 test('save failure keeps card and selection, bounded concurrent submissions, retry reuses request id', async () => {
@@ -563,11 +597,12 @@ test('manual review saves direct A/B/C/D grades, advances on success and preserv
     return service.submit({ kind: 'manual_grade', paper, manualGrade: payload.manualGrade, requestId: payload.requestId });
   });
   await app.paperReview(true, 'manual');
-  assert.match(app.main.querySelector('.grade-step-final').textContent, /最终评级.*B/);
+  assert.match(app.main.querySelector('.grade-step-provisional').textContent, /系统暂定.*B/);
   assert.equal(app.shortcutAction({ key: '1' }, 'manual'), 'A'); assert.equal(app.shortcutAction({ key: '4' }, 'manual'), 'D');
   await byText(app.main, 'A 1').click(); assert.equal(calls[0].manualGrade, 'A'); assert.equal(currentTitle(app.main), items[1].title);
   await byText(app.main, 'D 4').click(); assert.equal(calls[1].manualGrade, 'D'); assert.equal(currentTitle(app.main), items[2].title);
   await key(work(app.main), 'ArrowUp'); assert.equal(currentTitle(app.main), items[1].title); assert.equal(byText(app.main, 'D 4').getAttribute('aria-pressed'), 'true');
+  assert.match(app.main.querySelector('.grade-step-final').textContent, /最终评级.*D/);
   await byText(app.main, 'B 2').click();
   const state = await readCanonicalFeedback(root);
   assert.deepEqual(state.history.map((entry) => entry.manual_grade), ['A', 'D', 'B']);

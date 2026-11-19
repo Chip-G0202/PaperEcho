@@ -182,7 +182,6 @@ function taskCard(plan) {
 }
 function keyboardHelp(title, rows, note = '在输入框中输入文字时，快捷键会自动暂停。') {
   const card = el('details', undefined, 'keyboard-help review-shortcuts');
-  card.open = window.matchMedia?.('(min-width: 1000px)').matches === true;
   card.append(el('summary', title));
   card.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || !card.open) return;
@@ -458,21 +457,25 @@ async function loadWeekly() {
 function displayGrade(item) { return item.finalGrade ?? item.grade; }
 function displayablePapers(items) { return items.filter((item) => !item.pendingReview && ['A', 'B', 'C'].includes(displayGrade(item))); }
 function gradeCounts(items) { return items.reduce((counts, item) => { const grade = displayGrade(item); if (Object.hasOwn(counts, grade)) counts[grade] += 1; return counts; }, { A: 0, B: 0, C: 0 }); }
-function gradeBadge(value) {
+function gradeBadge(value, compact = false) {
   const text = { A: 'A级 · 高优先', B: 'B级 · 中优先', C: 'C级 · 低优先' }[value] || '最终等级 · 未提供';
-  return el('span', text, `badge grade-${['A', 'B', 'C'].includes(value) ? value : 'unknown'}`);
+  const badge = el('span', compact ? `${value}级` : text, `badge grade-${['A', 'B', 'C'].includes(value) ? value : 'unknown'}`);
+  if (compact) badge.title = text;
+  return badge;
 }
-function paperHeading(card, item, { showGrade = true } = {}) {
+function paperHeading(card, item, { showGrade = true, compactGrade = false } = {}) {
   card.append(el('h3', item.title || '原始标题未提供', 'paper-title'));
   if (!String(item.title || '').trim()) card.append(el('p', [item.doi && `DOI：${item.doi}`, item.pmid && `PMID：${item.pmid}`, item.url && `来源链接：${item.url}`].filter(Boolean).join(' · '), 'meta'));
   if (item.translatedTitle && item.translatedTitle !== item.title) card.append(el('p', item.translatedTitle, 'translated-title'));
   card.append(el('p', [item.journal || item.feedDisplayName, item.year, item.source].filter(Boolean).join(' · '), 'meta'));
-  if (showGrade) { const badges = el('div', undefined, 'badge-row'); badges.append(gradeBadge(displayGrade(item))); card.append(badges); }
+  if (showGrade) { const badges = el('div', undefined, 'badge-row'); badges.append(gradeBadge(displayGrade(item), compactGrade)); card.append(badges); }
   if (item.recommendationReason) card.append(el('p', `推荐理由：${item.recommendationReason}`, 'recommendation-reason'));
 }
-function gradeEvidence(item) {
+function gradeEvidence(item, manual) {
   const grades = el('dl', undefined, 'grade-evidence grade-chain');
-  for (const [name, grade, tone] of [['规则评级', item.ruleGrade, 'rule'], ['语义评级', item.semanticGrade, 'semantic'], ['最终评级', item.finalGrade ?? item.grade, 'final']]) {
+  const outcome = manual && !item.manualGrade ? '系统暂定' : '最终评级';
+  const finalGrade = (manual && item.manualGrade) || displayGrade(item);
+  for (const [name, grade, tone] of [['规则评级', item.ruleGrade, 'rule'], ['语义评级', item.semanticGrade, 'semantic'], [outcome, finalGrade, manual && !item.manualGrade ? 'provisional' : 'final']]) {
     const group = el('div', undefined, `grade-step grade-step-${tone}`);
     group.append(el('dt', name), el('dd', grade || '未提供', `grade-value grade-value-${tone}`)); grades.append(group);
   }
@@ -779,31 +782,54 @@ async function weekly() {
   main.append(pageIntro('本次文献汇总'));
   const visibleItems = displayablePapers(data.items);
   if (!visibleItems.length) { empty('暂时没有可查看的文献', '当前实例尚无可用的 A、B、C 级文献。'); return; }
-  const counts = gradeCounts(visibleItems); const filters = el('nav', undefined, 'grade-filters page-toolbar'); filters.setAttribute('aria-label', '按最终等级筛选');
+  const pageSize = 50;
+  const toolbar = el('div', undefined, 'literature-toolbar page-toolbar');
+  const filters = el('nav', undefined, 'grade-filters'); filters.setAttribute('aria-label', '按最终等级筛选');
+  const search = el('input');
+  search.type = 'search';
+  search.placeholder = '标题、期刊或 DOI';
+  search.setAttribute('aria-label', '查找本次文献');
   const list = el('section', undefined, 'document-list page-content document-column');
-  const range = el('span');
+  list.setAttribute('aria-label', '文献结果');
+  const range = el('span', undefined, 'literature-range');
+  range.tabIndex = -1;
   range.setAttribute('role', 'status');
-  const pages = el('div', undefined, 'actions');
-  const previous = button('上一页', () => move(-50));
-  const next = button('下一页', () => move(50));
-  pages.append(previous, range, next);
-  main.append(filters, list, pages);
+  const pages = el('div', undefined, 'actions literature-pagination');
+  const previous = button('上一页', () => move(-pageSize));
+  const next = button('下一页', () => move(pageSize));
+  pages.append(previous, next);
+  toolbar.append(filters, search, range, pages);
+  main.append(toolbar, list);
+
+  const normalize = (value) => String(value ?? '').normalize('NFKC').toLowerCase();
+  const index = visibleItems.map((item) => ({
+    item,
+    text: normalize([item.title, item.translatedTitle, item.journal || item.feedDisplayName, item.source, item.doi].filter(Boolean).join(' ')),
+  }));
+  let matches = visibleItems;
   let selected = 'all';
   let start = 0;
   const choices = new Map();
-  for (const [grade, count] of [['all', visibleItems.length], ...Object.entries(counts)]) {
-    const name = grade === 'all' ? '全部' : `${grade}级`;
-    const choice = button(`${name} ${count}`, () => {
+  for (const grade of ['all', 'A', 'B', 'C']) {
+    const choice = button('', () => {
       if (selected === grade) return;
-      selected = grade; start = 0; draw();
+      selected = grade;
+      start = 0;
+      draw();
     });
     choices.set(grade, choice);
     filters.append(choice);
   }
-  const currentItems = () => selected === 'all' ? visibleItems : visibleItems.filter(item => displayGrade(item) === selected);
+  search.addEventListener('input', () => {
+    const query = normalize(search.value).trim().split(/\s+/u).filter(Boolean);
+    matches = query.length ? index.filter(entry => query.every(term => entry.text.includes(term))).map(entry => entry.item) : visibleItems;
+    start = 0;
+    draw();
+  });
+  const currentItems = () => selected === 'all' ? matches : matches.filter(item => displayGrade(item) === selected);
   const syncPages = () => {
     previous.disabled = start === 0;
-    next.disabled = start + 50 >= currentItems().length;
+    next.disabled = start + pageSize >= currentItems().length;
   };
   previous.syncDisabled = next.syncDisabled = syncPages;
   function move(step) {
@@ -811,18 +837,23 @@ async function weekly() {
     const focused = document.activeElement === trigger;
     start = Math.max(0, start + step);
     draw();
-    if (focused && trigger.disabled) (step < 0 ? next : previous).focus();
+    if (focused && trigger.disabled) range.focus();
   }
   function draw() {
     const items = currentItems();
-    for (const [grade, choice] of choices) choice.setAttribute('aria-pressed', String(grade === selected));
-    const cards = items.slice(start, start + 50).map(item => {
+    const counts = gradeCounts(matches);
+    for (const [grade, choice] of choices) {
+      choice.textContent = grade === 'all' ? `全部 ${matches.length}` : `${grade}级 ${counts[grade]}`;
+      choice.setAttribute('aria-pressed', String(grade === selected));
+    }
+    const cards = items.slice(start, start + pageSize).map(item => {
       const card = el('article', undefined, 'literature-item paper-card');
-      paperHeading(card, item);
+      paperHeading(card, item, { compactGrade: true });
       return card;
     });
-    list.replaceChildren(...(cards.length ? cards : [el('p', '该等级暂无文献。', 'empty-state')]));
-    range.textContent = `${items.length ? start + 1 : 0}–${Math.min(start + 50, items.length)} / ${items.length}`;
+    list.replaceChildren(...(cards.length ? cards : [el('p', search.value.trim() ? '没有匹配的文献。可调整查询词或选择其他等级。' : '该等级暂无文献。', 'empty-state')]));
+    range.textContent = `${items.length ? start + 1 : 0}–${Math.min(start + pageSize, items.length)} / ${items.length}`;
+    pages.hidden = items.length <= pageSize;
     syncPages();
   }
   draw();
@@ -852,12 +883,13 @@ function reviewColumns(workspace, ...cards) {
   layout.append(workspace, aside);
   main.append(layout);
 }
-function reviewProgress(title, guidance) {
-  const section = el('section', undefined, 'review-progress-card');
+function reviewToolbar(workspace, shortcuts, note) {
+  const toolbar = el('div', undefined, 'review-toolbar');
   const progress = el('p', '', 'queue-progress');
   progress.setAttribute('role', 'status');
-  section.append(el('h4', title), progress, el('p', guidance, 'meta'));
-  return { section, progress };
+  toolbar.append(progress, keyboardHelp('快捷键', shortcuts, note));
+  main.append(toolbar, workspace);
+  return progress;
 }
 async function paperReview(showIntro = true, section = reviewSection) {
   reviewSection = ['normal', 'manual'].includes(section) ? section : 'normal';
@@ -875,14 +907,10 @@ async function paperReview(showIntro = true, section = reviewSection) {
   const queues = Object.fromEntries(Object.entries(groups).map(([key, items]) => [key, createReviewQueue(items, (item) => Boolean(key === 'manual' ? item.manualGrade : item.feedback), (item) => item.feedbackAllowed)]));
   main.append(tabs);
   const isManual = reviewSection === 'manual';
-  const { section: progressCard, progress } = reviewProgress(
-    isManual ? '人工复核进度' : '文献评级进度',
-    isManual ? '核对规则评级与语义评级后，选择你确认的等级。' : '用升级、不变、降级或排除反馈校准推荐。',
-  );
   const shortcuts = isManual
     ? [['1', '评为 A 级'], ['2', '评为 B 级'], ['3', '评为 C 级'], ['4', '评为 D 级'], ['↑', '返回上一篇'], ['↓', '前往下一篇']]
     : [['1', '升级当前文献'], ['2', '保持当前评级'], ['3', '降低当前评级'], ['4', '排除当前文献'], ['↑', '返回上一篇'], ['↓', '前往下一篇']];
-  reviewColumns(workspace, progressCard, keyboardHelp('数字键快速审阅', shortcuts, '可使用主键盘或小键盘数字键。在输入框中输入时快捷键会暂停。'));
+  const progress = reviewToolbar(workspace, shortcuts, '可使用主键盘或小键盘数字键。在输入框中输入时快捷键会暂停。');
   let queue = queues[reviewSection]; let message = ''; let messageKind = 'success';
   const draw = (focus = false) => {
     queue = queues[reviewSection]; tabs.replaceChildren(); workspace.replaceChildren();
@@ -895,10 +923,9 @@ async function paperReview(showIntro = true, section = reviewSection) {
     if (message) { const receipt = el('p', message, `queue-receipt ${messageKind}`); receipt.setAttribute('role', 'status'); workspace.append(receipt); }
     if (processed === queue.items.length) workspace.append(el('p', manual ? '本轮人工复核已完成。可用上 / 下一篇回看并修改已确认等级。' : '本队列已完成。可用上 / 下一篇回看并修改已记录反馈。', 'completion'));
     const item = queue.items[queue.index]; const card = el('article', undefined, 'focused-card paper-card'); paperHeading(card, item, { showGrade: false });
-    card.append(gradeEvidence(item));
+    card.append(gradeEvidence(item, manual));
     const selectedValue = reviewSection === 'manual' ? item.manualGrade : item.feedback;
     card.append(el('span', selectedValue ? reviewSection === 'manual' ? `已人工评级：${selectedValue}` : `已反馈：${feedbackLabels[selectedValue] || '已记录'}` : reviewSection === 'manual' ? '待人工评级' : '待反馈', `feedback-state ${selectedValue ? 'selected' : ''}`));
-    if (reviewSection === 'manual') card.append(el('p', '系统评级保持为只读证据；请选择你确认的正确等级。', 'meta'));
     if (reviewSection === 'manual' && item.pendingReview) card.append(el('p', '这篇文献尚未写入 Zotero。确认 A / B / C 后，下次完整工作流会再次去重并按确认等级处理；确认 D 则排除。', 'boundary-hint'));
     const actions = el('div', undefined, 'actions feedback-actions');
     const availableActions = reviewSection === 'manual' ? manualGrades : feedbackActions;
@@ -985,16 +1012,12 @@ async function suggestions(showIntro = true) {
   const queue = createReviewQueue(rows, (item) => !pending(item), pending);
   let editing = false; let draft = ''; let message = ''; let messageKind = 'success';
   const workspace = el('section', undefined, 'review-workspace page-content document-column'); workspace.tabIndex = -1; workspace.setAttribute('aria-label', '规则建议审阅工作区');
-  const { section: progressCard, progress } = reviewProgress('建议进度', '接受成功后立即写入正式规则，下次运行会读取。');
-  const risk = el('p', '', 'meta'); progressCard.append(risk);
-  reviewColumns(workspace, progressCard, keyboardHelp('数字键快速处理', [['1', '接受当前建议'], ['2', '拒绝当前建议'], ['3', '修改当前建议'], ['↑', '返回上一条'], ['↓', '前往下一条']], '编辑建议时快捷键会暂停。'));
+  const progress = reviewToolbar(workspace, [['1', '接受当前建议'], ['2', '拒绝当前建议'], ['3', '修改当前建议'], ['↑', '返回上一条'], ['↓', '前往下一条']], '编辑建议时快捷键会暂停。');
   const draw = (focus = false) => {
     workspace.replaceChildren();
     const item = rows[queue.index]; const id = idOf(item); const receipt = decisionReceipts.get(id);
     const remaining = pendingRuleCount(rows);
     progress.textContent = `本次已处理 ${rows.length - remaining} / 共 ${rows.length} · 待处理 ${remaining}`;
-    risk.textContent = `当前风险：${riskLabels[item.risk_level] || '待核对'}`;
-    risk.classList.toggle('warning', item.risk_level === 'high');
     if (message) { const state = el('p', message, `queue-receipt ${messageKind}`); state.setAttribute('role', 'status'); workspace.append(state); }
     const card = el('article', undefined, 'focused-card rule-card');
     const badges = el('div', undefined, 'badge-row'); badges.append(el('span', statusLabels[item.status] || '状态未提供', 'badge'), el('span', `风险：${riskLabels[item.risk_level] || '待核对'}`, item.risk_level === 'high' ? 'badge warning' : 'badge'));
