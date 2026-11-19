@@ -214,6 +214,7 @@ test("Radar preflight keeps the shared Stage0 entry without requiring a Zotero b
     { ...localOptions(paths), mode: "desktop", input: "", outputRoot: "", llmMode: "", profile: "radar" },
     {
       env: {},
+      repoRoot: paths.root,
       entries: entries(paths.entry),
       existsSync: (value) => value === paths.entry,
       desktopApplicationImpl: () => { desktopChecks += 1; return "zotero"; },
