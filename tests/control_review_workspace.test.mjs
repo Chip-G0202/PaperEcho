@@ -309,16 +309,22 @@ test('RSS Settings preserve optional venue on repeated edits without copying Fee
   let rows = app.main.querySelectorAll('.rss-row');
   assert.match(rows[0].textContent, /Feed 名称（订阅源显示名称）.*期刊名称 \/ Publication Title（可选）/);
   const venueInput = row => row.querySelectorAll('input').find(input => input.maxLength === 200);
+  assert.equal(venueInput(rows[0]).placeholder, '综合来源可留空');
+  assert.doesNotMatch(rows[0].textContent, /综合来源可留空/);
   assert.equal(venueInput(rows[0]).value, ''); assert.equal(venueInput(rows[1]).value, sources[1].publicationTitle);
   await byText(app.main.querySelector('[data-source-editor=rss]'), '保存本组').click();
   assert.equal(calls.length, 0);
+  const enabled = rows[0].querySelectorAll('input').find(input => input.type === 'checkbox');
+  enabled.checked = false; enabled.onchange();
+  await byText(app.main.querySelector('[data-source-editor=rss]'), '保存本组').click();
+  assert.equal(sources[0].enabled, false);
   assert.deepEqual(Object.keys(sources[0]).sort(), ['enabled', 'name', 'url']);
   app.main.replaceChildren(); await app.settings('common', 'rss'); rows = app.main.querySelectorAll('.rss-row');
   const venue = venueInput(rows[0]); venue.value = 'Science Advances'; venue.oninput();
   await byText(app.main.querySelector('[data-source-editor=rss]'), '保存本组').click();
   assert.equal(sources[0].name, 'Combined research feed'); assert.equal(sources[0].publicationTitle, 'Science Advances');
   assert.equal(sources[0].url, 'https://example.org/rss?query=public');
-  assert.deepEqual(Array.from(calls[0].updates, entry => entry.id), ['rss.sources']);
+  assert.deepEqual(Array.from(calls[1].updates, entry => entry.id), ['rss.sources']);
   app.main.replaceChildren(); await app.settings('common', 'rss'); rows = app.main.querySelectorAll('.rss-row');
   assert.equal(venueInput(rows[0]).value, 'Science Advances');
   venueInput(rows[0]).value = ''; venueInput(rows[0]).oninput();
@@ -1176,12 +1182,20 @@ function notificationUiFixture({ fail = false, external = false } = {}) {
   const channels = ids.map(id => ({ id, enabled: false, readiness: 'configured', missing: [], credential: { id: { email: 'SMTP_PASS', qq: 'QQ_BOT_APP_SECRET', wechat: 'WXPUSHER_APP_TOKEN', feishu: 'FEISHU_WEBHOOK_URL', wecom: 'WECOM_WEBHOOK_URL' }[id], configured: true, writable: !external, storageClass: external ? 'external-managed' : 'local-managed', reason: external ? '由外部环境管理，只读' : '' }, lastDelivery: { status: 'none' } }));
   const entries = ids.map(id => ({ category: 'Notifications', id: `${id}.enabled`, description: `启用 ${id}`, available: true, type: 'boolean', value: false, validation: {} }));
   entries.push({ category: 'Notifications', id: 'smtp.host', description: 'SMTP 主机', available: true, type: 'string', value: 'old.example.test', validation: {} });
-  for (const event of ['radar', 'weekly']) entries.push({ category: 'Notifications', id: `notification.${event}`, description: `${event} 通知`, available: true, type: 'boolean', value: event === 'radar', validation: {} });
+  for (const [event, description, value] of [
+    ['radar', 'Daily Radar 推荐通知', true], ['weekly', '周报完成通知', false],
+    ['failure', '运行失败时通知', false], ['health', '运行健康状态提醒', true],
+  ]) entries.push({ category: 'Notifications', id: `notification.${event}`, description, available: true, type: 'boolean', value, validation: {} });
   app.setApi(async (url, input) => {
     if (!input) return url === '/api/settings' ? entries : url === '/api/credentials' ? [] : { channels };
     calls.push([url, input]);
     if (fail) throw new Error('保存失败，请重试');
-    if (url === '/api/settings') for (const update of input.updates) { const channel = channels.find(item => update.id === `${item.id}.enabled`); if (channel) channel.enabled = update.value; }
+    if (url === '/api/settings') for (const update of input.updates) {
+      const entry = entries.find(item => item.id === update.id);
+      if (entry) entry.value = update.value;
+      const channel = channels.find(item => update.id === `${item.id}.enabled`);
+      if (channel) channel.enabled = update.value;
+    }
     return { saved: true, status: 'success' };
   });
   return { app, calls, channels, entries };
@@ -1260,18 +1274,24 @@ test('one channel picker and independent event switches never write each other�
   assert.equal(section.children[0], section.querySelector('.notification-preferences'));
   assert.equal(section.children[0].querySelector('h3').textContent, '通知发送时机');
   assert.equal(section.children[1].className, 'settings-editor-layout');
-  const events = app.main.querySelectorAll('.notification-event'); assert.equal(events.length, 2);
-  for (const event of events) assert.equal(event.querySelectorAll('input').length, 1);
-  assert.equal(events[0].querySelector('input').checked, true); assert.equal(events[1].querySelector('input').checked, false);
+  const preferences = section.children[0];
+  const switches = preferences.querySelectorAll('input');
+  assert.equal(preferences.querySelector('details'), null);
+  assert.deepEqual(switches.map(input => input.getAttribute('aria-label')), ['每日雷达通知', '研究简报通知', '运行失败时通知', '运行健康状态提醒']);
+  assert.deepEqual(switches.map(input => input.checked), [true, false, false, true]);
   await channelPicker(app, 'qq').click();
   await channelToggle(channelPanel(app, 'qq')).click();
-  await events[0].querySelector('input').click();
+  for (const input of switches) await input.click();
   await byText(app.main, '保存通知偏好').click();
-  assert.deepEqual(Array.from(calls[0][1].updates, entry => [entry.id, entry.value]), [['notification.radar', false], ['notification.weekly', false]]);
+  assert.deepEqual(Array.from(calls[0][1].updates, entry => [entry.id, entry.value]), [
+    ['notification.radar', false], ['notification.weekly', true], ['notification.failure', true], ['notification.health', false],
+  ]);
   assert.match(channelPicker(app, 'qq').textContent, /未启用.*有未保存修改/);
   await byText(channelPanel(app, 'qq'), '保存设置').click();
   assert.deepEqual(Array.from(calls[1][1].updates, entry => [entry.id, entry.value]), [['qq.enabled', true]]);
   assert.match(channelPicker(app, 'qq').textContent, /已启用/);
+  await app.settings('connections', 'notifications');
+  assert.deepEqual(app.main.querySelector('.notification-preferences').querySelectorAll('input').map(input => input.checked), [false, true, true, false]);
 });
 
 test('disabled credential-only provider hides the unchanged save action', async () => {

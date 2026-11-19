@@ -1072,13 +1072,13 @@ function rssEditor(setting, container, changed = () => {}) {
     list.replaceChildren();
     return entries.map((entry, index) => {
       const row = el('div', undefined, 'rss-row'); const name = el('input'); name.value = entry.name; name.placeholder = '例如：期刊或机构名称'; const url = el('input'); url.type = 'url'; url.value = entry.url; url.placeholder = '例如：https://example.com/feed.xml'; const enabled = el('input'); enabled.type = 'checkbox'; enabled.checked = entry.enabled;
-      const publicationTitle = el('input'); publicationTitle.value = entry.publicationTitle ?? ''; publicationTitle.maxLength = 200; publicationTitle.placeholder = '正式期刊名';
+      const publicationTitle = el('input'); publicationTitle.value = entry.publicationTitle ?? ''; publicationTitle.maxLength = 200; publicationTitle.placeholder = '综合来源可留空';
       name.oninput = () => { entry.name = name.value; }; url.oninput = () => { entry.url = url.value; }; enabled.onchange = () => { entry.enabled = enabled.checked; }; publicationTitle.oninput = () => { entry.publicationTitle = publicationTitle.value; };
       const feed = el('div', undefined, 'setting');
       const venue = el('div', undefined, 'setting');
       const address = el('div', undefined, 'setting rss-url-field');
       alignedField(feed, 'Feed 名称（订阅源显示名称）', name);
-      alignedField(venue, '期刊名称 / Publication Title（可选）', publicationTitle, '综合来源可留空。');
+      alignedField(venue, '期刊名称 / Publication Title（可选）', publicationTitle);
       alignedField(address, 'RSS URL', url);
       const remove = button('删除该订阅', () => {
         if (!confirm('删除这条 RSS 订阅？保存本组后生效。')) return;
@@ -1634,7 +1634,7 @@ async function settings(group = settingsGroup, view = settingsView) {
     const saves = [];
     let unavailable = 0;
     for (const entry of entries) {
-      const rowContainer = options.rowContainer?.(entry) || options.fields || container;
+      const rowContainer = options.fields || container;
       const description = ({ 'pubmed.days': 'PubMed / PMC 检索天数', 'openalex.days': 'OpenAlex 检索天数',
         'sources.override': '选择参与工作流的来源' })[entry.id] || entry.description.replace(/translation/g, '智能翻译').replace(/preference/g, '自适应学习').replace(/owner/g, '配置服务').replace(/workflow/g, '工作流').replace(/Weekly/g, '研究简报');
       const setting = { ...entry, sourceEntry: entry, description };
@@ -1769,19 +1769,11 @@ async function settings(group = settingsGroup, view = settingsView) {
   if (settingsGroup === 'connections' && settingsView === 'notifications') {
     const preferences = el('section', undefined, 'settings-section notification-preferences');
     preferences.append(el('h3', '通知发送时机'));
-    const events = new Map();
-    for (const [event, title] of [['radar', '每日雷达通知'], ['weekly', '研究简报通知']]) {
-      const region = el('section', undefined, 'notification-event'); region.dataset.event = event;
-      region.append(el('h4', title)); preferences.append(region); events.set(`notification.${event}`, region);
-    }
-    const other = el('details', undefined, 'notification-other'); other.append(el('summary', '其它提醒')); preferences.append(other);
+    const preferenceLabels = { 'notification.radar': '每日雷达通知', 'notification.weekly': '研究简报通知' };
     const preferenceEntries = data.filter(entry => entry.id.startsWith('notification.')).map(entry => ({
-      ...entry, description: events.has(entry.id) ? '启用通知' : entry.description,
+      ...entry, description: preferenceLabels[entry.id] || entry.description,
     }));
-    appendSettingsControls(preferences, preferenceEntries, '通知偏好', '保存通知偏好', {
-      rowContainer: entry => events.get(entry.id) || other,
-    });
-    other.hidden = !preferenceEntries.some(entry => !events.has(entry.id));
+    appendSettingsControls(preferences, preferenceEntries, '通知偏好', '保存通知偏好');
     body.append(preferences);
     const { channels } = await api('/api/notifications');
     const names = { email: 'Email', qq: 'QQ', wechat: '微信', feishu: '飞书', wecom: '企业微信' };
