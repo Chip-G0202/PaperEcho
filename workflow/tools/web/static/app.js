@@ -9,6 +9,7 @@ let researchDraft = '';
 let researchRequestId = crypto.randomUUID();
 let settingsGroup = 'common';
 let settingsView = 'sources';
+let systemView = 'health';
 let reviewSection = 'normal';
 let activeReview = null;
 let disposeManualRunView = () => {};
@@ -688,7 +689,7 @@ function applicationVersionLabel({ version, commit, development }) {
   const label = version ? `PaperEcho v${version}` : 'PaperEcho（版本未标定）';
   return [label, development ? '开发 / 源码构建' : '', commit].filter(Boolean).join(' · ');
 }
-function updateCheckPanel() {
+function updateCheckPanel(facts) {
   const panel = el('section', undefined, 'settings-section system-update');
   const status = el('p', '', 'meta');
   status.setAttribute('role', 'status');
@@ -722,31 +723,44 @@ function updateCheckPanel() {
       busy = false;
     }
   });
-  panel.append(el('h3', '软件更新'), check, status, actions);
+  panel.append(el('h3', '软件更新'));
+  if (facts) panel.append(facts);
+  panel.append(check, status, actions);
   return panel;
 }
 async function system() {
-  main.append(pageIntro('系统健康 · System Health', '本地诊断和软件更新。'));
+  const view = systemView;
+  main.append(tertiaryNav('系统功能', [['health', '本地诊断'], ['update', '软件更新'], ['support', '诊断包']], view, 'system'));
+  if (view === 'support') {
+    const support = el('section', undefined, 'settings-section system-support');
+    const supportState = el('p', '', 'meta'); supportState.setAttribute('role', 'status'); supportState.setAttribute('aria-live', 'polite'); supportState.dataset.supportStatus = 'idle';
+    const exportButton = button('导出诊断包', async () => {
+      if (supportExportBusy) return;
+      const restoreFocus = document.activeElement === exportButton;
+      supportExportBusy = true; exportButton.disabled = true; supportState.dataset.supportStatus = 'busy'; support.setAttribute('aria-busy', 'true');
+      supportState.textContent = '正在生成安全诊断包…';
+      try { supportState.textContent = await downloadSupportBundle(); supportState.dataset.supportStatus = 'success'; }
+      catch (error) { supportState.dataset.supportStatus = 'failed'; supportState.textContent = error.name === 'AbortError' ? '已取消选择或导出超时；没有上传文件，可稍后重试。' : '无法安全导出或保存诊断包；请检查本地凭据安全状态、保存权限后重试。原健康检查结果保持不变。'; }
+      finally {
+        supportExportBusy = false; exportButton.disabled = false; main.querySelectorAll('[data-support-export]').forEach(node => { node.disabled = false; }); support.removeAttribute('aria-busy');
+        if (restoreFocus && exportButton.isConnected && document.activeElement === document.body) exportButton.focus({ preventScroll: true });
+      }
+    });
+    exportButton.dataset.supportExport = ''; exportButton.disabled = supportExportBusy;
+    support.append(el('h2', '本地诊断包'), el('p', '保存脱敏的本地诊断信息，不自动上传。'), exportButton, supportState);
+    main.append(support);
+    return;
+  }
   const facts = el('dl', undefined, 'status-list');
   const build = await api('/api/version');
-  for (const [name, value] of [['应用版本', applicationVersionLabel(build)], ['本地服务', '已响应 · 仅本机访问']]) facts.append(el('dt', name), el('dd', value));
-  const statusPanel = el('section', undefined, 'settings-section system-status'); statusPanel.append(facts);
-  const support = el('section', undefined, 'settings-section system-support');
-  const supportState = el('p', '尚未导出。', 'meta'); supportState.setAttribute('role', 'status'); supportState.setAttribute('aria-live', 'polite'); supportState.dataset.supportStatus = 'idle';
-  const exportButton = button('导出诊断包', async () => {
-    if (supportExportBusy) return;
-    const restoreFocus = document.activeElement === exportButton;
-    supportExportBusy = true; exportButton.disabled = true; supportState.dataset.supportStatus = 'busy'; support.setAttribute('aria-busy', 'true');
-    supportState.textContent = '正在生成安全诊断包…';
-    try { supportState.textContent = await downloadSupportBundle(); supportState.dataset.supportStatus = 'success'; }
-    catch (error) { supportState.dataset.supportStatus = 'failed'; supportState.textContent = error.name === 'AbortError' ? '已取消选择或导出超时；没有上传文件，可稍后重试。' : '无法安全导出或保存诊断包；请检查本地凭据安全状态、保存权限后重试。原健康检查结果保持不变。'; }
-    finally {
-      supportExportBusy = false; exportButton.disabled = false; main.querySelectorAll('[data-support-export]').forEach(node => { node.disabled = false; }); support.removeAttribute('aria-busy');
-      if (restoreFocus && exportButton.isConnected && document.activeElement === document.body) exportButton.focus({ preventScroll: true });
-    }
-  });
-  exportButton.dataset.supportExport = ''; exportButton.disabled = supportExportBusy;
-  support.append(el('h3', '本地诊断包'), el('p', '保存脱敏的本地诊断信息，不自动上传。'), exportButton, supportState);
+  facts.append(el('dt', '应用版本'), el('dd', applicationVersionLabel(build)));
+  if (view === 'update') {
+    main.append(updateCheckPanel(facts));
+    return;
+  }
+  facts.append(el('dt', '本地服务'), el('dd', '已响应 · 仅本机访问'));
+  const statusPanel = el('section', undefined, 'settings-section system-status');
+  statusPanel.append(facts);
   const results = el('section', undefined, 'settings-section doctor-results');
   const checkStatus = el('p', '诊断重新检查中…', 'meta'); checkStatus.setAttribute('role', 'status');
   const refreshResults = async (full = false) => {
@@ -770,8 +784,12 @@ async function system() {
         const grid = el('div', undefined, 'doctor-grid');
         for (const check of rows) {
           const item = el('article', undefined, 'doctor-check'); item.dataset.checkId = check.checkId;
-          item.append(el('h4', `${labels[check.status] || '待确认'} · ${check.summary}`));
-          if (check.actionableHint) item.append(el('p', check.actionableHint, 'meta'));
+          const copy = el('div', undefined, 'doctor-check-copy');
+          const severity = el('span', labels[check.status] || '待确认', 'doctor-severity');
+          severity.dataset.status = check.status;
+          copy.append(severity, el('h5', check.summary));
+          if (check.actionableHint) copy.append(el('p', check.actionableHint, 'meta'));
+          item.append(copy);
           if (settingDestinations[check.settingTarget]) item.append(button('前往设置', () => goToSetting(check.settingTarget)));
           grid.append(item);
         }
@@ -780,7 +798,7 @@ async function system() {
     } catch { diagnosticState = 'unknown'; checkStatus.textContent = '诊断结果未知，保留上次问题；请稍后刷新。'; } finally { results.setAttribute('aria-busy', 'false'); }
   };
   const refresh = button('检查 / 刷新健康状态', () => refreshResults(true));
-  refresh.className = 'system-refresh'; statusPanel.append(refresh, checkStatus); main.append(statusPanel, results, updateCheckPanel(), support);
+  refresh.className = 'system-refresh'; statusPanel.append(refresh, checkStatus); main.append(statusPanel, results);
   await refreshResults();
 }
 async function feedback() {
@@ -2099,7 +2117,8 @@ async function render() {
 function navigate(route) { if (main.getAttribute('aria-busy') === 'true' || activeReview?.queue.busy) return; location.hash = route; }
 function parseRoute(hash) {
   const [next, section, task] = String(hash || '').replace(/^#/, '').split('/');
-  const state = { page: Object.hasOwn(pageNames, next) ? next : 'home', feedbackView: 'rating', reviewSection: 'normal', settingsGroup: 'common', settingsView: 'databases' };
+  const state = { page: Object.hasOwn(pageNames, next) ? next : 'home', feedbackView: 'rating', reviewSection: 'normal', settingsGroup: 'common', settingsView: 'databases', systemView: 'health' };
+  if (state.page === 'system' && ['update', 'support'].includes(section)) state.systemView = section;
   if (state.page === 'feedback') {
     if (section === 'research') state.feedbackView = 'research';
     else if (['rules', 'suggestions'].includes(section)) state.feedbackView = 'rules';
@@ -2118,7 +2137,7 @@ function parseRoute(hash) {
 function route() {
   if (location.hash === '#run') { manualRunExpanded = true; location.replace('#home'); return; }
   if (location.hash === '#content' && main.getAttribute('aria-busy') === 'false') { main.focus(); return; }
-  ({ page, feedbackView, reviewSection, settingsGroup, settingsView } = parseRoute(location.hash));
+  ({ page, feedbackView, reviewSection, settingsGroup, settingsView, systemView } = parseRoute(location.hash));
   notice.textContent = ''; setNavigationOpen(false);
   return render().then(() => { window.scrollTo?.(0, 0); (activeReview?.workspace || main).focus({ preventScroll: true }); focusSettingTarget(); });
 }

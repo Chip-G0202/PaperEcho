@@ -82,21 +82,12 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
   @keyframes dialog-enter{from{opacity:.45;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 }
 
-/* System-only spacing and compact responsive diagnostics. */
-.system-support,.doctor-results{padding:20px;min-width:0}
-.system-update .meta:empty{display:none}
+.system-support,.doctor-results{min-width:0}
+.system-update .meta:empty,.system-support .meta:empty,.doctor-results:empty{display:none}
 .system-update .update-download{display:inline-block;text-decoration:none}
-.system-support>button{margin:12px 0 4px}
-.system-refresh{margin:16px 0}
 .doctor-group{margin-top:16px;min-width:0}
-.doctor-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.doctor-check{padding:14px;border:1px solid var(--border);border-radius:var(--radius,12px);min-width:0;overflow-wrap:anywhere}
-.doctor-check h4,.doctor-check p{margin:0}.doctor-check p{margin-top:6px}
-.doctor-check>h4,.doctor-check>p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.doctor-check details{margin-top:8px}.doctor-check summary{cursor:pointer;color:var(--primary)}
 .model-settings .model-toggle{display:flex;align-items:center;gap:10px;margin:12px 0}
 .model-toggle input{width:auto}
-@media(max-width:760px){.doctor-grid{grid-template-columns:minmax(0,1fr)}.system-support,.doctor-results{padding:16px}}
 
 .setting-highlight{outline:2px solid var(--accent,#9d722a);outline-offset:4px;border-radius:8px}.ai-service input:not([type=checkbox]),.ai-service select{max-width:100%;min-width:0;width:100%;box-sizing:border-box}.ai-service label{overflow-wrap:anywhere}.doctor-check button{margin-top:10px}
 
@@ -194,21 +185,49 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .workbench-view #content .notification-preferences .setting > p { margin: 2px 0 0; }
 .workbench-view #content .empty-state{padding:28px 24px;margin:16px 0;text-align:left}
 .workbench-view #content .loading{padding:24px}
-.workbench-view #content[data-workbench-page=system]{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--layout-gap);align-items:start}
-.workbench-view #content[data-workbench-page=system]>.page-intro,.workbench-view #content[data-workbench-page=system]>.doctor-results,.workbench-view #content[data-workbench-page=system]>.system-refresh,.workbench-view #content[data-workbench-page=system]>p{grid-column:1/-1;margin:0}
+.workbench-view #content[data-workbench-page=system]{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--layout-gap);align-items:start;align-content:start}
+.workbench-view #content[data-workbench-page=system] > .tertiary-nav { margin: 0; }
 .workbench-view #content .status-list{margin:0;padding:var(--panel-space);grid-template-columns:auto minmax(0,1fr);gap:12px 18px}
 .workbench-view #content .status-list dd{margin:0;min-width:0;overflow-wrap:anywhere}
-.workbench-view #content .system-support{margin:0}
+.workbench-view #content :is(.system-status,.system-update,.system-support,.doctor-results) { margin: 0; }
 .workbench-view #content .system-support>p{font-size:14px;margin:8px 0}
 .workbench-view #content .system-support>button{margin:8px 0}
-.workbench-view #content .system-status{display:flex;align-items:center;flex-wrap:wrap;gap:12px 24px;margin:0}
-.workbench-view #content .system-status .status-list{flex:1;min-width:220px;padding:0;border:0;background:transparent}
+.workbench-view #content .system-status{display:flex;align-items:center;flex-wrap:wrap;gap:12px 24px}
+.workbench-view #content :is(.system-status,.system-update) .status-list{flex:1;min-width:0;grid-template-columns:auto minmax(0,1fr);padding:0;border:0;background:transparent}
+.workbench-view #content .system-update .status-list { margin-bottom: 16px; }
 .workbench-view #content .system-status>p{flex-basis:100%;margin:0;font-size:13px}
 .workbench-view #content .system-status .system-refresh{flex:none;margin:0}
-.workbench-view #content .doctor-results{margin:0}
 .workbench-view #content .doctor-results>p{margin:4px 0 0}
-.workbench-view #content .doctor-grid{grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--layout-gap)}
-.workbench-view #content .doctor-check{margin:0;padding:16px;border-radius:var(--radius);overflow-wrap:anywhere}
+.doctor-group > h4 { color: var(--secondary); margin: 0 0 6px; }
+.workbench-view #content .doctor-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-width: 0;
+  padding: 10px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+.workbench-view #content .doctor-check + .doctor-check { border-top: 1px solid var(--border); }
+.doctor-check-copy { flex: 1 1 285px; min-width: 0; }
+.doctor-check-copy h5 { display: inline; font-size: 15px; font-weight: 650; }
+.doctor-check-copy p { margin: 4px 0 0; }
+.doctor-severity {
+  display: inline-block;
+  margin-inline-end: 7px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  color: var(--secondary);
+  font-size: 12px;
+  font-weight: 650;
+}
+.doctor-severity[data-status=WARN] { background: #fff8e9; color: var(--warning); }
+.doctor-severity[data-status=FAIL] { background: #fff1ef; color: var(--danger); }
 .workbench-view #content .setup-wizard{max-width:none}
 .workbench-view #content .setup-wizard>.page-intro{margin-bottom:20px}
 .workbench-view #content .setup-wizard .settings-section{margin:16px 0;padding:18px 20px}
@@ -822,6 +841,7 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
   .ai-workspace .ai-grid { grid-template-columns: minmax(0, 1fr); }
   .workbench-view #content .literature-toolbar input { grid-column: 1 / -1; grid-row: 1; }
   .workbench-view #content .literature-toolbar .grade-filters { grid-column: 1 / -1; }
+  .workbench-view #content .system-status .status-list { flex-basis: 100%; }
   .workbench-view #content[data-workbench-page=weekly] .document-list .literature-item {
     gap: 4px 8px;
     padding: 13px 12px;

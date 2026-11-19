@@ -155,7 +155,7 @@ test('System presentation omits healthy/optional credentials but preserves real 
     { checkId: 'secret.UNKNOWN', status: 'UNKNOWN', summary: 'visible unsafe origin' },
   ];
   let failing = false;
-  const system = vm.runInNewContext(fn, { main: el('main'), pageIntro: () => el('header'), el, button: (text, run) => { const b = { text, run, dataset: {} }; buttons.push(b); return b; }, supportExportBusy: false, diagnosticCache: null, diagnosticFull: false, diagnosticState: 'unknown', settingDestinations: {}, refreshConfigurationDiagnostics: async () => {}, api: async url => { if (failing) throw new Error('offline'); return url === '/api/version' ? { version: '2.6.0' } : { status: 'FAIL', checks, configurationIssues: [] }; } });
+  const system = vm.runInNewContext(fn, { main: el('main'), systemView: 'health', tertiaryNav: () => el('nav'), el, button: (text, run) => { const b = { text, run, dataset: {} }; buttons.push(b); return b; }, diagnosticCache: null, diagnosticFull: false, diagnosticState: 'unknown', settingDestinations: {}, refreshConfigurationDiagnostics: async () => {}, api: async url => { if (failing) throw new Error('offline'); return url === '/api/version' ? { version: '2.6.0' } : { status: 'FAIL', checks, configurationIssues: [] }; } });
   await system();
   assert.equal(nodes.filter(n => n.className === 'doctor-check').length, 2);
   assert.equal(nodes.some(n => String(n.text).includes('hidden healthy')), false);

@@ -14,7 +14,7 @@ test('System Health uses explicit refresh, fixed state labels and accessible rea
   assert.doesNotMatch(system, /setInterval|setTimeout|localStorage|sessionStorage|innerHTML/);
 });
 
-test('System renders application metadata and the shared update panel without a background check', async () => {
+test('Software update shows application metadata without starting diagnostic or release requests', async () => {
   const source = app.slice(app.indexOf('function applicationVersionLabel('), app.indexOf('async function feedback()'));
   for (const [build, label] of [
     [{ version: '2.6.0' }, 'PaperEcho v2.6.0'],
@@ -23,7 +23,7 @@ test('System renders application metadata and the shared update panel without a 
   ]) {
     const nodes = [];
     const el = (tag, text) => { const node = { tag, text, dataset: {}, append() {}, setAttribute() {} }; nodes.push(node); return node; };
-    const scope = vm.createContext({ main: { append() {} }, pageIntro: () => ({}), el, button: text => el('button', text), supportExportBusy: false,
+    const scope = vm.createContext({ main: { append() {} }, systemView: 'update', tertiaryNav: () => ({}), el, button: text => el('button', text),
       api: async route => { assert.equal(route, '/api/version'); return build; } });
     await vm.runInContext(source + ';system()', scope);
     assert.ok(nodes.some(node => node.tag === 'dt' && node.text === '应用版本'));
