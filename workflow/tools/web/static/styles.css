@@ -687,6 +687,7 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .workbench-view #content .source-enablement .source-options label { min-height: 38px; margin: 0; }
 .source-enablement .settings-editor-dirty { margin: 0; font-size: 13px; }
 .settings-editor-picker { display: grid; gap: 6px; min-width: 0; }
+.settings-compact-picker { display: none; }
 .workbench-view #content .settings-editor-picker button {
   display: grid;
   justify-items: start;
@@ -837,6 +838,9 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
   .workbench-view #content .rss-row { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 560px) {
+  .settings-editor-layout .settings-editor-picker { display: none; }
+  .settings-compact-picker { display: block; min-width: 0; margin: 0; }
+  .settings-compact-picker > select { width: 100%; }
   .ai-workspace .ai-toggle-controls { flex-basis: 100%; }
   .workbench-view #content .feature-fields { grid-template-columns: minmax(0, 1fr); }
   .ai-workspace .ai-grid { grid-template-columns: minmax(0, 1fr); }

@@ -100,19 +100,30 @@ function settingsEditorLayout(container, name) {
   const layout = el('div', undefined, 'settings-editor-layout');
   const picker = el('nav', undefined, 'settings-editor-picker');
   picker.setAttribute('aria-label', name);
+  const compactPicker = el('select');
+  const compactField = label(name, compactPicker);
+  compactField.className = 'settings-compact-picker';
+  compactPicker.addEventListener('change', () => picker.querySelector(`[aria-controls="${compactPicker.value}"]`)?.click());
   const panels = el('div', undefined, 'settings-editor-panels');
-  layout.append(picker, panels);
+  layout.append(picker, compactField, panels);
   container.append(layout);
-  return { picker, panels };
+  return { picker, compactPicker, panels };
 }
-function settingsEditorChoice(picker, panel, name, selectPanel) {
+function settingsEditorChoice(picker, compactPicker, panel, name, selectPanel) {
   const selector = button('', selectPanel);
   selector.setAttribute('aria-controls', panel.id);
   const status = el('small', '', 'settings-editor-status');
   const dirty = el('small', '有未保存修改', 'settings-editor-dirty');
   selector.append(el('span', name), status, dirty);
   picker.append(selector);
-  return { selector, status, dirty };
+  const option = el('option', name);
+  option.value = panel.id;
+  compactPicker.append(option);
+  const syncCompact = () => {
+    if (!panel.hidden) compactPicker.value = option.value;
+    option.textContent = [name, status.textContent, dirty.hidden ? '' : dirty.textContent].filter(Boolean).join(' · ');
+  };
+  return { selector, status, dirty, syncCompact };
 }
 function settingsActionRow() {
   const root = el('footer', undefined, 'settings-action-row');
@@ -238,7 +249,8 @@ function focusSettingTarget() {
   for (const details of node.querySelectorAll('details')) details.open = true;
   const details = node.closest('details'); if (details) details.open = true;
   const edit = node.querySelector('.credential-actions button'); if (edit && !edit.hidden) edit.click();
-  node.scrollIntoView({ block: 'center', behavior: 'smooth' }); node.classList.add('setting-highlight');
+  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+  node.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' }); node.classList.add('setting-highlight');
   node.tabIndex = -1; node.focus({ preventScroll: true });
   const field = node.querySelector('input:not([disabled]):not([readonly]),select'); if (field) field.focus({ preventScroll: true });
   setTimeout(() => node.classList.remove('setting-highlight'), 2500);
@@ -1437,9 +1449,10 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
   };
   const enabled = id => (sourceEntry?.value || []).includes(id);
   const syncSelectionStatus = () => {
-    for (const [id, { panel, status }] of editors) {
+    for (const [id, { panel, status, syncCompact }] of editors) {
       panel.dataset.enabled = String(enabled(id));
       status.textContent = sourceEntry?.available ? enabled(id) ? '已启用' : '未启用' : '状态待确认';
+      syncCompact();
     }
   };
   if (sourceEntry?.available) {
@@ -1472,16 +1485,17 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
     sync(); body.append(selection);
   }
 
-  const { picker, panels } = settingsEditorLayout(body, '选择要编辑的来源');
+  const { picker, compactPicker, panels } = settingsEditorLayout(body, '选择要编辑的来源');
   if (view === 'rss') selectedSourceEditor = 'rss';
   if (view === 'period') selectedSourceEditor = 'pubmed_pmc';
   const refresh = () => {
-    for (const [id, { panel, selector, dirty, baseline, controls, cancel }] of editors) {
+    for (const [id, { panel, selector, dirty, baseline, controls, cancel, syncCompact }] of editors) {
       panel.hidden = id !== selectedSourceEditor;
       selector.setAttribute('aria-pressed', String(!panel.hidden));
       const changed = [...baseline].some(([field, initial]) => fieldValue(field) !== initial) || controls?.rssChanged();
       dirty.hidden = cancel.hidden = !changed;
       cancel.syncDisabled();
+      syncCompact();
     }
   };
   const fieldValue = field => field.type === 'password' ? Boolean(field.value.length)
@@ -1491,7 +1505,7 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
     panel.id = `source-editor-${id}`; panel.dataset.sourceEditor = id;
     const heading = el('h3', title, 'section-header'); heading.id = `source-title-${id}`; heading.tabIndex = -1;
     panel.setAttribute('aria-labelledby', heading.id);
-    const { selector, status, dirty } = settingsEditorChoice(picker, panel, title, () => { selectedSourceEditor = id; refresh(); });
+    const { selector, status, dirty, syncCompact } = settingsEditorChoice(picker, compactPicker, panel, title, () => { selectedSourceEditor = id; refresh(); });
     panels.append(panel);
     let credentialBusy = false;
     const cancel = button('取消修改', () => {
@@ -1518,7 +1532,7 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
         credentialBusy: busy => { credentialBusy = busy; cancel.syncDisabled(); },
       });
       if (id !== 'rss') for (const field of panel.querySelectorAll('input,select,textarea')) baseline.set(field, fieldValue(field));
-      editors.set(id, { panel, selector, status, dirty, controls, baseline, cancel });
+      editors.set(id, { panel, selector, status, dirty, controls, baseline, cancel, syncCompact });
       controls?.actions.buttons.append(cancel);
     };
     mount();
@@ -1532,7 +1546,7 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
       if (event.key !== 'Escape') return;
       const details = event.target.closest('details[open]');
       if (details) { details.open = false; details.querySelector('summary').focus(); }
-      else selector.focus();
+      else (selector.getClientRects?.().length === 0 ? compactPicker : selector).focus();
       event.preventDefault();
     });
   };
@@ -1831,14 +1845,15 @@ async function settings(group = settingsGroup, view = settingsView) {
     const { channels } = await api('/api/notifications');
     const names = { email: 'Email', qq: 'QQ', wechat: '微信', feishu: '飞书', wecom: '企业微信' };
     const readinessLabels = { configured: '配置完整', incomplete: '配置不完整', invalid: '配置错误' };
-    const { picker, panels } = settingsEditorLayout(body, '选择通知渠道');
+    const { picker, compactPicker, panels } = settingsEditorLayout(body, '选择通知渠道');
     const editors = new Map();
     if (channels.some(channel => channel.id === requestedChannel)) selectedNotificationChannel = requestedChannel;
     if (!channels.some(channel => channel.id === selectedNotificationChannel)) selectedNotificationChannel = channels[0]?.id;
     const showSelectedChannel = () => {
-      for (const [id, { panel, selector }] of editors) {
+      for (const [id, { panel, selector, syncCompact }] of editors) {
         panel.hidden = id !== selectedNotificationChannel;
         selector.setAttribute('aria-pressed', String(!panel.hidden));
+        syncCompact();
       }
     };
     for (const channel of channels) {
@@ -1847,14 +1862,14 @@ async function settings(group = settingsGroup, view = settingsView) {
       panel.dataset.channel = channel.id; panel.id = `channel-editor-${channel.id}`;
       const title = el('h3', `${name}通知设置`); title.id = `channel-title-${channel.id}`;
       panel.setAttribute('aria-labelledby', title.id);
-      const { selector, status, dirty } = settingsEditorChoice(picker, panel, name, () => {
+      const { selector, status, dirty, syncCompact } = settingsEditorChoice(picker, compactPicker, panel, name, () => {
         selectedNotificationChannel = channel.id;
         if (notificationChannelIds.includes(parseRoute(location.hash).settingsView)) {
           window.history?.replaceState(null, '', `#settings/connections/${channel.id}`);
         }
         showSelectedChannel();
       });
-      editors.set(channel.id, { panel, selector });
+      editors.set(channel.id, { panel, selector, syncCompact });
       panels.append(panel);
       function mountChannel() {
         panel.replaceChildren(title);
@@ -1971,6 +1986,7 @@ async function settings(group = settingsGroup, view = settingsView) {
           testState.hidden = test.hidden;
           recent.textContent = channel.lastDelivery?.status && channel.lastDelivery.status !== 'none' ? emailDeliveryText(channel.lastDelivery) : '';
           recent.hidden = !enable.checked;
+          syncCompact();
         }
         const updateDraft = () => { actions.clearReceipt(); sync(); };
         enable.addEventListener('change', updateDraft);
