@@ -159,10 +159,14 @@ function taskIssue(plan) {
   return null;
 }
 function taskCard(plan) {
-  const issue = taskIssue(plan);
+  const issue = plan ? taskIssue(plan) : null;
   const card = el('section', undefined, `card daily-plan${issue ? ' daily-plan-warning' : ''}`);
   const copy = el('div', undefined, 'plan-copy');
   copy.append(el('h3', '今日任务')); card.append(copy);
+  if (!plan) {
+    copy.append(el('p', '暂时无法确认今日计划', 'plan-headline'), button('重试读取状态', render));
+    return card;
+  }
   if (issue) {
     const action = button(issue[3], () => navigate(issue[2]));
     if (plan.status === 'unsupported' || plan.currentRun?.state === 'unconfirmed') action.className = 'primary';
@@ -482,32 +486,37 @@ function gradeEvidence(item, manual) {
   return grades;
 }
 async function home() {
-  const [status, schedule, weekly] = await Promise.all([api('/api/status'), api('/api/schedule-status'), loadWeekly()]);
-  const items = displayablePapers(weekly.items);
+  const [statusResult, scheduleResult, weeklyResult] = await Promise.allSettled([api('/api/status'), api('/api/schedule-status'), loadWeekly()]);
+  const status = statusResult.value;
+  const weekly = weeklyResult.value;
+  const items = weekly ? displayablePapers(weekly.items) : [];
   const grades = gradeCounts(items);
   main.append(pageIntro('研究工作空间'));
-  const task = taskCard(schedule);
-  task.append(...manualRunView(schedule));
+  const task = taskCard(scheduleResult.value);
+  task.append(...manualRunView(scheduleResult.value || {}));
   main.append(task);
 
   const pending = el('section', undefined, 'home-section home-pending');
   pending.append(el('h3', '待你处理'));
   const work = el('ul', undefined, 'home-task-list');
   for (const [label, count, unit, route, actionLabel] of [
-    ['文献反馈', pendingPaperCounts(weekly.items).normal, '篇', 'feedback/rating/normal', '开始文献评级'],
-    ['人工复核', status.needsReview, '篇', 'feedback/rating/manual', '前往人工复核'],
-    ['规则建议', status.pendingSuggestions, '条', 'feedback/rules', '前往规则建议'],
+    ['文献反馈', weekly && pendingPaperCounts(weekly.items).normal, '篇', 'feedback/rating/normal', '开始文献评级'],
+    ['人工复核', status?.needsReview, '篇', 'feedback/rating/manual', '前往人工复核'],
+    ['规则建议', status?.pendingSuggestions, '条', 'feedback/rules', '前往规则建议'],
   ]) {
     if (!(count > 0)) continue;
     const row = el('li');
     const action = button('', () => navigate(route)); action.className = 'home-task-action';
     action.setAttribute('aria-label', `${actionLabel}，待处理 ${count} ${unit}`);
-    action.append(el('strong', label), el('span', `${count} ${unit}`, 'home-task-count'), el('span', actionLabel, 'home-task-label'));
+    const arrow = el('span', '→', 'home-task-arrow'); arrow.setAttribute('aria-hidden', 'true');
+    action.append(el('strong', label), el('span', `${count} ${unit}`, 'home-task-count'), arrow);
     row.append(action);
     work.append(row);
   }
   if (work.children.length) pending.append(work);
-  else pending.append(el('p', status.needsReview == null || status.pendingSuggestions == null ? '暂无可确认的待办。' : '当前没有待处理事项。', 'meta'));
+  if (!weekly || status?.needsReview == null || status?.pendingSuggestions == null) {
+    pending.append(el('p', '部分待办暂无法核实，可打开反馈页重试。', 'meta'));
+  } else if (!work.children.length) pending.append(el('p', '当前没有待处理事项。', 'meta'));
   const research = el('div', undefined, 'home-card-actions');
   research.append(button('提交研究方向反馈', () => navigate('feedback/research')));
   pending.append(research);
@@ -519,20 +528,20 @@ async function home() {
   const date = (value) => Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai' }).format(new Date(value)) : '时间待确认';
   const facts = el('dl', undefined, 'home-result-facts');
   const fact = (label, value) => { const row = el('div'); row.append(el('dt', label), el('dd', value)); facts.append(row); };
-  if (status.lastRun) {
+  if (status?.lastRun) {
     const labels = { completed: '已完成', failed: '未完成，请检查运行报告', interrupted: '运行中断，请检查运行报告', running: '运行中' };
     fact('最近一次记录', labels[status.lastRun.status] || '状态待确认，请查看运行报告');
   }
-  if (status.lastWeekly) fact('研究简报（北京时间）', date(status.lastWeekly));
-  if (status.lastRadar) fact('每日雷达（北京时间）', date(status.lastRadar));
+  if (status?.lastWeekly) fact('研究简报（北京时间）', date(status.lastWeekly));
+  if (status?.lastRadar) fact('每日雷达（北京时间）', date(status.lastRadar));
   if (facts.children.length) results.append(facts);
-  else results.append(el('p', '暂无运行记录。', 'meta'));
+  else results.append(el('p', status ? '暂无运行记录。' : '运行记录暂不可用。', 'meta'));
   if (items.length) {
     const summary = el('div', undefined, 'home-literature');
     summary.append(el('strong', `本次文献 ${items.length} 篇`), el('span', `A ${grades.A} · B ${grades.B} · C ${grades.C}`, 'meta'));
     results.append(summary);
   }
-  if (status.integrity) {
+  if (status?.integrity) {
     const { newlyConfirmedRetractions = 0, newCorrections = 0, newExpressionsOfConcern = 0 } = status.integrity;
     if (newlyConfirmedRetractions || newCorrections || newExpressionsOfConcern) {
       const alert = el('p', `完整性提醒：新撤稿 ${newlyConfirmedRetractions} · 更正 ${newCorrections} · 关注声明 ${newExpressionsOfConcern}`, 'plan-alert');
@@ -540,9 +549,9 @@ async function home() {
       results.append(alert);
     }
   }
-  if (items.length) {
+  if (items.length || !weekly) {
     const actions = el('div', undefined, 'home-card-actions');
-    actions.append(button('查看文献', () => navigate('weekly')));
+    actions.append(button(weekly ? '查看文献' : '重新读取文献', () => navigate('weekly')));
     results.append(actions);
   }
   overview.append(results);
@@ -582,7 +591,7 @@ function manualRunView(plan) {
   let previousStatus;
   const view = el('section', undefined, 'manual-run-entry');
   const heading = el('div', undefined, 'manual-run-heading');
-  const copy = el('div'); const stateText = el('p', undefined, 'manual-run-state'); stateText.setAttribute('role', 'status');
+  const copy = el('div', undefined, 'manual-run-copy'); const stateText = el('p', undefined, 'manual-run-state'); stateText.setAttribute('role', 'status');
   const description = el('p', preview ? '模拟演示，不执行真实业务。' : '运行可能调用 AI、生成文件并写入 Zotero。关闭本地服务可能中断任务。', 'meta');
   const phase = el('p', '', 'meta manual-run-phase');
   copy.append(el('h3', preview ? '工作流运行' : '手动运行'), stateText, phase);
@@ -622,10 +631,12 @@ function manualRunView(plan) {
     const state = controller.snapshot(); start.syncDisabled();
     if (!preview && state.status === 'running' && previousStatus !== 'running') manualRunExpanded = true;
     previousStatus = state.status;
-    stateText.textContent = state.status === 'idle' && !preview ? allowed ? '当前空闲' : '当前路径不可手动运行' : `${labels[state.status] || '状态未知'}${preview ? ' · 模拟运行' : ''}`;
+    const idleStatus = allowed ? '当前空闲' : plan.runtimePath ? '当前路径不可手动运行' : '可运行性待确认';
+    stateText.textContent = state.status === 'idle' && !preview ? idleStatus : `${labels[state.status] || '状态未知'}${preview ? ' · 模拟运行' : ''}`;
     phase.textContent = state.status === 'running' ? state.phase || '正在执行，请稍候。' : '';
     phase.hidden = !phase.textContent;
     toggle.hidden = !allowed && state.status === 'idle' && !state.startedAt;
+    view.classList.toggle('manual-run-readonly', toggle.hidden);
     view.dataset.state = state?.status || 'unavailable';
     recent.textContent = state?.startedAt ? `最近${preview ? '模拟' : '手动'}运行：${time(state.startedAt)}` : '';
     syncExpanded();

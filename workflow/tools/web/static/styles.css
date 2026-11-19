@@ -432,6 +432,9 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
   border-radius: var(--workbench-panel);
   box-shadow: none;
 }
+.workbench-view #content[data-workbench-page=home] .daily-plan:has(.manual-run-readonly) {
+  grid-template-columns: minmax(0, 1fr) max-content;
+}
 [data-workbench-page=home] .plan-copy h3,
 [data-workbench-page=home] .manual-run-heading h3 {
   color: var(--secondary);
@@ -450,6 +453,20 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
   border-inline-start: 1px solid var(--border);
 }
 .workbench-view #content[data-workbench-page=home] .manual-run-heading { flex-wrap: wrap; }
+.workbench-view #content[data-workbench-page=home] .daily-plan .manual-run-readonly {
+  padding: 0;
+  border: 0;
+}
+.manual-run-readonly .manual-run-copy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+  padding: 6px 10px;
+  background: var(--surface-subtle);
+  border-radius: 8px;
+}
+.manual-run-readonly .manual-run-copy :is(h3, .manual-run-state) { margin: 0; font-size: 13px; }
 [data-workbench-page=home] .manual-run-entry[data-state=failed] .manual-run-state { color: var(--danger); }
 .workbench-view #content[data-workbench-page=home] .manual-run-details {
   grid-column: 1 / -1;
@@ -466,9 +483,9 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .workbench-view #content .manual-run-details :is(ol, .manual-run-output) { min-width: 0; max-height: 320px; overflow: auto; overscroll-behavior: contain; }
 .home-overview {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
   gap: 16px var(--workbench-gutter);
-  align-items: stretch;
+  align-items: start;
 }
 @media (max-width: 950px) {
   .home-overview, .workbench-view #content[data-workbench-page=home] .manual-run-details { grid-template-columns: minmax(0, 1fr); }
@@ -487,9 +504,8 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 [data-workbench-page=home] .home-section h3 { margin: 0 0 12px; font-size: 18px; line-height: 1.4; }
 .home-section > .meta { margin: 0; }
 .home-task-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
+  display: grid;
+  gap: 4px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -497,22 +513,22 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .home-task-list li { min-width: 0; max-width: 100%; }
 .workbench-view #content .home-task-action {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 2px 16px;
   align-items: center;
-  min-width: 8.75rem;
-  max-width: 100%;
-  padding: 10px 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--surface-subtle);
   color: var(--text);
   text-align: start;
   overflow-wrap: anywhere;
 }
 .workbench-view #content .home-task-action:hover { background: var(--tint); border-color: var(--primary); }
 .home-task-count { color: var(--primary); font-weight: 700; font-variant-numeric: tabular-nums; }
-.home-task-label { grid-column: 1 / -1; color: var(--secondary); font-size: 13px; }
+.home-task-arrow { color: var(--primary); }
+.home-task-list + .meta { margin-top: 8px; }
 .home-card-actions, .home-literature {
   display: flex;
   flex-wrap: wrap;
@@ -784,7 +800,8 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
   .review-columns { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 }
 @media (max-width: 910px) {
-  .workbench-view #content[data-workbench-page=home] .daily-plan { grid-template-columns: minmax(0, 1fr); }
+  .workbench-view #content[data-workbench-page=home] .daily-plan,
+  .workbench-view #content[data-workbench-page=home] .daily-plan:has(.manual-run-readonly) { grid-template-columns: minmax(0, 1fr); }
   .workbench-view #content[data-workbench-page=home] .daily-plan .manual-run-entry {
     padding: 12px 0 0;
     border-inline-start: 0;

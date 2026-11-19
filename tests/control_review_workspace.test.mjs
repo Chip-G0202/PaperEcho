@@ -836,6 +836,31 @@ test('Overview prioritizes actionable work and keeps run history separate from l
   assert.equal(writes,0);
 });
 
+test('Overview preserves confirmed information when another section fails to load', async () => {
+  const app = ui();
+  const writes = [];
+  app.setApi(async (url, value) => {
+    if (value) writes.push(url);
+    if (url === '/api/status') return { pendingSuggestions: 3, needsReview: 2, lastRun: { status: 'completed' } };
+    if (url === '/api/run') return idleNativeRun();
+    throw new Error('unavailable');
+  });
+  await app.home();
+  await new Promise(resolve => setImmediate(resolve));
+  const task = app.main.querySelector('.daily-plan');
+  assert.match(task.textContent, /暂时无法确认今日计划.*可运行性待确认/);
+  assert.equal(byText(task, '立即运行'), undefined);
+  assert.ok(byText(task, '重试读取状态'));
+  const pending = app.main.querySelector('.home-pending');
+  assert.match(pending.textContent, /人工复核.*2 篇.*规则建议.*3 条/);
+  assert.match(pending.textContent, /部分待办暂无法核实/);
+  const results = app.main.querySelector('.home-results');
+  assert.match(results.textContent, /最近一次记录.*已完成/);
+  await byText(results, '重新读取文献').click();
+  assert.equal(app.location.hash, 'weekly');
+  assert.deepEqual(writes, []);
+});
+
 test('Overview condenses scheduled status and keeps every actionable exception visible', async () => {
   const app = ui();
   const slot = '2026-09-23T07:00:00.000Z';

@@ -2,16 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
-import { execFileSync } from 'node:child_process';
 const app=await fs.readFile(new URL('../tools/web/static/app.js',import.meta.url),'utf8');
 const adapter=await fs.readFile(new URL('../../tests/helpers/ui-preview-adapter.mjs',import.meta.url),'utf8');
-const baseline=execFileSync('git',['show','f40e66c:workflow/tools/web/static/app.js'],{encoding:'utf8'});
-const home=source=>{const start=source.indexOf('async function home()');return source.slice(start,source.indexOf('\n}',start)+2)};
-test('Overview preserves every existing statement, action, destination and summary',()=>{
- assert.equal(home(app).replace('  planCard.append(manualRunView());\n',''),home(baseline));
- for(const text of ["button('开始文献评级', () => navigate('feedback/rating/normal'))","button('提交研究方向反馈', () => navigate('feedback/research'))"])assert.ok(home(app).includes(text));
- assert.ok(app.includes("if (location.hash === '#run') { manualRunExpanded = true; location.replace('#home'); return; }"));
- assert.doesNotMatch(app,/run: runDetails|async function runDetails/);
+test('Legacy run link opens the overview with details expanded and never starts a run',()=>{
+ const destinations=[];
+ const scope={location:{hash:'#run',replace:url=>destinations.push(url)},manualRunExpanded:false};
+ const route=app.slice(app.indexOf('function route()'),app.indexOf('const defaultRoutes'));
+ vm.runInNewContext(route+'\nroute()',scope);
+ assert.equal(scope.manualRunExpanded,true);
+ assert.deepEqual(destinations,['#home']);
 });
 test('preview clock advances, rejects duplicate starts, completes or fails without requests or persistence',()=>{
  const nodes=[];let now=Date.parse('2026-11-02T07:00:00Z'),tick,cleared=0;
@@ -32,7 +31,7 @@ test('live controller only reads on open, starts once on explicit click, restore
  let listener,timer,posts=0,reads=0;
  const state={status:'idle',stages:[],products:[],elapsed:0};
  const scope={api:async(_url,body)=>{if(body){posts++;return {...state,status:'running'}}reads++;return state},setTimeout:fn=>{timer=fn;return 1},clearTimeout:()=>{}};
- const code=app.slice(app.indexOf('function liveRunController()'),app.indexOf('function manualRunView()'));
+ const code=app.slice(app.indexOf('function liveRunController()'),app.indexOf('function manualRunView('));
  vm.runInNewContext(code+';globalThis.controller=liveRunController()',scope);
  const controller=scope.controller;let updates=0;const stop=controller.subscribe(()=>updates++);
  await new Promise(r=>setImmediate(r));assert.equal(reads,1);assert.equal(posts,0);assert.equal(controller.snapshot().status,'idle');
