@@ -808,6 +808,7 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .workbench-view :is(.system-update,.system-support),
   .ai-workspace .credential-editor:not([hidden]),
   .ai-workspace .ai-toggle-status:not(:empty) { animation: workbench-reveal var(--workbench-motion) var(--workbench-ease); }
   @keyframes workbench-reveal {

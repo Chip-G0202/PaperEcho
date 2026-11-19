@@ -678,7 +678,10 @@ test('unapplied rule responses never count a click as terminal and remain visibl
 });
 test('route parser restores L1/L2/L3 state and Settings keeps credentials write-only', async () => {
   const app = ui(); app.setApi(async (url) => url === '/api/credentials' ? [{ id: 'SMTP_PASS', configured: true, writable: true, storageClass: 'local-managed' }] : [{ category: 'General', available: true, id: 'mode', description: '运行模式', type: 'enum', value: 'local', validation: { values: ['local', 'desktop'] } }, { category: 'Sources', available: true, id: 'source', description: '启用来源', type: 'boolean', value: true, validation: {} }]);
-  assert.deepEqual({ ...app.parseRoute('#feedback/rating/manual') }, { page: 'feedback', feedbackView: 'rating', reviewSection: 'manual', settingsGroup: 'common', settingsView: 'databases' });
+  assert.deepEqual({ ...app.parseRoute('#feedback/rating/manual') }, { page: 'feedback', feedbackView: 'rating', reviewSection: 'manual', settingsGroup: 'common', settingsView: 'databases', systemView: 'health' });
+  assert.equal(app.parseRoute('#system/update').systemView, 'update');
+  assert.equal(app.parseRoute('#system/support').systemView, 'support');
+  assert.equal(app.parseRoute('#system').systemView, 'health');
   assert.equal(app.parseRoute('#feedback/suggestions').feedbackView, 'rules'); assert.equal(app.parseRoute('#settings/models/preference').settingsView, 'ai');
   assert.equal(app.parseRoute('#settings/runtime/path').settingsGroup, 'runtime');
   await app.settings('connections', 'credentials');

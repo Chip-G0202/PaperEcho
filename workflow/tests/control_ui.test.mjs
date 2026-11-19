@@ -145,7 +145,7 @@ test('sidebar owns L1 and L2 navigation while workspace owns L3 tabs', () => {
 test('sidebar footer offers one accessible GitHub Star link without API or tracking', () => {
   assert.match(html, /<div class="sidebar-footer">[\s\S]*<div class="sidebar-star">[\s\S]*仅本机访问[\s\S]*id="app-version">PaperEcho<\/span>/);
   assert.doesNotMatch(html, /PaperEcho v2\.4/); assert.doesNotMatch(app, /PaperEcho v2\.4/);
-  assert.match(app, /\['应用版本', applicationVersionLabel\(build\)\]/);
+  assert.match(app, /el\('dd', applicationVersionLabel\(build\)\)/);
   assert.match(html, /<a href="https:\/\/github\.com\/Chip-G0202\/PaperEcho" target="_blank" rel="noopener noreferrer" aria-label="在 GitHub 打开 PaperEcho 仓库">/);
   assert.match(html, /<svg[^>]*aria-hidden="true"[^>]*><path fill="currentColor"/);
   assert.match(html, /<span>GitHub Star<\/span><span aria-hidden="true">★<\/span>/);
@@ -184,7 +184,7 @@ test('delivery UI excludes demo data and keeps simplified Settings copy', () => 
 test('compact UI hierarchy removes D and redundant review details', () => {
   assert.match(app, /function pageIntro/); assert.match(app, /displayablePapers/);
   assert.match(app, /'review\.batch'/); assert.doesNotMatch(app, /人工复核批量大小|进入等级复审或人工复核阶段的候选条目上限/);
-  assert.match(app, /keyboardHelp\('数字键快速审阅'/); assert.match(app, /主键盘或小键盘数字键/); assert.match(app, /Numpad\[1-4\]/); assert.match(app, /el\('kbd', key\)/); assert.doesNotMatch(app, /补充原因（可选）|等级复审依据：/);
+  assert.match(app, /keyboardHelp\('快捷键', shortcuts/); assert.match(app, /主键盘或小键盘数字键/); assert.match(app, /Numpad\[1-4\]/); assert.match(app, /el\('kbd', key\)/); assert.doesNotMatch(app, /补充原因（可选）|等级复审依据：/);
   assert.doesNotMatch(css, /\.badge\.grade-D/); assert.match(css, /\.source-options label\{min-height:48px/);
   assert.match(css, /\.settings-subgroup\+\.settings-subgroup\{border-top:1px/); assert.match(css, /\.group-save\{justify-content:flex-start/);
 });

@@ -12,6 +12,8 @@ let settingsView = 'sources';
 let systemView = 'health';
 let reviewSection = 'normal';
 let activeReview = null;
+let currentRender = null;
+let navigationRevision = 0;
 let disposeManualRunView = () => {};
 let manualRunExpanded = false;
 let selectedNotificationChannel = null;
@@ -921,7 +923,8 @@ function reviewToolbar(workspace, shortcuts, note) {
   return progress;
 }
 async function paperReview(showIntro = true, section = reviewSection) {
-  reviewSection = ['normal', 'manual'].includes(section) ? section : 'normal';
+  const mode = section === 'manual' ? 'manual' : 'normal';
+  const isManual = mode === 'manual';
   const data = await loadWeekly();
   if (showIntro) main.append(pageIntro('文献评级'));
   const tabs = el('nav', undefined, 'tertiary-nav page-toolbar'); tabs.setAttribute('aria-label', '文献评级任务');
@@ -935,41 +938,39 @@ async function paperReview(showIntro = true, section = reviewSection) {
   };
   const queues = Object.fromEntries(Object.entries(groups).map(([key, items]) => [key, createReviewQueue(items, (item) => Boolean(key === 'manual' ? item.manualGrade : item.feedback), (item) => item.feedbackAllowed)]));
   main.append(tabs);
-  const isManual = reviewSection === 'manual';
   const shortcuts = isManual
     ? [['1', '评为 A 级'], ['2', '评为 B 级'], ['3', '评为 C 级'], ['4', '评为 D 级'], ['↑', '返回上一篇'], ['↓', '前往下一篇']]
     : [['1', '升级当前文献'], ['2', '保持当前评级'], ['3', '降低当前评级'], ['4', '排除当前文献'], ['↑', '返回上一篇'], ['↓', '前往下一篇']];
   const progress = reviewToolbar(workspace, shortcuts, '可使用主键盘或小键盘数字键。在输入框中输入时快捷键会暂停。');
-  let queue = queues[reviewSection]; let message = ''; let messageKind = 'success';
+  const queue = queues[mode]; let message = ''; let messageKind = 'success';
   const draw = (focus = false) => {
-    queue = queues[reviewSection]; tabs.replaceChildren(); workspace.replaceChildren();
-    for (const [key, title] of [['normal', '常规文献'], ['manual', '人工复核']]) { const tab = button(title, () => navigate(`feedback/rating/${key}`)); tab.disabled = queue.busy; tab.setAttribute('aria-current', reviewSection === key ? 'page' : 'false'); tabs.append(tab); }
+    tabs.replaceChildren(); workspace.replaceChildren();
+    for (const [key, title] of [['normal', '常规文献'], ['manual', '人工复核']]) { const tab = button(title, () => navigate(`feedback/rating/${key}`)); tab.disabled = queue.busy; tab.setAttribute('aria-current', mode === key ? 'page' : 'false'); tabs.append(tab); }
     activeReview = { workspace, queue };
-    const processed = queue.items.filter((item) => reviewSection === 'manual' ? item.manualGrade : item.feedback).length;
-    const manual = reviewSection === 'manual';
-    progress.textContent = `${manual ? '本次已处理' : '已处理'} ${processed} / 共 ${queue.items.length} · 待处理 ${queue.items.length - processed}`;
+    const processed = queue.items.filter((item) => isManual ? item.manualGrade : item.feedback).length;
+    progress.textContent = `${isManual ? '本次已处理' : '已处理'} ${processed} / 共 ${queue.items.length} · 待处理 ${queue.items.length - processed}`;
     if (!queue.items.length) { workspace.append(el('p', '此队列暂无文献。', 'empty-state')); return; }
     if (message) { const receipt = el('p', message, `queue-receipt ${messageKind}`); receipt.setAttribute('role', 'status'); workspace.append(receipt); }
-    if (processed === queue.items.length) workspace.append(el('p', manual ? '本轮人工复核已完成。可用上 / 下一篇回看并修改已确认等级。' : '本队列已完成。可用上 / 下一篇回看并修改已记录反馈。', 'completion'));
+    if (processed === queue.items.length) workspace.append(el('p', isManual ? '本轮人工复核已完成。可用上 / 下一篇回看并修改已确认等级。' : '本队列已完成。可用上 / 下一篇回看并修改已记录反馈。', 'completion'));
     const item = queue.items[queue.index]; const card = el('article', undefined, 'focused-card paper-card'); paperHeading(card, item, { showGrade: false });
-    card.append(gradeEvidence(item, manual));
-    const selectedValue = reviewSection === 'manual' ? item.manualGrade : item.feedback;
-    card.append(el('span', selectedValue ? reviewSection === 'manual' ? `已人工评级：${selectedValue}` : `已反馈：${feedbackLabels[selectedValue] || '已记录'}` : reviewSection === 'manual' ? '待人工评级' : '待反馈', `feedback-state ${selectedValue ? 'selected' : ''}`));
-    if (reviewSection === 'manual' && item.pendingReview) card.append(el('p', '这篇文献尚未写入 Zotero。确认 A / B / C 后，下次完整工作流会再次去重并按确认等级处理；确认 D 则排除。', 'boundary-hint'));
+    card.append(gradeEvidence(item, isManual));
+    const selectedValue = isManual ? item.manualGrade : item.feedback;
+    card.append(el('span', selectedValue ? isManual ? `已人工评级：${selectedValue}` : `已反馈：${feedbackLabels[selectedValue] || '已记录'}` : isManual ? '待人工评级' : '待反馈', `feedback-state ${selectedValue ? 'selected' : ''}`));
+    if (isManual && item.pendingReview) card.append(el('p', '这篇文献尚未写入 Zotero。确认 A / B / C 后，下次完整工作流会再次去重并按确认等级处理；确认 D 则排除。', 'boundary-hint'));
     const actions = el('div', undefined, 'actions feedback-actions');
-    const availableActions = reviewSection === 'manual' ? manualGrades : feedbackActions;
+    const availableActions = isManual ? manualGrades : feedbackActions;
     for (const [i, value] of availableActions.entries()) {
-      const labelText = reviewSection === 'manual' ? value : feedbackLabels[value];
+      const labelText = isManual ? value : feedbackLabels[value];
       const action = button(`${labelText} ${i + 1}`, () => choose(value));
-      const boundaryDisabled = reviewSection === 'normal' && value === 'highly_relevant' && displayGrade(item) === 'A';
-      action.dataset.action = value; action.setAttribute('aria-label', reviewSection === 'manual' ? `人工评级 ${value}` : labelText); action.setAttribute('aria-pressed', String(reviewSection === 'manual' ? item.manualGrade === value : item.feedback === value || value === 'irrelevant' && item.feedback === 'do_not_recommend_similar')); action.disabled = queue.busy || !item.feedbackAllowed || boundaryDisabled;
-      if (reviewSection === 'normal' && value === 'irrelevant' || reviewSection === 'manual' && value === 'D') action.className = 'danger';
+      const boundaryDisabled = !isManual && value === 'highly_relevant' && displayGrade(item) === 'A';
+      action.dataset.action = value; action.setAttribute('aria-label', isManual ? `人工评级 ${value}` : labelText); action.setAttribute('aria-pressed', String(isManual ? item.manualGrade === value : item.feedback === value || value === 'irrelevant' && item.feedback === 'do_not_recommend_similar')); action.disabled = queue.busy || !item.feedbackAllowed || boundaryDisabled;
+      if (!isManual && value === 'irrelevant' || isManual && value === 'D') action.className = 'danger';
       if (boundaryDisabled) action.title = 'A级已是最高展示等级';
       actions.append(action);
     }
-    card.append(el('h4', reviewSection === 'manual' ? '人工评级' : '最终评级是否正确？'), actions);
-    if (reviewSection === 'normal' && displayGrade(item) === 'A') card.append(el('p', 'A级已是最高展示等级，“升级”不可用；仍可选择不变、降级或排除。', 'boundary-hint'));
-    if (reviewSection === 'normal' && displayGrade(item) === 'C') card.append(el('p', 'C级仍可选择降级或排除：降级表示当前等级偏高，排除表示不应进入有效推荐；两种反馈会分别记录。', 'boundary-hint'));
+    card.append(el('h4', isManual ? '人工评级' : '最终评级是否正确？'), actions);
+    if (!isManual && displayGrade(item) === 'A') card.append(el('p', 'A级已是最高展示等级，“升级”不可用；仍可选择不变、降级或排除。', 'boundary-hint'));
+    if (!isManual && displayGrade(item) === 'C') card.append(el('p', 'C级仍可选择降级或排除：降级表示当前等级偏高，排除表示不应进入有效推荐；两种反馈会分别记录。', 'boundary-hint'));
     if (!item.feedbackAllowed) card.append(el('p', '缺少可靠文献标识，无法安全记录反馈；可跳过此篇。', 'warning'));
     workspace.append(card);
     reviewNavigation(workspace, queue, draw);
@@ -977,24 +978,23 @@ async function paperReview(showIntro = true, section = reviewSection) {
   };
   const choose = async (value) => {
     if (queue.busy) return;
-    const pendingBefore = queue.items.filter((item) => item.feedbackAllowed && !(reviewSection === 'manual' ? item.manualGrade : item.feedback)).length;
+    const pendingBefore = queue.items.filter((item) => item.feedbackAllowed && !(isManual ? item.manualGrade : item.feedback)).length;
     const currentGrade = displayGrade(queue.items[queue.index]);
-    if (reviewSection === 'normal' && value === 'highly_relevant' && currentGrade === 'A') return;
+    if (!isManual && value === 'highly_relevant' && currentGrade === 'A') return;
     const pending = queue.submit(value,
-      (item, requestId) => api('/api/feedback', { runId: data.runId, paperId: item.id, ...(reviewSection === 'manual' ? { manualGrade: value } : { value }), reason: '', requestId }),
-      (item) => { if (reviewSection === 'manual') item.manualGrade = value; else item.feedback = value; });
+      (item, requestId) => api('/api/feedback', { runId: data.runId, paperId: item.id, ...(isManual ? { manualGrade: value } : { value }), reason: '', requestId }),
+      (item) => { if (isManual) item.manualGrade = value; else item.feedback = value; });
     draw();
     let saved = null;
-    try { saved = await pending; if (saved) { const labelText = reviewSection === 'manual' ? `人工评级 ${value}` : feedbackLabels[value]; message = `已记录：${labelText} · ${saved.item.title.slice(0, 90)}。`; messageKind = 'success'; } }
+    try { saved = await pending; if (saved) { const labelText = isManual ? `人工评级 ${value}` : feedbackLabels[value]; message = `已记录：${labelText} · ${saved.item.title.slice(0, 90)}。`; messageKind = 'success'; } }
     catch (error) { message = error.message + ' 当前文献未前进，请重试。'; messageKind = 'error'; }
+    if (!workspace.isConnected) return;
     draw(true);
-    const pendingAfter = queue.items.filter((item) => item.feedbackAllowed && !(reviewSection === 'manual' ? item.manualGrade : item.feedback)).length;
+    const pendingAfter = queue.items.filter((item) => item.feedbackAllowed && !(isManual ? item.manualGrade : item.feedback)).length;
     if (saved && pendingBefore > 0 && pendingAfter === 0) await showQueueCompletion(isManual ? 'manual' : 'normal', workspace);
   };
-  // Read the active queue on every key press so switching queues cannot retain
-  // an old queue's key handler or submit into a hidden queue.
   workspace.addEventListener('keydown', (event) => {
-    if (queue.busy) return; const action = shortcutAction(event, reviewSection === 'manual' ? 'manual' : 'papers'); if (!action) return; event.preventDefault();
+    if (queue.busy) return; const action = shortcutAction(event, isManual ? 'manual' : 'papers'); if (!action) return; event.preventDefault();
     if (action === 'previous' || action === 'next') { queue.move(action === 'previous' ? -1 : 1); message = ''; draw(true); } else choose(action);
   }); draw();
 }
@@ -1111,6 +1111,7 @@ async function suggestions(showIntro = true) {
       message = `正式规则未修改：${explanations[error.message] || '请核对建议内容与配置后重试。'}`;
       messageKind = 'error';
     }
+    if (!workspace.isConnected) return;
     draw(true);
     const pendingAfter = rows.filter(pending).length;
     if (saved && pendingBefore > 0 && pendingAfter === 0) await showQueueCompletion('rules', workspace);
@@ -2094,7 +2095,7 @@ async function setup() {
   if (setupStep < 4) actions.append(button('稍后继续', () => navigate('home')));
   section.append(actions); main.replaceChildren(section);
 }
-async function render() {
+async function drawPage() {
   disposeManualRunView(); disposeManualRunView = () => {};
   clearCredentialInputs();
   dismissCompletionModal?.();
@@ -2113,6 +2114,10 @@ async function render() {
   try { await ({ home, weekly, feedback, settings, system, setup })[page](); }
   catch { notice.dataset.kind = 'error'; notice.textContent = '无法读取当前页面，请检查本地服务后重试。'; empty('页面暂不可用', '没有更改你的数据。'); main.append(button('重新读取', render)); }
   finally { main.querySelector('.loading')?.remove(); main.setAttribute('aria-busy', 'false'); document.querySelectorAll('[data-page]').forEach((node) => { node.disabled = false; }); }
+}
+function render() {
+  currentRender ||= drawPage().finally(() => { currentRender = null; });
+  return currentRender;
 }
 function navigate(route) { if (main.getAttribute('aria-busy') === 'true' || activeReview?.queue.busy) return; location.hash = route; }
 function parseRoute(hash) {
@@ -2136,12 +2141,27 @@ function parseRoute(hash) {
 }
 function route() {
   if (location.hash === '#run') { manualRunExpanded = true; location.replace('#home'); return; }
-  if (location.hash === '#content' && main.getAttribute('aria-busy') === 'false') { main.focus(); return; }
-  ({ page, feedbackView, reviewSection, settingsGroup, settingsView, systemView } = parseRoute(location.hash));
+  if (location.hash === '#content' && main.dataset.workbenchPage) { main.focus(); return; }
+  return activateRoute(location.hash, ++navigationRevision);
+}
+async function activateRoute(hash, revision) {
+  // Page renderers share the workspace and read the current route while loading.
+  // Wait for the current render before applying only the most recent navigation.
+  if (currentRender) await currentRender;
+  if (revision !== navigationRevision) return;
+  ({ page, feedbackView, reviewSection, settingsGroup, settingsView, systemView } = parseRoute(hash));
   notice.textContent = ''; setNavigationOpen(false);
-  return render().then(() => { window.scrollTo?.(0, 0); (activeReview?.workspace || main).focus({ preventScroll: true }); focusSettingTarget(); });
+  await render();
+  if (revision !== navigationRevision) return;
+  window.scrollTo?.(0, 0);
+  (activeReview?.workspace || main).focus({ preventScroll: true });
+  focusSettingTarget();
 }
 const defaultRoutes = { feedback: 'feedback/rating/normal', settings: 'settings/general/databases' };
+document.querySelector('.skip-link')?.addEventListener('click', event => {
+  event.preventDefault();
+  main.focus();
+});
 document.querySelectorAll('[data-page]').forEach((node) => node.addEventListener('click', () => navigate(defaultRoutes[node.dataset.page] || node.dataset.page)));
 document.querySelectorAll('[data-nav-route]').forEach((node) => node.addEventListener('click', () => navigate(node.dataset.navRoute)));
 function setNavigationOpen(open) {
