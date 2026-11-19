@@ -1074,15 +1074,23 @@ function rssEditor(setting, container, changed = () => {}) {
       const row = el('div', undefined, 'rss-row'); const name = el('input'); name.value = entry.name; name.placeholder = '例如：期刊或机构名称'; const url = el('input'); url.type = 'url'; url.value = entry.url; url.placeholder = '例如：https://example.com/feed.xml'; const enabled = el('input'); enabled.type = 'checkbox'; enabled.checked = entry.enabled;
       const publicationTitle = el('input'); publicationTitle.value = entry.publicationTitle ?? ''; publicationTitle.maxLength = 200; publicationTitle.placeholder = '正式期刊名';
       name.oninput = () => { entry.name = name.value; }; url.oninput = () => { entry.url = url.value; }; enabled.onchange = () => { entry.enabled = enabled.checked; }; publicationTitle.oninput = () => { entry.publicationTitle = publicationTitle.value; };
-      const venue = label('期刊名称 / Publication Title（可选）', publicationTitle);
-      fieldNote(venue, publicationTitle, '综合来源可留空。');
+      const feed = el('div', undefined, 'setting');
+      const venue = el('div', undefined, 'setting');
+      const address = el('div', undefined, 'setting rss-url-field');
+      alignedField(feed, 'Feed 名称（订阅源显示名称）', name);
+      alignedField(venue, '期刊名称 / Publication Title（可选）', publicationTitle, '综合来源可留空。');
+      alignedField(address, 'RSS URL', url);
       const remove = button('删除该订阅', () => {
+        if (!confirm('删除这条 RSS 订阅？保存本组后生效。')) return;
         entries.splice(index, 1);
         const names = draw();
         changed();
         (names[index] || names.at(-1) || add).focus();
       });
-      row.append(label('Feed 名称（订阅源显示名称）', name), venue, label('RSS URL', url), label('启用', enabled), remove);
+      remove.className = 'danger';
+      const actions = el('div', undefined, 'rss-row-actions');
+      actions.append(label('启用', enabled), remove);
+      row.append(feed, venue, address, actions);
       list.append(row);
       return name;
     });
@@ -1101,12 +1109,15 @@ const backendQuerySettings = new Set([
   'pubmed.query', 'pubmed.required', 'pubmed.optional', 'pubmed.negative', 'openalex.query',
   'crossref.query', 'europe_pmc.query', 'arxiv.query', 'semantic_scholar.query',
 ]);
-function alignedSettingField(row, entry, input, context = '') {
+function alignedField(row, title, input, note) {
   row.classList.add('aligned-field');
-  const caption = label(entry.description, input);
+  const caption = label(title, input);
   const feedback = el('div', undefined, 'field-feedback');
   row.append(caption, input, feedback);
-  return fieldNote(feedback, input, settingNoteText(entry, context));
+  if (note) return fieldNote(feedback, input, note);
+}
+function alignedSettingField(row, entry, input, context = '') {
+  return alignedField(row, entry.description, input, settingNoteText(entry, context));
 }
 function visibleSetting(setting) {
   if (backendQuerySettings.has(setting.id)) return false;
@@ -1597,7 +1608,6 @@ async function appendAutomationSettings(body, data) {
   body.append(card);
   try { taskStatus.textContent = registrationText((await api('/api/schedule-status')).registration); }
   catch { taskStatus.textContent = '系统任务注册状态未知，请重新读取。'; }
-  return card;
 }
 
 async function settings(group = settingsGroup, view = settingsView) {
@@ -1757,9 +1767,8 @@ async function settings(group = settingsGroup, view = settingsView) {
     const actions = el('div', undefined, 'actions group-save section-actions'); save = button('', async () => { const selected = options.value; if (!selected) throw new Error('请先选择一种运行路径。'); const selectedRecords = records.filter((entry) => entry.pathName === selected || entry.pathName === 'shared' && selected !== 'local'); const updates = [{ id: 'runtime.mode', value: selected }]; for (const record of selectedRecords) { const value = settingValue(record.entry, record.input); if (record.required && value === undefined && !String(record.entry.value || '').trim()) throw Object.assign(new Error(`请先填写${record.entry.description}，原设置未改变。`), { field: record.input }); if (record.input.checkValidity?.() === false) throw Object.assign(new Error('请按字段要求输入有效值，原设置未改变。'), { field: record.input }); if (value !== undefined) updates.push({ id: record.entry.id, value }); } await api('/api/settings', { updates }); mode.value = selected; mode.ownerPresent = true; current.textContent = `当前运行路径：${runtimePaths[selected].title}`; current.className = 'runtime-current'; for (const record of selectedRecords) { const value = settingValue(record.entry, record.input); record.entry.ownerPresent = true; if (value !== undefined) { record.entry.value = value; if (record.input.dataset?.replacement === 'true') record.input.value = ''; } if (record.currentValue) record.currentValue.textContent = settingNoteText(record.entry, record.entry.id === 'web.userId' ? 'Zotero 数字 User ID，PaperEcho 的 Web 路径使用个人文库' : '留空保留当前值'); } panels[selected].querySelector('.runtime-readiness').textContent = readinessFor[selected](); notice.textContent = selected === 'web' ? 'Zotero Web 配置已保存；下次运行生效。连接状态仍由运行前检测确认。' : '“运行路径”已保存，下次运行生效；连接与路径可用性仍由运行前检查确认。'; }); save.className = 'primary'; actions.append(save); section.append(actions); sync(); body.append(section); return;
   }
   if (settingsGroup === 'connections' && settingsView === 'notifications') {
-    const overall = await appendAutomationSettings(body, data);
-    const preferences = el('section', undefined, 'settings-subgroup notification-preferences');
-    preferences.append(el('h4', '通知发送时机'));
+    const preferences = el('section', undefined, 'settings-section notification-preferences');
+    preferences.append(el('h3', '通知发送时机'));
     const events = new Map();
     for (const [event, title] of [['radar', '每日雷达通知'], ['weekly', '研究简报通知']]) {
       const region = el('section', undefined, 'notification-event'); region.dataset.event = event;
@@ -1773,8 +1782,7 @@ async function settings(group = settingsGroup, view = settingsView) {
       rowContainer: entry => events.get(entry.id) || other,
     });
     other.hidden = !preferenceEntries.some(entry => !events.has(entry.id));
-    overall.append(preferences);
-    body.append(el('h3', '通知渠道', 'notification-channels-title'));
+    body.append(preferences);
     const { channels } = await api('/api/notifications');
     const names = { email: 'Email', qq: 'QQ', wechat: '微信', feishu: '飞书', wecom: '企业微信' };
     const readinessLabels = { configured: '配置完整', incomplete: '配置不完整', invalid: '配置错误' };

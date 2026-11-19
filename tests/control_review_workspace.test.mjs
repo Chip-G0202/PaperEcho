@@ -75,12 +75,12 @@ class Element {
   }
   async press(key) { if (key === ' ' || key === 'Space') await this.click(); }
 }
-function ui() {
+function ui({ confirm = () => true } = {}) {
   const main = new Element('main'); const notice = new Element('p'); const body = new Element('body');
   const nodes = { '#content': main, '#notice': notice, '#page-title': new Element('h1'), '#menu-toggle': new Element('button') };
   const document = { body, activeElement: null, querySelector: (key) => nodes[key] || body.querySelector(key), querySelectorAll: (key) => body.querySelectorAll(key), createElement: (tag) => Object.assign(new Element(tag), { ownerDocument: document }) };
   Object.values(nodes).forEach(node => { node.ownerDocument = document; }); body.append(main, notice);
-  const context = vm.createContext({ document, Intl, Date, setTimeout, clearTimeout, window: { addEventListener() {} }, fetch: () => new Promise(() => {}), crypto: { randomUUID }, URL, structuredClone, location: { hash: '' }, confirm: () => true });
+  const context = vm.createContext({ document, Intl, Date, setTimeout, clearTimeout, window: { addEventListener() {} }, fetch: () => new Promise(() => {}), crypto: { randomUUID }, URL, structuredClone, location: { hash: '' }, confirm });
   vm.runInContext(aiCapabilities, context);
   vm.runInContext(script + '\nglobalThis.testing = { appendCredentialEditor, clearCredentialInputs, createReviewQueue, shortcutAction, gradeCounts, pendingPaperCounts, completionPlan, showCompletionModal, loadWeekly, loadPendingSummary, render, home, weekly, paperReview, research, suggestions, settings: (...args) => { page = "settings"; return settings(...args); }, settingGroups, settingViews, parseRoute, setApi: (value) => { api = value; } };', context);
   return { ...context.testing, main, notice, body, document, location: context.location };
@@ -325,8 +325,9 @@ test('RSS Settings preserve optional venue on repeated edits without copying Fee
   await byText(app.main.querySelector('[data-source-editor=rss]'), '保存本组').click(); assert.equal(sources[0].publicationTitle, '');
   assert.equal(sources[1].publicationTitle, 'Journal of Neuroinflammation');
 });
-test('RSS Settings move focus after adding or removing a subscription', async () => {
-  const app = ui();
+test('RSS Settings confirm deletion, preserve drafts and move focus after adding or removing a subscription', async () => {
+  let allowDelete = false;
+  const app = ui({ confirm: message => { assert.match(message, /保存本组后生效/); return allowDelete; } });
   const sources = [
     { name: 'First', url: 'https://example.org/first', enabled: true },
     { name: 'Second', url: 'https://example.org/second', enabled: true },
@@ -344,7 +345,13 @@ test('RSS Settings move focus after adding or removing a subscription', async ()
   await add.click();
   assert.equal(rows().length, 3);
   assert.equal(app.document.activeElement, name(-1));
+  name(0).value = 'Edited feed'; name(0).oninput();
   await remove(0);
+  assert.equal(rows().length, 3);
+  assert.equal(name(0).value, 'Edited feed');
+  allowDelete = true;
+  await remove(0);
+  assert.equal(sources.length, 2, 'confirmed deletion remains a draft until Save');
   assert.equal(name(0).value, 'Second');
   assert.equal(app.document.activeElement, name(0));
   await remove(-1);
@@ -1249,10 +1256,10 @@ test('one channel picker and independent event switches never write each other�
   assert.equal(app.main.querySelectorAll('.settings-editor-picker').length, 1);
   assert.equal(app.main.querySelectorAll('.notification-global-channels').length, 0);
   const section = app.main.querySelector('.settings-body');
-  const overall = section.querySelector('.automation-settings');
-  assert.equal(section.children[0], overall);
-  assert.ok(overall.querySelector('.notification-preferences'));
-  assert.equal(section.children[2].className, 'settings-editor-layout');
+  assert.equal(section.querySelector('.automation-settings'), null);
+  assert.equal(section.children[0], section.querySelector('.notification-preferences'));
+  assert.equal(section.children[0].querySelector('h3').textContent, '通知发送时机');
+  assert.equal(section.children[1].className, 'settings-editor-layout');
   const events = app.main.querySelectorAll('.notification-event'); assert.equal(events.length, 2);
   for (const event of events) assert.equal(event.querySelectorAll('input').length, 1);
   assert.equal(events[0].querySelector('input').checked, true); assert.equal(events[1].querySelector('input').checked, false);
