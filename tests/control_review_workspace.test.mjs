@@ -498,6 +498,21 @@ test('Literature shows only compact A/B/C cards and filters without feedback act
   assert.equal(filter.getAttribute('aria-pressed'), 'true');
   assert.match(app.main.textContent, /1–34 \/ 34/);
 });
+test('Workspace renders saved title translations and uses the original title when no complete translation exists', async () => {
+  const app = ui();
+  const source = [
+    { ...papers(2)[0], title: 'A synthetic article with a complete translation', translatedTitle: '已保存的完整译文' },
+    { ...papers(2)[1], title: 'An untranslated synthetic article', translatedTitle: '' },
+  ];
+  const items = source.map(item => ({ ...item, ...getReviewDisplayMetadata(item) }));
+  app.setApi(async () => ({ total: items.length, runId: 'translation-fixture', items }));
+  await app.weekly();
+  const [translated, untranslated] = app.main.querySelectorAll('.literature-item');
+  assert.equal(translated.querySelector('.paper-title').textContent, source[0].title);
+  assert.equal(translated.querySelector('.translated-title').textContent, source[0].translatedTitle);
+  assert.equal(untranslated.querySelector('.paper-title').textContent, source[1].title);
+  assert.equal(untranslated.querySelector('.translated-title'), null);
+});
 test('Literature searches the current results locally, intersects grades, and resets pagination', async () => {
   const app = ui();
   const items = papers(61);

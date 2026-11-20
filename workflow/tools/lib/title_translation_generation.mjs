@@ -1,19 +1,11 @@
-import { DEFAULT_CACHE_PATH, getTranslationConfig, translateTitlesBatch } from "./title_translation_support.mjs";
+import { DEFAULT_CACHE_PATH, getTranslationConfig, isMeaningfulChineseTranslation, normalizeTitleTranslation, translateTitlesBatch } from "./title_translation_support.mjs";
 
-function normalizedTranslationText(value) {
-  return String(value || "").normalize("NFKC").replace(/\s+/g, " ").trim();
-}
-
-export function isMeaningfulChineseTranslation(candidate, sourceTitle = "") {
-  const translated = normalizedTranslationText(candidate);
-  const source = normalizedTranslationText(sourceTitle);
-  return Boolean(translated && /\p{Script=Han}/u.test(translated) && translated.toLocaleLowerCase() !== source.toLocaleLowerCase());
-}
+export { isMeaningfulChineseTranslation };
 
 export function existingTranslatedTitle(item = {}) {
   const candidate = [item.translatedTitle, item.translated_title, item.title_translation, item["标题翻译"], item["中文标题"], item.shortTitle]
     .find(value => isMeaningfulChineseTranslation(value, item.title));
-  return candidate ? normalizedTranslationText(candidate) : "";
+  return candidate ? normalizeTitleTranslation(candidate) : "";
 }
 
 export async function generateLiteratureTitleTranslations(items = [], {
@@ -37,7 +29,7 @@ export async function generateLiteratureTitleTranslations(items = [], {
     const title = String(item?.title || "").trim();
     const result = translated?.map?.get(title);
     const value = result?.ok && isMeaningfulChineseTranslation(result.zh, title)
-      ? normalizedTranslationText(result.zh)
+      ? normalizeTitleTranslation(result.zh)
       : "";
     if (!value) {
       if (title && enabled) failures.push({ title, reason: result?.reason || (result?.ok ? "translation_not_meaningful" : "translation_failed") });

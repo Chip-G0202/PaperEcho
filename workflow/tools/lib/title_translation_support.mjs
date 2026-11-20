@@ -309,6 +309,7 @@ export async function waitForRateWindow({
   tpmLimit,
   estimatedTokens,
   nowMs = Date.now(),
+  reserve = false,
 }) {
   const reqCutoff = nowMs - 60_000;
   const tokCutoff = nowMs - 60_000;
@@ -317,11 +318,15 @@ export async function waitForRateWindow({
   const reqCount = requestLog.length;
   const tokUsed = tokenLog.reduce((sum, item) => sum + item.tokens, 0);
   let waitMs = 0;
-  if (Number.isFinite(Number(rpmLimit)) && reqCount >= rpmLimit && requestLog.length) {
+  if (rpmLimit != null && Number.isFinite(Number(rpmLimit)) && reqCount >= rpmLimit && requestLog.length) {
     waitMs = Math.max(waitMs, (requestLog[0] + 60_000) - nowMs + 5);
   }
-  if (Number.isFinite(Number(tpmLimit)) && tokUsed + estimatedTokens > tpmLimit && tokenLog.length) {
+  if (tpmLimit != null && Number.isFinite(Number(tpmLimit)) && tokUsed + estimatedTokens > tpmLimit && tokenLog.length) {
     waitMs = Math.max(waitMs, (tokenLog[0].ts + 60_000) - nowMs + 5);
+  }
+  if (reserve && waitMs <= 0) {
+    requestLog.push(nowMs);
+    tokenLog.push({ ts: nowMs, tokens: estimatedTokens });
   }
   return Math.max(0, waitMs);
 }
@@ -369,11 +374,21 @@ export function normalizeTitleCacheKey(title) {
     .toLowerCase();
 }
 
+export function normalizeTitleTranslation(value) {
+  return String(value || "").normalize("NFKC").replace(/\s+/g, " ").trim();
+}
+
+export function isMeaningfulChineseTranslation(candidate, sourceTitle = "") {
+  const translated = normalizeTitleTranslation(candidate);
+  const source = normalizeTitleTranslation(sourceTitle);
+  return Boolean(translated && /\p{Script=Han}/u.test(translated) && translated.toLocaleLowerCase() !== source.toLocaleLowerCase());
+}
+
 export function resolveCachedTranslation(cache, title) {
   const key = normalizeTitleCacheKey(title);
   if (!key) return "";
   const entry = cache?.get ? cache.get(key) : cache?.[key];
-  return String(entry?.zh || "").trim();
+  return isMeaningfulChineseTranslation(entry?.zh, title) ? String(entry.zh).trim() : "";
 }
 
 export async function loadTranslationCache(cachePath = DEFAULT_CACHE_PATH) {
@@ -382,7 +397,7 @@ export async function loadTranslationCache(cachePath = DEFAULT_CACHE_PATH) {
     const cache = new Map();
     for (const [title, result] of Object.entries(raw || {})) {
       const key = normalizeTitleCacheKey(title);
-      if (result?.ok && String(result.zh || "").trim()) {
+      if (result?.ok && isMeaningfulChineseTranslation(result.zh, title)) {
         cache.set(key, {
           ok: true,
           zh: String(result.zh || "").trim(),
@@ -420,7 +435,7 @@ export async function saveTranslationCache(cachePath = DEFAULT_CACHE_PATH, cache
   try {
     const merged = await loadTranslationCache(cachePath);
     for (const [key, result] of (cache || new Map()).entries()) {
-      if (result?.ok && String(result.zh || "").trim()) merged.set(key, result);
+      if (result?.ok && isMeaningfulChineseTranslation(result.zh, key) && !merged.has(key)) merged.set(key, result);
     }
     const serializable = Object.fromEntries([...merged.entries()].map(([key, result]) => [key, {
       ok: true,
@@ -549,40 +564,37 @@ async function translateWithRuntime(title, {
   const requestLog = rateState?.requestLog || [];
   const tokenLog = rateState?.tokenLog || [];
   const maxRetries = Math.max(0, Number(runtime.max_retries || 0));
+  let maxOutputTokens = estimateMaxOutputTokens(1);
+  let stream = runtime.stream !== false;
+  let recoveredCompletion = false;
 
   let lastErr = "unknown";
   // Allow more retries for 429 rate limit errors
   const maxRetriesFor429 = Math.max(maxRetries, 5);
   for (let attempt = 0; attempt <= maxRetriesFor429; attempt += 1) {
     try {
-      const estimatedTokens = estimateTokensByChars(prompt) + estimateMaxOutputTokens(1);
-      const nowMs = Date.now();
-      const reqCutoff = nowMs - 60_000;
-      const tokCutoff = nowMs - 60_000;
-      while (requestLog.length && requestLog[0] < reqCutoff) requestLog.shift();
-      while (tokenLog.length && tokenLog[0].ts < tokCutoff) tokenLog.shift();
-      const reqCount = requestLog.length;
-      const tokUsed = tokenLog.reduce((sum, item) => sum + item.tokens, 0);
-      let waitMs = 0;
-      if (Number.isFinite(Number(rateLimit.rpm)) && reqCount >= rateLimit.rpm && requestLog.length) {
-        waitMs = Math.max(waitMs, (requestLog[0] + 60_000) - nowMs + 5);
-      }
-      if (Number.isFinite(Number(rateLimit.tpm)) && tokUsed + estimatedTokens > rateLimit.tpm && tokenLog.length) {
-        waitMs = Math.max(waitMs, (tokenLog[0].ts + 60_000) - nowMs + 5);
-      }
-      if (waitMs > 0) {
+      const estimatedTokens = estimateTokensByChars(prompt) + maxOutputTokens;
+      const window = { requestLog, tokenLog, rpmLimit: rateLimit.rpm, tpmLimit: rateLimit.tpm, estimatedTokens, reserve: true };
+      for (let waitMs = await waitForRateWindow(window); waitMs > 0; waitMs = await waitForRateWindow(window)) {
         await new Promise((resolve) => setTimeout(resolve, waitMs));
       }
-
-      const response = await fetchTranslation(runtime, prompt, { stream: runtime.stream });
-      requestLog.push(Date.now());
-      tokenLog.push({ ts: Date.now(), tokens: estimatedTokens });
+      const response = await fetchTranslation(runtime, prompt, { maxOutputTokens, stream });
       const zh = normalizeTranslationText(response.text);
-      if (zh) return { ok: true, zh };
-      lastErr = "empty_translation";
+      if (isMeaningfulChineseTranslation(zh, q)) return { ok: true, zh };
+      lastErr = zh ? "translation_not_meaningful" : "empty_translation";
+      break;
     } catch (error) {
       lastErr = String(error?.message || error || "unknown");
       concurrencyController?.recordFailure(error);
+      const raisedBudget = error?.completionIssue === "output_limit" ? Math.min(4096, error.outputTokenLimit * 2) : 0;
+      const canIncreaseBudget = raisedBudget > error?.outputTokenLimit;
+      const canSwitchFormat = error?.completionIssue === "stream_ended" && stream;
+      if (!recoveredCompletion && attempt < maxRetries && (canIncreaseBudget || canSwitchFormat)) {
+        if (canIncreaseBudget) maxOutputTokens = raisedBudget;
+        if (canSwitchFormat) stream = false;
+        recoveredCompletion = true;
+        continue;
+      }
       const status = Number(error?.status || 0);
       const retryable = status === 429 || status >= 500 || /abort|timeout/i.test(lastErr);
       const effectiveMax = status === 429 ? maxRetriesFor429 : maxRetries;
@@ -785,7 +797,7 @@ export async function translateTitlesBatch(titles, concurrency = undefined, {
     for (const { ref, translated, timing } of translatedBatch) {
       requestTimings.push(timing);
       out.set(ref.title, translated);
-      if (translated?.ok && String(translated.zh || "").trim()) cache.set(ref.key, translated);
+      if (translated?.ok && isMeaningfulChineseTranslation(translated.zh, ref.title)) cache.set(ref.key, translated);
     }
   }
 

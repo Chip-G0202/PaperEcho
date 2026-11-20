@@ -30,6 +30,15 @@ export function buildModelRequest(runtime, prompt, { maxTokens = 4096, stream = 
   // Use provider defaults; never forward hidden historical sampling parameters.
   return { ...address, headers, body };
 }
+function incompleteResponse(completionIssue) {
+  return Object.assign(new Error('AI_RESPONSE_INCOMPLETE'), { completionIssue });
+}
+function confirmStop(reason, provider) {
+  const valid = provider === 'anthropic' ? ['end_turn', 'stop_sequence'] : ['stop'];
+  if (valid.includes(reason)) return;
+  const limited = provider === 'anthropic' ? reason === 'max_tokens' : reason === 'length';
+  throw incompleteResponse(limited ? 'output_limit' : 'unverified_stop');
+}
 async function readModelResponse(response, provider, stream, limit) {
   const reader = response.body?.getReader(); if (!reader) throw new Error('AI_RESPONSE_INVALID');
   const decoder = new TextDecoder(); let buffer = '', output = '', bytes = 0, complete = false, stopped = false;
@@ -39,8 +48,8 @@ async function readModelResponse(response, provider, stream, limit) {
     if (data.trim() === '[DONE]') { complete = true; return; }
     let event; try { event = JSON.parse(data); } catch { throw new Error('AI_RESPONSE_INVALID'); }
     if (event.type === 'error' || event.error) throw new Error('AI_PROVIDER_ERROR');
-    if (provider === 'anthropic') { if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') output += event.delta.text || ''; if (event.type === 'message_delta' && event.delta?.stop_reason) { if (!['end_turn', 'stop_sequence'].includes(event.delta.stop_reason)) throw new Error('AI_RESPONSE_INCOMPLETE'); stopped = true; } if (event.type === 'message_stop') complete = true; }
-    else { output += event.choices?.[0]?.delta?.content || ''; if (event.choices?.[0]?.finish_reason) { if (event.choices[0].finish_reason !== 'stop') throw new Error('AI_RESPONSE_INCOMPLETE'); stopped = true; } }
+    if (provider === 'anthropic') { if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') output += event.delta.text || ''; if (event.type === 'message_delta' && event.delta?.stop_reason) { confirmStop(event.delta.stop_reason, provider); stopped = true; } if (event.type === 'message_stop') complete = true; }
+    else { output += event.choices?.[0]?.delta?.content || ''; if (event.choices?.[0]?.finish_reason) { confirmStop(event.choices[0].finish_reason, provider); stopped = true; } }
   };
   try {
     while (true) {
@@ -51,9 +60,9 @@ async function readModelResponse(response, provider, stream, limit) {
       if (stream) { let end; while ((end = buffer.indexOf('\n\n')) >= 0) { consume(buffer.slice(0, end)); buffer = buffer.slice(end + 2); } }
     }
     buffer += decoder.decode();
-    if (stream) { if (buffer.trim()) consume(buffer); if (!complete || !stopped) throw new Error('AI_RESPONSE_INCOMPLETE'); return output; }
+    if (stream) { if (buffer.trim()) consume(buffer); if (!complete || !stopped) throw incompleteResponse('stream_ended'); return output; }
     let value; try { value = JSON.parse(buffer); } catch { throw new Error('AI_RESPONSE_INVALID'); }
-    if (provider === 'anthropic' ? !['end_turn', 'stop_sequence'].includes(value.stop_reason) : value.choices?.[0]?.finish_reason !== 'stop') throw new Error('AI_RESPONSE_INCOMPLETE');
+    confirmStop(provider === 'anthropic' ? value.stop_reason : value.choices?.[0]?.finish_reason, provider);
     return provider === 'anthropic' ? (value.content || []).filter(block => block.type === 'text').map(block => block.text).join('') : value.choices?.[0]?.message?.content || '';
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
 }
@@ -69,6 +78,11 @@ export async function requestModelText(runtime, prompt, { fetchImpl = globalThis
       throw Object.assign(new Error(`HTTP_${response.status}`), { status: response.status, apiCode: code });
     }
     return await readModelResponse(response, runtime.provider, stream, limit);
+  } catch (error) {
+    if (error?.completionIssue === 'output_limit') {
+      error.outputTokenLimit = request.body.max_completion_tokens ?? request.body.max_tokens;
+    }
+    throw error;
   } finally { clearTimeout(timer); }
 }
 // User-triggered, one request, no retries; no provider body or key crosses the API boundary.
