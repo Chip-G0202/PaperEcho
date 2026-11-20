@@ -72,8 +72,12 @@ test('provider stage failure stays retryable; successful stage omission is isola
   assert.equal(failure.items_needing_human_review,0);
   assert.equal(buildProspectiveStage4ExportSource(failed).length,0);
   const isolated=[0,1].map(i=>({id:`single-${i}`,title:`Synthetic isolated ${i}`,grade:'B',rule_grade:'B'}));
-  const success=await reviewGradesWithLlm({items:isolated,runtime,config,llmClient:async input=>({items:[{id:input.items[0].id,llm_review_grade:'B',confidence:'high',needs_human_review:false}]})});
+  const success=await reviewGradesWithLlm({items:isolated,runtime,config,llmClient:async input=>({items:input.items
+    .filter(entry=>entry.id==='single-0')
+    .map(entry=>({id:entry.id,llm_review_grade:'B',confidence:'high',needs_human_review:false}))})});
   assert.equal(success.ok,true);
+  assert.equal(success.coverage_complete,false);
+  assert.equal(success.missing_grade_count,1);
   assert.equal(classifyLiterature(isolated[0]).reviewBucket,'feedback');
   assert.equal(classifyLiterature(isolated[1]).classificationReason,'semantic_unavailable');
 });

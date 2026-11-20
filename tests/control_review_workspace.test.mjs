@@ -513,6 +513,22 @@ test('Workspace renders saved title translations and uses the original title whe
   assert.equal(untranslated.querySelector('.paper-title').textContent, source[1].title);
   assert.equal(untranslated.querySelector('.translated-title'), null);
 });
+test('Workspace displays known semantic review states without inventing a grade', async () => {
+  for (const [fields, expected] of [
+    [{ llm_review: { llm_review_grade: 'D' } }, 'D'],
+    [{ semantic_stage_status: 'skipped' }, '未执行'],
+    [{ semantic_stage_status: 'failed' }, '评级失败'],
+    [{ semantic_source: 'llm_title_review_missing' }, '未返回有效评级'],
+    [{}, '未提供'],
+  ]) {
+    const app = ui();
+    const item = { ...papers(1)[0], semanticGrade: '', ...fields };
+    const evidence = getWeeklyReviewEvidence(item);
+    app.setApi(async () => ({ runId: 'semantic-status-fixture', total: 1, items: [{ ...item, ...evidence, reviewScopeBucket: 'manual', pendingReview: true }] }));
+    await app.paperReview(true, 'manual');
+    assert.equal(app.main.querySelector('.grade-value-semantic').textContent, expected);
+  }
+});
 test('Literature searches the current results locally, intersects grades, and resets pagination', async () => {
   const app = ui();
   const items = papers(61);

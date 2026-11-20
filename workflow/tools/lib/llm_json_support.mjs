@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { parseServerDelayMs } from "./adaptive_concurrency.mjs";
+import { confirmModelStop } from "./model_transport.mjs";
 import { getPreferenceLearningConfig } from "./preference_learning_support.mjs";
 
 export const LLM_JSON_PROMPT_VERSION = "llm-json-v1";
@@ -211,7 +212,7 @@ export function buildLlmCacheKey({ taskType, promptVersion = LLM_JSON_PROMPT_VER
   return hashInput({ taskType, promptVersion, modelConfig, inputHash: hashInput(input) });
 }
 
-async function fetchJsonCompletion(runtime, prompt) {
+async function fetchJsonCompletion(runtime, prompt, taskType) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(new Error("llm_json_timeout")), Number(runtime.timeout_ms || 30000));
   try {
@@ -249,6 +250,8 @@ async function fetchJsonCompletion(runtime, prompt) {
       throw err;
     }
     const data = await res.json();
+    const finishReason = data?.choices?.[0]?.finish_reason;
+    if (taskType === "grade_review" && finishReason != null) confirmModelStop(finishReason, "compatible");
     return data?.choices?.[0]?.message?.content ?? data?.output_text ?? data?.text ?? "";
   } finally {
     clearTimeout(timeout);
@@ -262,6 +265,7 @@ export async function callJsonLlm({
   runtime = resolveLlmRuntime(),
   cachePath = "",
   cacheEnabled = true,
+  cacheableOutput = null,
   llmClient = null,
   concurrencyController = null,
 } = {}) {
@@ -301,7 +305,7 @@ export async function callJsonLlm({
   const cacheKey = buildLlmCacheKey({ taskType, runtime, input });
   if (cacheEnabled && cachePath) {
     const cache = await readCache(cachePath);
-    if (cache[cacheKey]) {
+    if (cache[cacheKey] && (!cacheableOutput || cacheableOutput(cache[cacheKey].output))) {
       return {
         ...cache[cacheKey],
         cache_hit: true,
@@ -316,6 +320,7 @@ export async function callJsonLlm({
   const maxRetries = Math.max(0, Number(runtime.max_retries || 0));
   let lastError = "";
   let lastErrorType = "";
+  let completionIssue = "";
   let lastParseErrorSummary = "";
   let lastParseErrorOffset = null;
   let lastRawResponseLength = null;
@@ -327,7 +332,7 @@ export async function callJsonLlm({
     try {
       requestWouldHaveBeenSent = true;
       if (!llmClient) realRequestSent = true;
-      raw = llmClient ? await llmClient(input, runtime) : await fetchJsonCompletion(runtime, prompt);
+      raw = llmClient ? await llmClient(input, runtime) : await fetchJsonCompletion(runtime, prompt, taskType);
       const responseMetadata = describeRawResponse(raw);
       lastRawResponseLength = responseMetadata.raw_response_length;
       lastRawResponseHash = responseMetadata.raw_response_hash;
@@ -348,7 +353,7 @@ export async function callJsonLlm({
         request_would_have_been_sent: true,
         real_request_sent: !llmClient,
       };
-      if (cacheEnabled && cachePath) {
+      if (cacheEnabled && cachePath && (!cacheableOutput || cacheableOutput(result.output))) {
         const cache = await readCache(cachePath);
         cache[cacheKey] = result;
         await writeCache(cachePath, cache);
@@ -357,6 +362,7 @@ export async function callJsonLlm({
     } catch (error) {
       concurrencyController?.recordFailure(error);
       lastError = String(error?.message || error);
+      completionIssue = error?.completionIssue || "";
       lastErrorType = error?.code === "llm_json_parse_failed" ? "llm_json_parse_failed" : "llm_request_failed";
       if (lastErrorType === "llm_json_parse_failed") {
         lastParseErrorSummary = summarizeError(lastError);
@@ -380,6 +386,7 @@ export async function callJsonLlm({
     blocker: lastErrorType === "llm_json_parse_failed" ? "llm_json_failed" : "llm_request_failed",
     error: lastError,
     error_type: lastErrorType,
+    ...(completionIssue ? { completion_issue: completionIssue } : {}),
     parse_error_summary: lastParseErrorSummary,
     parse_error_offset: lastParseErrorOffset,
     raw_response_length: lastRawResponseLength,

@@ -13,7 +13,7 @@ import {
 export function buildReviewProjectionContext(report = {}, options = {}) {
   const stage = report.steps?.llm_grade_review || report.steps?.semantic_grading;
   const failed = stage && (Number(stage.failed_batch_count || 0) > 0 || (stage.ok === false && stage.skipped !== true));
-  return { ...options, workflowValid: !report.skipped && report.profile !== 'radar' && report.runtime_profile !== 'radar', semanticStageStatus: failed ? 'failed' : stage?.ok === true && stage.skipped !== true ? 'completed' : undefined };
+  return { ...options, workflowValid: !report.skipped && report.profile !== 'radar' && report.runtime_profile !== 'radar', semanticStageStatus: failed ? 'failed' : stage?.skipped === true ? 'skipped' : stage?.ok === true ? 'completed' : undefined };
 }
 
 // Current artifact selection belongs to the caller. A safety hold alone does

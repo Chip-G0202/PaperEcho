@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { classifyLiterature } from '../stage1/semantic_grade_synthesis.mjs';
+import { classifyLiterature, semanticEvidenceGrade } from '../stage1/semantic_grade_synthesis.mjs';
 import { buildFinalReviewMembership } from './finalize_exports_support.mjs';
 import path from "node:path";
 import { buildStandardSummary } from "../stage1/preference_refinement.mjs";
@@ -136,9 +136,16 @@ function cleanJournalSource(item) {
 // legacy aliases and human-review classification here, never in the Web layer.
 export function getWeeklyReviewEvidence(item) {
   const classification = classifyLiterature(item);
+  const semanticGrade = semanticEvidenceGrade(item || {});
+  let semanticStatus = "unknown";
+  if (semanticGrade) semanticStatus = "available";
+  else if (item?.semantic_stage_status === "failed" || item?.semantic_source === "llm_title_review_failed") semanticStatus = "failed";
+  else if (item?.semantic_source === "llm_title_review_missing" || item?.semantic_stage_status === "completed") semanticStatus = "missing";
+  else if (item?.semantic_stage_status === "skipped") semanticStatus = "skipped";
   return {
     ruleGrade: extractGradeLetter(item, ["rule_grade", "ruleGrade", "original_grade", "initial_grade", "grade"]),
-    semanticGrade: extractGradeLetter(item, ["llm_review_grade", "llmReviewGrade", "semantic_grade", "semanticGrade", "semantic_review.grade", "semanticPreference.grade"]),
+    semanticGrade,
+    semanticStatus,
     finalGrade: classification.finalGrade || extractGradeLetter(item, ["final_grade", "finalGrade", "adjusted_grade", "grade"]),
     needsReview: classification.needsHumanReview,
     reviewBucket: classification.reviewBucket,

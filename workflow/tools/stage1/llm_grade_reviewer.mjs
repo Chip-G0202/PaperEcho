@@ -4,7 +4,7 @@ import path from "node:path";
 import { callJsonLlm, hashText, resolveLlmRuntime } from "../lib/llm_json_support.mjs";
 import { createServiceConcurrencyController } from "../lib/adaptive_concurrency.mjs";
 import { normalizeGradeLetter } from "../lib/grade_primitives.mjs";
-import { classifyLiterature } from "./semantic_grade_synthesis.mjs";
+import { classifyLiterature, semanticEvidenceGrade } from "./semantic_grade_synthesis.mjs";
 
 const DEFAULT_ELIGIBLE_RULE_GRADES = ["A", "B", "C"];
 
@@ -102,7 +102,10 @@ function buildReviewItems(items = [], config = {}) {
     .slice(0, maxItems);
 }
 
-function buildPrompt(reviewItems, ruleContextSummary = null, { strictJsonRetry = false } = {}) {
+function buildPrompt(reviewItems, ruleContextSummary = null, { strictJsonRetry = false, missingItemsRetry = false } = {}) {
+  const retryInstruction = missingItemsRetry
+    ? "补齐缺失条目：只输出本次给出的条目，每个条目返回一次，逐字复制输入 id，不要改写或推断。"
+    : strictJsonRetry ? "严格重试要求：上一次输出不是可解析 JSON。本次必须只返回完整、可被 JSON.parse 解析的单一 JSON object。" : "";
   return [
     "你是医学文献 title-only 分级复审助手。只输出 valid JSON，不要输出 markdown、代码块、解释或非 JSON 文本。",
     "任务：只基于文章标题进行 LLM title review。可以参考 rule_grade、official_screening_standards 和 machine_grading_rules；不要假设摘要、全文或 PDF 信息。",
@@ -118,7 +121,7 @@ function buildPrompt(reviewItems, ruleContextSummary = null, { strictJsonRetry =
     "- reason 不要重复 title、rule text 或长规则解释。",
     "- 不要输出 evidence_terms、recognized_concepts、概念列表、长 rationale 或重复规则解释。",
     "- 不使用未在 schema 中列出的额外字段。",
-    strictJsonRetry ? "严格重试要求：上一次输出不是可解析 JSON。本次必须只返回完整、可被 JSON.parse 解析的单一 JSON object。" : "",
+    retryInstruction,
     "输出 schema: {\"items\":[{\"id\":\"\",\"title\":\"\",\"rule_grade\":\"A|B|C|D\",\"llm_review_grade\":\"A|B|C|D\",\"confidence\":\"low|medium|high\",\"reason\":\"\",\"needs_human_review\":true}],\"warnings\":[]}",
     "",
     JSON.stringify({
@@ -140,19 +143,35 @@ function confidenceToScore(value) {
   return 0.3;
 }
 
-function normalizeReviewOutput(output = {}) {
-  const items = Array.isArray(output.items) ? output.items : [];
-  return items.map((entry) => ({
-    id: String(entry.id || "").trim(),
+function validModelGrade(value) {
+  const grade = typeof value === "string" ? value.trim().toUpperCase() : "";
+  return /^[ABCD]$/.test(grade) ? grade : "";
+}
+
+function normalizeReviewOutput(output) {
+  const items = Array.isArray(output?.items) ? output.items : [];
+  return items.filter(entry => entry && typeof entry === "object").map((entry) => ({
+    id: typeof entry.id === "string" ? entry.id.trim() : "",
     title: String(entry.title || "").trim(),
     rule_grade: normalizeGradeLetter(entry.rule_grade),
-    llm_review_grade: normalizeGradeLetter(entry.llm_review_grade || entry.llm_grade),
+    llm_review_grade: validModelGrade(entry.llm_review_grade ?? entry.llm_grade),
     confidence: ["low", "medium", "high"].includes(String(entry.confidence || "").toLowerCase()) ? String(entry.confidence).toLowerCase() : "low",
     reason: String(entry.reason || "").trim(),
     evidence_terms: Array.isArray(entry.evidence_terms) ? entry.evidence_terms.map(String).filter(Boolean).slice(0, 8) : [],
     recognized_concepts: Array.isArray(entry.recognized_concepts) ? entry.recognized_concepts.slice(0, 8) : [],
     needs_human_review: Boolean(entry.needs_human_review),
-  })).filter((entry) => entry.id && entry.llm_review_grade);
+  }));
+}
+
+function matchReviewOutput(output, requested) {
+  const rows = new Map();
+  const duplicates = new Set();
+  for (const result of normalizeReviewOutput(output)) {
+    if (!requested.has(result.id)) continue;
+    if (rows.has(result.id)) duplicates.add(result.id);
+    else rows.set(result.id, result);
+  }
+  return [...rows.values()].filter(result => result.llm_review_grade && !duplicates.has(result.id));
 }
 
 function ruleContextForGradeReview(ruleContextSummary = null) {
@@ -188,12 +207,21 @@ export function applyReviewToItems(reviewItems, llmItems, { failedReviewItemIds 
     if (confirmed.classificationReason === 'canonical_manual') {
       target.final_grade = confirmed.finalGrade; target.grade = confirmed.finalGrade;
       target.needs_human_review = false; target.disagreement_type = '';
+      if (!semanticEvidenceGrade(target)) target.semantic_stage_status = 'skipped';
       continue;
     }
     const llm = byId.get(reviewItem.id);
     target.rule_grade = reviewItem.rule_grade;
     target.semantic_stage_status = failedReviewItemIds.has(reviewItem.id) ? 'failed' : 'completed';
     if (!llm) {
+      if (semanticEvidenceGrade(target)) {
+        const previous = classifyLiterature(target);
+        target.final_grade = previous.finalGrade;
+        target.grade = previous.finalGrade;
+        target.needs_human_review = previous.needsHumanReview;
+        target.disagreement_type = previous.disagreementType;
+        continue;
+      }
       delete target.llm_review;
       target.llm_review_grade = "";
       target.semantic_grade = "";
@@ -364,6 +392,10 @@ export async function reviewGradesWithLlm({
   const enabled = config.enabled !== false && config.grade_review_enabled !== false;
   const eligibleRuleGrades = resolveEligibleRuleGrades(config);
   const reviewItems = buildReviewItems(items, config);
+  const reviewTargets = new Set(reviewItems.map(entry => entry._item));
+  const markSkipped = () => {
+    for (const item of items) if (!semanticEvidenceGrade(item)) item.semantic_stage_status = 'skipped';
+  };
   const gradeReviewRuleContext = ruleContextForGradeReview(ruleContextSummary);
   const configuredBatchSize = Number(config.batch_size);
   const batchSize = Number.isFinite(configuredBatchSize) && configuredBatchSize > 0
@@ -426,14 +458,17 @@ export async function reviewGradesWithLlm({
   };
 
   if (!enabled) {
+    markSkipped();
     const skipped = { ...baseReport, ok: false, skipped: true, skipped_reason: "disabled" };
     if (outputPath) await fs.writeFile(outputPath, JSON.stringify(skipped, null, 2), "utf8");
     return skipped;
   }
   if (!reviewItems.length) {
+    markSkipped();
     const skipped = { ...baseReport, ok: false, skipped: true, skipped_reason: "no_eligible_items" };
     for (const item of items) {
       item.rule_grade = item.rule_grade || item.grade;
+      if (semanticEvidenceGrade(item) || classifyLiterature(item).classificationReason === 'canonical_manual') continue;
       item.llm_review_grade = "";
       item.semantic_grade = "";
       item.final_grade = item.rule_grade || item.grade;
@@ -445,8 +480,10 @@ export async function reviewGradesWithLlm({
     return skipped;
   }
   if (String(runtime.llm_mode || "").trim().toLowerCase() === "disabled") {
+    markSkipped();
     for (const item of items) {
       item.rule_grade = item.rule_grade || item.grade;
+      if (semanticEvidenceGrade(item) || classifyLiterature(item).classificationReason === 'canonical_manual') continue;
       item.llm_review_grade = "";
       item.semantic_grade = "";
       item.final_grade = item.rule_grade || item.grade;
@@ -534,6 +571,7 @@ export async function reviewGradesWithLlm({
     retryMode = "standard",
     strictJsonRetry = false,
     batchItemStartIndex = null,
+    receivedIds,
   }) => {
     batchesAttempted += 1;
     const batchStarted = Date.now();
@@ -543,8 +581,10 @@ export async function reviewGradesWithLlm({
       retry_mode: retryMode,
       items: batch.map(({ _item, ...entry }) => entry),
     };
-    const prompt = buildPrompt(batch, effectiveRuleContext, { strictJsonRetry });
+    const prompt = buildPrompt(batch, effectiveRuleContext, { strictJsonRetry, missingItemsRetry: retryMode === "missing_items_retry" });
     const promptTelemetry = buildPromptTelemetry(prompt);
+    const requested = new Set(batch.map(item => item.id));
+    const matchOutput = output => matchReviewOutput(output, requested);
     const llm = await callJsonLlm({
       taskType: "grade_review",
       prompt,
@@ -552,6 +592,7 @@ export async function reviewGradesWithLlm({
       runtime: { ...runtime, ...promptTelemetry },
       cachePath,
       cacheEnabled: config.cache_enabled !== false,
+      cacheableOutput: output => matchOutput(output).length > 0,
       llmClient,
       concurrencyController: controller,
     });
@@ -579,7 +620,10 @@ export async function reviewGradesWithLlm({
       error_summary: llm.ok ? "" : String(llm.parse_error_summary || llm.error || llm.blocker || "").replace(/\s+/g, " ").trim().slice(0, 160),
     });
     if (llm.ok) {
-      normalizedItems.push(...normalizeReviewOutput(llm.output));
+      for (const result of matchOutput(llm.output)) {
+        receivedIds.add(result.id);
+        normalizedItems.push(result);
+      }
       return { ok: true, llm, durationMs };
     }
     const diagnostic = summarizeLlmFailure(llm, {
@@ -602,6 +646,9 @@ export async function reviewGradesWithLlm({
   }
 
   const processBatch = async ({ batch, batchIndex, start }) => {
+    const receivedIds = new Set();
+    const request = (rows, options) => runBatch(rows, { ...options, receivedIds });
+    const canRetryInvalidResponse = llm => isJsonParseFailure(llm) || llm.completion_issue === "output_limit";
     if (typeof progressCallback === "function") {
       await progressCallback({
         stage: "llm_grade_review_batch",
@@ -613,11 +660,11 @@ export async function reviewGradesWithLlm({
         cumulative_real_requests: realRequestCount,
       });
     }
-    const result = await runBatch(batch, { batchIndex, attempt: 1, batchItemStartIndex: start });
+    const result = await request(batch, { batchIndex, attempt: 1, batchItemStartIndex: start });
     let finalResult = result;
-    if (!result.ok && isJsonParseFailure(result.llm) && batch.length > 1) {
+    if (!result.ok && canRetryInvalidResponse(result.llm) && (batch.length > 1 || result.llm.completion_issue === "output_limit")) {
       retryBatchCount += 1;
-      const retryResult = await runBatch(batch, {
+      const retryResult = await request(batch, {
         batchIndex,
         attempt: 2,
         retryOfBatchIndex: batchIndex,
@@ -628,7 +675,7 @@ export async function reviewGradesWithLlm({
       finalResult = retryResult;
       if (retryResult.ok) {
         retrySuccessCount += 1;
-      } else if (isJsonParseFailure(retryResult.llm)) {
+      } else if (canRetryInvalidResponse(retryResult.llm) && batch.length > 1) {
         const half = Math.ceil(batch.length / 2);
         const subBatches = [
           { items: batch.slice(0, half), startIndex: start },
@@ -638,7 +685,7 @@ export async function reviewGradesWithLlm({
         let splitFailures = 0;
         for (let i = 0; i < subBatches.length; i += 1) {
           const subBatch = subBatches[i];
-          const subResult = await runBatch(subBatch.items, {
+          const subResult = await request(subBatch.items, {
             batchIndex: `${batchIndex}.${i + 1}`,
             attempt: 3,
             retryOfBatchIndex: batchIndex,
@@ -663,6 +710,24 @@ export async function reviewGradesWithLlm({
       for (const item of batch) failedReviewItemIds.add(item.id);
       unresolvedFailureDiagnostics.push(result.diagnostic);
     }
+    // Keep verified grades and request only IDs that had a parseable response
+    // but no unambiguous grade. Leave unresolved rows in the existing review flow.
+    const missing = () => batch.filter(item => !receivedIds.has(item.id) && !failedReviewItemIds.has(item.id));
+    for (let pending = missing(); pending.length; pending = missing()) {
+      retryBatchCount += 1;
+      const retry = await request(pending, {
+        batchIndex: `${batchIndex}.coverage`,
+        retryOfBatchIndex: batchIndex,
+        attempt: 2,
+        retryMode: "missing_items_retry",
+        strictJsonRetry: true,
+      });
+      if (!missing().length) retrySuccessCount += 1;
+      // Cached partial replies can narrow the next request without consuming a
+      // network retry. At most one fresh coverage request per original batch.
+      if (!retry.llm.cache_hit || missing().length >= pending.length) break;
+    }
+    const missingCount = missing().length;
     if (!finalResult.ok) {
       if (typeof progressCallback === "function") {
         await progressCallback({
@@ -681,22 +746,23 @@ export async function reviewGradesWithLlm({
     } else if (typeof progressCallback === "function") {
       await progressCallback({
         stage: "llm_grade_review_batch",
-        status: "completed",
+        status: missingCount ? "partial" : "completed",
         batch_index: batchIndex,
         planned_batch_count: plannedBatchCount,
         batch_size: batch.length,
         batch_concurrency: batchConcurrency,
-        success: true,
+        success: missingCount === 0,
+        missing_grade_count: missingCount,
         cumulative_real_requests: realRequestCount,
         duration_ms: finalResult.durationMs,
         cache_hit: Boolean(finalResult.llm.cache_hit),
         mock_response_used: Boolean(finalResult.llm.mock_response_used),
       });
     }
-    return finalResult;
+    return { ...finalResult, missingCount };
   };
 
-  await controller.map(batchDescriptors, processBatch, {
+  const batchResults = await controller.map(batchDescriptors, processBatch, {
     classifyResult: (result) => result?.ok
       ? { ok: true }
       : { ok: false, reason: result?.llm?.error || result?.llm?.blocker || "llm_grade_review_failed" },
@@ -704,6 +770,7 @@ export async function reviewGradesWithLlm({
 
   let report;
   {
+    const missingGradeCount = batchResults.reduce((sum, result) => sum + result.missingCount, 0);
     const { stats, applied } = applyReviewToItems(reviewItems, normalizedItems, { failedReviewItemIds });
 
     // Shadow gating diagnostics: simulate confidence-based gating without skipping any items
@@ -712,6 +779,7 @@ export async function reviewGradesWithLlm({
     for (const item of items) {
       if (!item.rule_grade) item.rule_grade = item.grade;
       if (!reviewScopeAllows(item.rule_grade, eligibleRuleGrades)) {
+        if (semanticEvidenceGrade(item) || classifyLiterature(item).classificationReason === 'canonical_manual') continue;
         item.semantic_grade = "";
         item.llm_review_grade = "";
         item.final_grade = item.rule_grade || item.grade;
@@ -735,7 +803,8 @@ export async function reviewGradesWithLlm({
     // A stage failure is an operational blocker, never hundreds of user tasks.
     // Persist its scope so consumers do not infer isolated missing from absence.
     for (const item of items) {
-      item.semantic_stage_status = hasFailedBatches ? 'failed' : 'completed';
+      if (hasFailedBatches) item.semantic_stage_status = 'failed';
+      else if (!reviewTargets.has(item) && !semanticEvidenceGrade(item)) item.semantic_stage_status = 'skipped';
       const decision = classifyLiterature(item);
       item.needs_human_review = decision.needsHumanReview;
       if (hasFailedBatches) item.pre_llm_skip_writeback = true;
@@ -755,6 +824,8 @@ export async function reviewGradesWithLlm({
       ...stats,
       slimmed_schema_version: "v1-evidence-fields-removed",
       ok: !hasFailedBatches,
+      coverage_complete: !hasFailedBatches && missingGradeCount === 0,
+      missing_grade_count: missingGradeCount + failedReviewItemIds.size,
       skipped: false,
       blocker: hasFailedBatches ? "llm_grade_review_partial_failure" : "",
       error: hasFailedBatches ? (failedBatchDiagnostics[failedBatchDiagnostics.length - 1]?.parse_error_summary || "llm_grade_review_failed") : "",
@@ -786,7 +857,7 @@ export async function reviewGradesWithLlm({
       shadow_gating: shadowGating,
       warnings: hasFailedBatches
         ? ["llm_grade_review_partial_failure", ...failedBatchDiagnostics.map((entry) => entry.parse_error_summary).filter(Boolean).slice(0, 3)]
-        : [],
+        : missingGradeCount ? ["llm_grade_review_incomplete_coverage"] : [],
       items: applied,
     };
   }
@@ -794,7 +865,8 @@ export async function reviewGradesWithLlm({
   if (typeof progressCallback === "function") {
     await progressCallback({
       stage: "llm_grade_review",
-      status: report.ok ? "completed" : "failed",
+      status: report.ok ? report.coverage_complete ? "completed" : "partial" : "failed",
+      missing_grade_count: report.missing_grade_count,
       eligible_count: reviewItems.length,
       planned_batch_count: plannedBatchCount,
       batch_concurrency: batchConcurrency,

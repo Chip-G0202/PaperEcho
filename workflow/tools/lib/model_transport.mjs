@@ -33,7 +33,7 @@ export function buildModelRequest(runtime, prompt, { maxTokens = 4096, stream = 
 function incompleteResponse(completionIssue) {
   return Object.assign(new Error('AI_RESPONSE_INCOMPLETE'), { completionIssue });
 }
-function confirmStop(reason, provider) {
+export function confirmModelStop(reason, provider) {
   const valid = provider === 'anthropic' ? ['end_turn', 'stop_sequence'] : ['stop'];
   if (valid.includes(reason)) return;
   const limited = provider === 'anthropic' ? reason === 'max_tokens' : reason === 'length';
@@ -48,8 +48,8 @@ async function readModelResponse(response, provider, stream, limit) {
     if (data.trim() === '[DONE]') { complete = true; return; }
     let event; try { event = JSON.parse(data); } catch { throw new Error('AI_RESPONSE_INVALID'); }
     if (event.type === 'error' || event.error) throw new Error('AI_PROVIDER_ERROR');
-    if (provider === 'anthropic') { if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') output += event.delta.text || ''; if (event.type === 'message_delta' && event.delta?.stop_reason) { confirmStop(event.delta.stop_reason, provider); stopped = true; } if (event.type === 'message_stop') complete = true; }
-    else { output += event.choices?.[0]?.delta?.content || ''; if (event.choices?.[0]?.finish_reason) { confirmStop(event.choices[0].finish_reason, provider); stopped = true; } }
+    if (provider === 'anthropic') { if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') output += event.delta.text || ''; if (event.type === 'message_delta' && event.delta?.stop_reason) { confirmModelStop(event.delta.stop_reason, provider); stopped = true; } if (event.type === 'message_stop') complete = true; }
+    else { output += event.choices?.[0]?.delta?.content || ''; if (event.choices?.[0]?.finish_reason) { confirmModelStop(event.choices[0].finish_reason, provider); stopped = true; } }
   };
   try {
     while (true) {
@@ -62,7 +62,7 @@ async function readModelResponse(response, provider, stream, limit) {
     buffer += decoder.decode();
     if (stream) { if (buffer.trim()) consume(buffer); if (!complete || !stopped) throw incompleteResponse('stream_ended'); return output; }
     let value; try { value = JSON.parse(buffer); } catch { throw new Error('AI_RESPONSE_INVALID'); }
-    confirmStop(provider === 'anthropic' ? value.stop_reason : value.choices?.[0]?.finish_reason, provider);
+    confirmModelStop(provider === 'anthropic' ? value.stop_reason : value.choices?.[0]?.finish_reason, provider);
     return provider === 'anthropic' ? (value.content || []).filter(block => block.type === 'text').map(block => block.text).join('') : value.choices?.[0]?.message?.content || '';
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
 }

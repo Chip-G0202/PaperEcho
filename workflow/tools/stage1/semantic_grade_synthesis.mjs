@@ -213,10 +213,17 @@ function decisionGrade(value) {
   if (/^[ABCD]$/i.test(raw)) return raw.toUpperCase();
   return Object.entries(LABELS).find(([, label]) => label === raw)?.[0] || '';
 }
+export function semanticEvidenceGrade(item = {}) {
+  for (const value of [item.llm_review?.llm_review_grade, item.llm_review_grade, item.llmReviewGrade, item.semantic_grade, item.semanticGrade, item.semantic_review?.grade, item.semanticPreference?.grade]) {
+    const grade = decisionGrade(value);
+    if (grade) return grade;
+  }
+  return '';
+}
 export function classifyLiterature(item = {}, { semanticStageStatus } = {}) {
   item ||= {};
   const rule = decisionGrade(item.rule_grade || item.ruleGrade || item.original_grade || item.initial_grade || item.grade || item.final_grade);
-  const semantic = decisionGrade(item.llm_review?.llm_review_grade || item.llm_review_grade || item.llmReviewGrade || item.semantic_grade || item.semanticGrade || item.semantic_review?.grade || item.semanticPreference?.grade);
+  const semantic = semanticEvidenceGrade(item);
   const confirmed = decisionGrade(item.manual_confirmed_grade || (['manual_abc','manual_d'].includes(item.manual_review_state) ? item.final_grade || item.grade : ''));
   const result = (finalGrade, reviewBucket, classificationReason, disagreementType = '') => ({ finalGrade, reviewBucket, classificationReason, needsHumanReview: reviewBucket === 'manual', disagreementType });
   if (confirmed) return result(confirmed, confirmed === 'D' ? 'excluded' : 'feedback', 'canonical_manual');
