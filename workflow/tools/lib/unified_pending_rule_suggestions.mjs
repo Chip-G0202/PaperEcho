@@ -11,6 +11,39 @@ export function suggestionContentIssue(text) {
   return null;
 }
 
+export function parseRuleRevision(text) {
+  const outer = /^将\s*([“"])([^\r\n]*)([”"])$/.exec(String(text || '').trim());
+  if (!outer) return null;
+  const [, opening, body, closing] = outer;
+  const beforeClose = opening === '“' ? '”' : '"';
+  const afterOpen = closing === '”' ? '“' : '"';
+  const separators = [...body.matchAll(/([”"])\s*修改为\s*([“"])/g)]
+    .filter(match => match[1] === beforeClose && match[2] === afterOpen);
+  if (separators.length !== 1) return null;
+  const [separator] = separators;
+  return {
+    before: body.slice(0, separator.index).trim(),
+    after: body.slice(separator.index + separator[0].length).trim(),
+  };
+}
+
+export function ruleRevisionIssue(revision) {
+  if (!revision) return 'invalid_rule_revision_format';
+  if (!revision.before && !revision.after) return 'missing_rule_before_and_after';
+  if (!revision.before) return 'missing_rule_before';
+  if (!revision.after) return 'missing_rule_after';
+  return null;
+}
+
+export function ruleSuggestionContentIssue(item) {
+  const text = item.rule_text || item.suggested_rule;
+  if (item.change_type === 'revise_rule') {
+    const issue = ruleRevisionIssue(parseRuleRevision(text));
+    if (issue) return issue;
+  }
+  return suggestionContentIssue(text);
+}
+
 // Active user queue is a projection; the durable log retains every decision.
 export const isActiveRuleSuggestion = (item) => ['pending', 'candidate'].includes(item.status);
 
@@ -322,7 +355,7 @@ export function generateUnifiedPendingRuleSuggestions({
 
   for (const candidate of rawCandidates) {
     const normalized = normalizePendingRuleSuggestionCandidate(candidate, { generatedAt, defaultStatus: "pending" });
-    if (suggestionContentIssue(normalized.rule_text)) { invalidContentCount += 1; continue; }
+    if (ruleSuggestionContentIssue(normalized)) { invalidContentCount += 1; continue; }
     const hardMatch = (normalized.hard_duplicate_keys || []).map((key) => existingByHardKey.get(key)).find(Boolean);
     if (hardMatch) {
       if (hardMatch.status === "rejected" && !normalized.previous_rejected_id && normalized.input_hash === hardMatch.input_hash) {

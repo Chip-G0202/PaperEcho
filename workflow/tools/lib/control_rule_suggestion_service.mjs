@@ -5,7 +5,7 @@ import { validateRunnerConfigObject } from '../runner/config_loader.mjs';
 import { writeAtomicJson, writeAtomicText, withAtomicJsonLock } from './atomic_json.mjs';
 import { ruleSuggestionsLogPath, screeningStandardsPath } from './screening_standards_paths.mjs';
 import { normalizeRuleForDedup, syncSuggestionsToScreeningStandardsMd } from './screening_standards_rule_suggestions.mjs';
-import { suggestionContentIssue, isActiveRuleSuggestion, normalizeSearchChange } from './unified_pending_rule_suggestions.mjs';
+import { suggestionContentIssue, ruleSuggestionContentIssue, parseRuleRevision, ruleRevisionIssue, isActiveRuleSuggestion, normalizeSearchChange } from './unified_pending_rule_suggestions.mjs';
 import { applyKeywordModifications, buildPubMedQueryFromKeywordGroups, loadPubMedKeywordGroupsFromConfig } from './literature_config.mjs';
 
 const targetOf = (item) => item.target || 'screening_standards.md';
@@ -35,16 +35,16 @@ function planMarkdown(content, item, rule, decision) {
     lines.splice(index, 1);
     return lines.join('\n');
   }
-  const original = /^将“([^”]+)”修改为“([^”]+)”$/.exec(String(item.rule_text || item.suggested_rule || '').trim());
-  if (!original) throw new Error('FORMAL_RULE_REVISION_UNCLEAR');
-  let replacement = original[2];
+  const original = parseRuleRevision(item.rule_text || item.suggested_rule);
+  if (ruleRevisionIssue(original)) throw new Error('FORMAL_RULE_REVISION_UNCLEAR');
+  let replacement = original.after;
   if (decision === 'revised' && rule !== item.rule_text && rule !== item.suggested_rule) {
-    const revisedInstruction = /^将“([^”]+)”修改为“([^”]+)”$/.exec(rule);
-    if (revisedInstruction && normalizeRuleForDedup(revisedInstruction[1]) !== normalizeRuleForDedup(original[1])) throw new Error('FORMAL_RULE_REVISION_UNCLEAR');
-    replacement = revisedInstruction ? revisedInstruction[2] : rule;
+    const revisedInstruction = parseRuleRevision(rule);
+    if (revisedInstruction && (ruleRevisionIssue(revisedInstruction) || normalizeRuleForDedup(revisedInstruction.before) !== normalizeRuleForDedup(original.before))) throw new Error('FORMAL_RULE_REVISION_UNCLEAR');
+    replacement = revisedInstruction ? revisedInstruction.after : rule;
   }
   if (suggestionContentIssue(replacement) || /[\r\n\u0000]/.test(replacement)) throw new Error('SUGGESTION_CONTENT_INVALID');
-  const { lines, index } = exactRuleLine(content, original[1]);
+  const { lines, index } = exactRuleLine(content, original.before);
   const suffix = lines[index].endsWith('\r') ? '\r' : '';
   lines[index] = lines[index].replace(/^(\s*[*-]\s+).*/, (_, prefix) => `${prefix}${replacement}${suffix}`);
   return lines.join('\n');
@@ -98,7 +98,17 @@ export class RuleSuggestionService {
       return log;
     } catch (error) { if (error.code === 'ENOENT') return { suggestions: [] }; throw error; }
   }
-  async list() { return (await this.readLog()).suggestions.map((item) => ({ ...item, content_issue: suggestionContentIssue(item.rule_text || item.suggested_rule), can_apply: applicable(item) && !this.noFormalRuleApply })); }
+  async list() {
+    return (await this.readLog()).suggestions.map((item) => {
+      const revision = item.change_type === 'revise_rule' ? parseRuleRevision(item.rule_text || item.suggested_rule) : null;
+      return {
+        ...item,
+        ...(item.change_type === 'revise_rule' ? { revision } : {}),
+        content_issue: ruleSuggestionContentIssue(item),
+        can_apply: applicable(item) && !this.noFormalRuleApply && (item.change_type !== 'revise_rule' || !ruleRevisionIssue(revision)),
+      };
+    });
+  }
   async listPending() { return (await this.list()).filter(isActiveRuleSuggestion); }
   async decideWithReceipt(input) { return this.decide(input); }
   async decide({ id, decision, revisedRule = '', humanApproval = false }) {
@@ -116,6 +126,7 @@ export class RuleSuggestionService {
       if (decision === 'revised' && (typeof revisedRule !== 'string' || !revisedRule.trim() || revisedRule.length > 4000 || /[\r\n\u0000]/.test(revisedRule))) throw new Error('SUGGESTION_RULE_INVALID');
       if (decision !== 'rejected') {
         if (suggestionContentIssue(rule)) throw new Error('SUGGESTION_CONTENT_INVALID');
+        if (typeOf(suggestion) === 'revise_rule' && ruleRevisionIssue(parseRuleRevision(suggestion.rule_text || suggestion.suggested_rule))) throw new Error('SUGGESTION_CONTENT_INVALID');
         if (this.noFormalRuleApply) throw new Error('NO_FORMAL_RULE_APPLY');
         if (!applicable(suggestion)) throw new Error('FORMAL_MUTATION_OWNER_UNVERIFIED');
         if (typeof rule !== 'string' || !rule.trim() || rule.length > 4000 || /[\r\n\u0000]/.test(rule)) throw new Error('SUGGESTION_RULE_INVALID');

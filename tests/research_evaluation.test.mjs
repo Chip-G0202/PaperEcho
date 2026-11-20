@@ -98,6 +98,48 @@ test('generation failure retains pending feedback and does not repeat LLM in the
   await verifyBusiness(store); assert.equal((await f.service.publish({ store })).status, 'pending'); assert.deepEqual(await f.log(), []);
 });
 
+test('rule revisions retain model operands through generation, publication and reload', async t => {
+  const replacement = '优先关注“机制”与 "验证" <em>&';
+  const rules_changed = [
+    { from: '保留现有正式规则', to: replacement },
+    { before: '旧格式原规则', after: '旧格式新规则' },
+    { to: '缺原规则' }, { from: '缺修改内容', to: '  ' }, {},
+  ];
+  const f = await fixture(t, { llmClient: async () => ({ ...output(), rules_changed }) });
+  const { store } = await f.coordinator();
+  await f.service.submit({ requestId: 'revision', text: '调整正式规则' });
+  assert.equal((await f.service.prepare({ store })).status, 'prepared');
+  const batch = await read(f.service.batchPath('run-1'));
+  assert.deepEqual(batch.rule_revision_issues, [
+    { index: 2, reason: 'missing_rule_before' },
+    { index: 3, reason: 'missing_rule_after' },
+    { index: 4, reason: 'missing_rule_before_and_after' },
+  ]);
+  await verifyBusiness(store);
+  assert.equal((await f.service.publish({ store })).status, 'published');
+  const service = new RuleSuggestionService({ reviewRoot: f.reviewRoot });
+  const revisions = (await service.listPending()).filter(item => item.change_type === 'revise_rule');
+  assert.deepEqual(revisions.map(item => item.revision), [
+    { before: '保留现有正式规则', after: replacement },
+    { before: '旧格式原规则', after: '旧格式新规则' },
+  ]);
+  assert.ok(revisions.every(item => item.can_apply && !item.content_issue));
+  await service.decide({ id: revisions[0].id, decision: 'accepted', humanApproval: true });
+  assert.ok((await fs.readFile(f.standard, 'utf8')).includes(replacement));
+});
+
+test('a batch with only incomplete rule revisions preserves pending feedback', async t => {
+  const f = await fixture(t, { llmClient: async () => ({
+    ...output(), rules_changed: [{ from: '原规则' }], keywords_added: { required: [], optional: [], negative: [] },
+  }) });
+  const { store } = await f.coordinator();
+  await f.service.submit({ requestId: 'incomplete', text: '调整正式规则' });
+  assert.equal((await f.service.prepare({ store })).status, 'failed');
+  assert.deepEqual((await read(f.service.batchPath('run-1'))).rule_revision_issues, [{ index: 0, reason: 'missing_rule_after' }]);
+  assert.equal((await read(f.service.eventPath('incomplete'))).status, 'pending');
+  assert.deepEqual(await f.log(), []);
+});
+
 for (const point of ['after_publish', 'before_consume']) test(`recovery after ${point} neither regenerates nor duplicates publication`, async t => {
   let injected = false; const f = await fixture(t, { hook: async name => { if (name === point && !injected) { injected = true; throw new Error('injected interruption'); } } });
   const { store } = await f.coordinator(); await f.service.submit({ requestId: 'resume', text: '需要机制与纵向证据' });

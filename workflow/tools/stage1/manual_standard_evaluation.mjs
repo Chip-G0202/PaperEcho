@@ -13,6 +13,8 @@ import {
 } from "../lib/preference_learning_support.mjs";
 import {
   generateUnifiedPendingRuleSuggestions,
+  parseRuleRevision,
+  ruleRevisionIssue,
   writeUnifiedPendingRuleSuggestions,
 } from "../lib/unified_pending_rule_suggestions.mjs";
 import {
@@ -173,6 +175,7 @@ function hasDirectApplyMarker(text, config) {
 
 function buildManualEvaluationSuggestionCandidates(output = {}, { evaluationText = "", generatedAt = new Date().toISOString() } = {}) {
   const candidates = [];
+  const revisionIssues = [];
   for (const rule of Array.isArray(output.rules_added) ? output.rules_added : []) {
     candidates.push({
       source: "docx_manual_evaluation",
@@ -201,8 +204,21 @@ function buildManualEvaluationSuggestionCandidates(output = {}, { evaluationText
       created_at: generatedAt,
     });
   }
-  for (const rule of Array.isArray(output.rules_changed) ? output.rules_changed : []) {
-    const ruleText = typeof rule === "string" ? rule : `将“${rule.before || ""}”修改为“${rule.after || ""}”`;
+  const revisions = Array.isArray(output.rules_changed) ? output.rules_changed : [];
+  const text = (value) => typeof value === "string" ? value.trim() : "";
+  for (const [index, rule] of revisions.entries()) {
+    const usesPromptFields = rule?.from !== undefined || rule?.to !== undefined;
+    const revision = typeof rule === "string" ? parseRuleRevision(rule) : {
+      before: text(usesPromptFields ? rule?.from : rule?.before),
+      after: text(usesPromptFields ? rule?.to : rule?.after),
+    };
+    const ruleText = revision ? `将“${revision.before}”修改为“${revision.after}”` : "";
+    const parsed = parseRuleRevision(ruleText);
+    const issue = ruleRevisionIssue(revision) || (parsed?.before !== revision.before || parsed?.after !== revision.after ? "invalid_rule_revision_format" : null);
+    if (issue) {
+      revisionIssues.push({ index, reason: issue });
+      continue;
+    }
     candidates.push({
       source: "docx_manual_evaluation",
       target: "screening_standards.md",
@@ -262,7 +278,7 @@ function buildManualEvaluationSuggestionCandidates(output = {}, { evaluationText
       created_at: generatedAt,
     });
   }
-  return candidates;
+  return { candidates, revisionIssues };
 }
 
 async function backupFormalFile(filePath) {
@@ -449,16 +465,24 @@ async function processResearchEvaluationInput({
 
   const output = llm.output;
   const generatedAt = audit.generated_at;
-  const proposedChanges = buildManualEvaluationSuggestionCandidates(output, {
+  const { candidates: proposedChanges, revisionIssues } = buildManualEvaluationSuggestionCandidates(output, {
     evaluationText: parsed.evaluation_text,
     generatedAt,
   });
-  if (prepareOnly) return { evaluation_processed: true, proposed_changes: proposedChanges };
+  const hasOnlyInvalidRevisions = revisionIssues.length > 0 && proposedChanges.length === 0;
+  if (prepareOnly) return { evaluation_processed: !hasOnlyInvalidRevisions, proposed_changes: proposedChanges, rule_revision_issues: revisionIssues };
   audit.parsed_result = output;
   audit.llm_output = output;
   audit.llm_raw_text = llm.raw_text || "";
   audit.proposed_changes = proposedChanges;
   audit.proposed_count = proposedChanges.length;
+  if (revisionIssues.length) audit.rule_revision_issues = revisionIssues;
+  if (hasOnlyInvalidRevisions) {
+    audit.blockers.push("incomplete_rule_revisions");
+    await writeAudit(auditPath, audit);
+    return audit;
+  }
+  const clearEvaluation = modeConfig.clear_evaluation_after_success && revisionIssues.length === 0;
   audit.planned_changes = {
     rules_added: output.rules_added || [],
     rules_deleted: output.rules_deleted || [],
@@ -478,12 +502,12 @@ async function processResearchEvaluationInput({
     await writeUnifiedPendingRuleSuggestions(resolvedSuggestionsLogPath, unified.log);
     if (evaluationText === null) await syncScreeningStandardsDocx(reviewRoot, {
       pubmedConfigPath,
-      evaluationText: modeConfig.clear_evaluation_after_success ? "" : parsed.evaluation_text,
+      evaluationText: clearEvaluation ? "" : parsed.evaluation_text,
       suggestionsLogPath: resolvedSuggestionsLogPath,
     });
     Object.assign(audit, {
       evaluation_processed: true,
-      evaluation_cleared: modeConfig.clear_evaluation_after_success,
+      evaluation_cleared: clearEvaluation,
       applied: false,
       formal_rules_modified: false,
       pubmed_config_modified: false,
@@ -520,7 +544,7 @@ async function processResearchEvaluationInput({
     audit.pubmed_config_modified = true;
     await syncScreeningStandardsDocx(reviewRoot, {
       pubmedConfigPath,
-      evaluationText: modeConfig.clear_evaluation_after_success ? "" : parsed.evaluation_text,
+      evaluationText: clearEvaluation ? "" : parsed.evaluation_text,
       previousText: beforeMd,
       suggestionsLogPath: resolvedSuggestionsLogPath,
     });
@@ -533,7 +557,7 @@ async function processResearchEvaluationInput({
 
   Object.assign(audit, {
     evaluation_processed: true,
-    evaluation_cleared: modeConfig.clear_evaluation_after_success,
+    evaluation_cleared: clearEvaluation,
     applied: true,
     rules_added: output.rules_added,
     rules_deleted: output.rules_deleted,

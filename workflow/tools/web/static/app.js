@@ -1040,7 +1040,15 @@ async function suggestions(showIntro = true) {
   decisionReceipts.clear();
   for (const item of rows) if (item.decision_receipt) decisionReceipts.set(idOf(item), item.decision_receipt);
   const pending = (item) => ['pending', 'candidate'].includes(item.status);
+  const revisionIssueText = (item) => ({
+    missing_rule_before: '改写建议缺少原规则',
+    missing_rule_after: '改写建议缺少修改内容',
+    missing_rule_before_and_after: '改写建议缺少原规则和修改内容',
+    invalid_rule_revision_format: '改写建议的原规则或修改内容无法识别',
+  })[item.content_issue];
   const ruleTitle = (item) => {
+    const issue = revisionIssueText(item);
+    if (issue) return issue;
     const raw = item.rule_text || item.suggested_rule || '';
     const keyword = /^Add (required|optional|negative) search keyword: (.+)$/i.exec(raw);
     if (keyword) return `添加${({ required: '必含', optional: '可选', negative: '排除' })[keyword[1].toLowerCase()]}检索词：${keyword[2]}`;
@@ -1065,11 +1073,11 @@ async function suggestions(showIntro = true) {
     const badges = el('div', undefined, 'badge-row'); badges.append(el('span', statusLabels[item.status] || '状态未提供', 'badge'), el('span', `风险：${riskLabels[item.risk_level] || '待核对'}`, item.risk_level === 'high' ? 'badge warning' : 'badge'));
     card.append(badges, el('h3', ruleTitle(item)), el('p', `目标：${({ 'screening_standards.md': '长期筛选标准', 'pubmed_pmc_search.json': 'PubMed 检索条件', 'openalex_search.json': 'OpenAlex 检索条件' })[item.target] || '待核对配置'}`), el('p', `建议理由：${rationaleText(item)}`));
     if (item.feedback_event_ids?.length) card.append(el('p', `关联研究反馈 ${item.feedback_event_ids.length} 条${item.search_change ? ` · ${item.search_change.data_source} / ${item.search_change.strategy_id}` : ''}`, 'meta'));
-    if (pending(item) && item.content_issue) card.append(el('p', '旧建议原文需要核对。请修改为清晰中文，或拒绝。', 'meta'));
+    if (pending(item) && item.content_issue && !revisionIssueText(item)) card.append(el('p', '旧建议原文需要核对。请修改为清晰中文，或拒绝。', 'meta'));
     const details = el('details'); details.append(el('summary', '查看依据与技术详情'), el('p', item.evidence_text_excerpt || (item.evidence_titles || []).join('；') || '没有附加证据。'), el('p', `编号：${id} · 目标：${item.target || 'screening_standards.md'} · 变更类型：${item.change_type || 'add_rule'}`, 'meta')); card.append(details);
     if (receipt?.application_status === 'requires_manual_action' && pending(item)) card.append(el('p', '此前的接受意向未应用。可再次接受以尝试写入，或拒绝。', 'meta'));
-    else card.append(el('p', pending(item) ? '接受成功后立即写入正式规则。' : '已处理。', 'meta'));
-    if (pending(item) && !item.can_apply) card.append(el('p', '此建议没有可验证的自动写入位置，无法接受；可拒绝。', 'meta'));
+    else if (!pending(item) || item.can_apply) card.append(el('p', pending(item) ? '接受成功后立即写入正式规则。' : '已处理。', 'meta'));
+    if (pending(item) && !item.can_apply) card.append(el('p', revisionIssueText(item) ? '请核对原始反馈。可拒绝此建议。' : '此建议没有可验证的自动写入位置，无法接受；可拒绝。', 'meta'));
     const actions = el('div', undefined, 'actions feedback-actions');
     for (const [action, text] of [['accepted', '接受 1'], ['rejected', '拒绝 2'], ['edit', '修改后接受 3']]) {
       const control = button(text, () => choose(action)); control.disabled = queue.busy || !pending(item) || editing || (action !== 'rejected' && (!item.can_apply || (action === 'accepted' && Boolean(item.content_issue)))); control.setAttribute('aria-pressed', String(item.status === (action === 'edit' ? 'revised' : action))); actions.append(control);
@@ -1089,7 +1097,7 @@ async function suggestions(showIntro = true) {
     const item = rows[queue.index]; if (queue.busy || !pending(item)) return;
     if (action !== 'rejected' && !item.can_apply) { message = '这条建议没有安全的自动写入位置，可拒绝；正式规则未修改。'; messageKind = 'error'; draw(true); return; }
     if (action === 'accepted' && item.content_issue) { message = '这条建议内容异常，请修改为中文或拒绝。'; messageKind = 'error'; draw(true); return; }
-    if (action === 'edit') { editing = true; const original = item.rule_text || item.suggested_rule || ''; const revision = item.change_type === 'revise_rule' ? /^将“[^”]+”修改为“([^”]+)”$/.exec(original) : null; draft = revision ? revision[1] : item.content_issue ? (ruleTitle(item).startsWith('这条旧建议') ? '' : ruleTitle(item)) : original; draw(true); return; }
+    if (action === 'edit') { editing = true; const original = item.rule_text || item.suggested_rule || ''; draft = item.revision?.after ?? (item.content_issue ? (ruleTitle(item).startsWith('这条旧建议') ? '' : ruleTitle(item)) : original); draw(true); return; }
     if (action === 'revised' && !draft.trim()) { message = '请填写修改后的建议内容。'; messageKind = 'error'; draw(true); return; }
     const pendingBefore = rows.filter(pending).length;
     const work = queue.submit(action + (action === 'revised' ? ':' + draft : ''),

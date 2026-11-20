@@ -141,6 +141,7 @@ export class ResearchEvaluationService {
       await withAtomicJsonLock(this.lock, async () => {
         const current = await read(file);
         current.status = result.evaluation_processed ? 'prepared' : 'failed';
+        if (result.rule_revision_issues?.length) current.rule_revision_issues = result.rule_revision_issues;
         if (result.evaluation_processed) {
           current.candidates = candidates;
           current.resultHash = digest(current.candidates); current.preparedAt = this.clock().toISOString();

@@ -693,6 +693,46 @@ test('Rules queue loads active items, retains only session results, and reload e
   assert.match(app.main.textContent, /目前没有规则建议/);
 });
 
+test('Rules queue shows legacy revision text and identifies missing operands without altering the log', async (t) => {
+  const base = new URL('./runs/control-review/', import.meta.url); await fs.mkdir(base, { recursive: true });
+  const root = await fs.mkdtemp(path.join(fileURLToPath(base), 'revisions-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const original = '旧规则“机制” & 证据';
+  const replacement = '新规则 <img src=x onerror=alert(1)> & "确认"';
+  const log = ruleSuggestionsLogPath(root);
+  const suggestions = [
+    { suggested_rule: `将"${original}"修改为"${replacement}"` },
+    { rule_text: '将“”修改为“优先关注临床研究”' },
+    { rule_text: '将“优先关注实验研究”修改为“”' },
+    { rule_text: '将“”修改为“”' },
+  ].map((item, i) => ({ ...item, id: `revision-${i}`, status: 'pending', target: 'screening_standards.md', change_type: 'revise_rule' }));
+  const saved = JSON.stringify({ suggestions });
+  await fs.writeFile(log, saved);
+  const service = new RuleSuggestionService({ reviewRoot: root });
+  const app = ui(); app.setApi(async () => service.listPending());
+  await app.suggestions();
+  assert.equal(currentTitle(app.main), suggestions[0].suggested_rule);
+  assert.equal(app.main.querySelector('img'), null);
+  await byText(app.main, '修改后接受 3').click();
+  assert.equal(work(app.main).querySelector('textarea').value, replacement);
+  await byText(app.main, '取消修改').click();
+  for (const message of ['缺少原规则', '缺少修改内容', '缺少原规则和修改内容']) {
+    await key(work(app.main), 'ArrowDown');
+    assert.ok(currentTitle(app.main).includes(message));
+    assert.doesNotMatch(app.main.textContent, /将“”修改为“”/);
+    assert.equal(byText(app.main, '接受 1').disabled, true);
+    assert.equal(byText(app.main, '修改后接受 3').disabled, true);
+    assert.equal(byText(app.main, '拒绝 2').disabled, false);
+  }
+  for (const item of suggestions.slice(1)) {
+    await assert.rejects(service.decide({ id: item.id, decision: 'accepted', humanApproval: true }), /SUGGESTION_CONTENT_INVALID/);
+    await assert.rejects(service.decide({ id: item.id, decision: 'revised', revisedRule: '合成补写规则', humanApproval: true }), /SUGGESTION_CONTENT_INVALID/);
+  }
+  app.main.replaceChildren(); await app.suggestions();
+  assert.equal(currentTitle(app.main), suggestions[0].suggested_rule);
+  assert.equal(await fs.readFile(log, 'utf8'), saved);
+});
+
 test('unapplied rule responses never count a click as terminal and remain visible on reload', async () => {
   for (const status of ['pending', 'candidate', 'requires_manual_action', 'retry_required']) {
     const app = ui(); const persisted = { id: 'retry', status: 'pending', rule_text: '优先关注合成机制研究', target: 'screening_standards.md', can_apply: true };
