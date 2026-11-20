@@ -11,6 +11,7 @@ import { createControlServices } from '../tools/lib/control_application_services
 import { createRunRecoveryCoordinator } from '../tools/recovery/run_recovery.mjs';
 import { finalizePendingPaperReview } from '../tools/lib/pending_paper_review.mjs';
 import { ruleSuggestionsLogPath } from '../tools/lib/screening_standards_paths.mjs';
+import { RuleSuggestionService } from '../tools/lib/control_rule_suggestion_service.mjs';
 const base = fileURLToPath(new URL('./.control-test-tmp/', import.meta.url));
 const mockLlm = async () => ({ rules_added: ['优先关注中文机制研究'], rules_deleted: [], rules_changed: [], keywords_added: { required: [], optional: [], negative: [] }, keywords_removed: [], negative_keywords_added: [], unmapped_feedback: [] });
 async function setup(t, count = 0, options = {}) {
@@ -97,6 +98,32 @@ test('suggestions API and all counters expose only active rules while durable hi
   assert.equal((await app.services.rules.list()).length, 36);
   assert.deepEqual((await app.services.rules.readLog()).suggestions.slice(0, history.length), history);
 });
+test('suggestions HTTP response preserves revision operands for the editor', async (t) => {
+  const root = await fs.mkdtemp(fileURLToPath(new URL('../../tests/runs/http-rule-revision-', import.meta.url)));
+  const rules = new RuleSuggestionService({ reviewRoot: root });
+  const before = '旧规则“观察”';
+  const after = '新规则 "验证" <样本> & 证据';
+  await fs.writeFile(ruleSuggestionsLogPath(root), JSON.stringify({ suggestions: [
+    { id: 'revision', status: 'pending', change_type: 'revise_rule', rule_text: `将“${before}”修改为“${after}”` },
+    { id: 'incomplete', status: 'pending', change_type: 'revise_rule', rule_text: '将“”修改为“”' },
+  ] }));
+  const running = await startControlCenter({ root, port: 0, services: { rules, secrets: { redact: text => text } } });
+  t.after(async () => {
+    running.server.closeAllConnections();
+    await new Promise(resolve => running.server.close(resolve));
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const session = await fetch(running.url + '/api/session');
+  await session.json();
+  const cookie = session.headers.get('set-cookie').split(';')[0];
+  const response = await fetch(running.url + '/api/suggestions', { headers: { cookie } });
+  assert.equal(response.status, 200);
+  const [complete, incomplete] = await response.json();
+  assert.deepEqual(complete.revision, { before, after });
+  assert.equal(incomplete.content_issue, 'missing_rule_before_and_after');
+  assert.equal(incomplete.can_apply, false);
+});
+
 test('loopback default, Host/Origin/CSRF/session rejection, traversal, CSP and size limit', async (t) => {
   await assert.rejects(startControlCenter({ host: '0.0.0.0' }), /LOOPBACK/);
   const app = await setup(t);
