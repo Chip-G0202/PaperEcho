@@ -484,9 +484,15 @@ function gradeBadge(value, compact = false) {
 }
 function paperHeading(card, item, { showGrade = true, compactGrade = false } = {}) {
   card.append(el('h3', item.title || '原始标题未提供', 'paper-title'));
-  if (!String(item.title || '').trim()) card.append(el('p', [item.doi && `DOI：${item.doi}`, item.pmid && `PMID：${item.pmid}`, item.url && `来源链接：${item.url}`].filter(Boolean).join(' · '), 'meta'));
   if (item.translatedTitle && item.translatedTitle !== item.title) card.append(el('p', item.translatedTitle, 'translated-title'));
-  card.append(el('p', [item.journal || item.feedDisplayName, item.year, item.source].filter(Boolean).join(' · '), 'meta'));
+  const identity = item.doi ? `DOI：${item.doi}` : !String(item.title || '').trim() && (item.pmid ? `PMID：${item.pmid}` : item.url && `来源链接：${item.url}`);
+  const byline = [item.journal || item.feedDisplayName, item.year, item.source].filter(Boolean);
+  if (byline.length || identity) {
+    const metadata = el('div', undefined, 'paper-metadata');
+    if (byline.length) metadata.append(el('p', byline.join(' · '), 'meta'));
+    if (identity) metadata.append(el('span', identity, 'paper-identifier'));
+    card.append(metadata);
+  }
   if (showGrade) { const badges = el('div', undefined, 'badge-row'); badges.append(gradeBadge(displayGrade(item), compactGrade)); card.append(badges); }
   if (item.recommendationReason) card.append(el('p', `推荐理由：${item.recommendationReason}`, 'recommendation-reason'));
 }
@@ -506,7 +512,6 @@ async function home() {
   const status = statusResult.value;
   const weekly = weeklyResult.value;
   const items = weekly ? displayablePapers(weekly.items) : [];
-  const grades = gradeCounts(items);
   main.append(pageIntro('研究工作空间'));
   const task = taskCard(scheduleResult.value);
   task.append(...manualRunView(scheduleResult.value || {}));
@@ -554,7 +559,7 @@ async function home() {
   else results.append(el('p', status ? '暂无运行记录。' : '运行记录暂不可用。', 'meta'));
   if (items.length) {
     const summary = el('div', undefined, 'home-literature');
-    summary.append(el('strong', `本次文献 ${items.length} 篇`), el('span', `A ${grades.A} · B ${grades.B} · C ${grades.C}`, 'meta'));
+    summary.append(el('strong', `本次文献 ${items.length} 篇`));
     results.append(summary);
   }
   if (status?.integrity) {
@@ -851,11 +856,14 @@ async function weekly() {
     text: normalize([item.title, item.translatedTitle, item.journal || item.feedDisplayName, item.source, item.doi].filter(Boolean).join(' ')),
   }));
   let matches = visibleItems;
+  let searchQuery = '';
   let selected = 'all';
   let start = 0;
   const choices = new Map();
   for (const grade of ['all', 'A', 'B', 'C']) {
-    const choice = button('', () => {
+    const choice = el('button');
+    choice.type = 'button';
+    choice.addEventListener('click', () => {
       if (selected === grade) return;
       selected = grade;
       start = 0;
@@ -865,7 +873,10 @@ async function weekly() {
     filters.append(choice);
   }
   search.addEventListener('input', () => {
-    const query = normalize(search.value).trim().split(/\s+/u).filter(Boolean);
+    const normalizedQuery = normalize(search.value).trim().replace(/\s+/gu, ' ');
+    if (normalizedQuery === searchQuery) return;
+    searchQuery = normalizedQuery;
+    const query = searchQuery ? searchQuery.split(' ') : [];
     matches = query.length ? index.filter(entry => query.every(term => entry.text.includes(term))).map(entry => entry.item) : visibleItems;
     start = 0;
     draw();
@@ -968,7 +979,8 @@ async function paperReview(showIntro = true, section = reviewSection) {
     const item = queue.items[queue.index]; const card = el('article', undefined, 'focused-card paper-card'); paperHeading(card, item, { showGrade: false });
     card.append(gradeEvidence(item, isManual));
     const selectedValue = isManual ? item.manualGrade : item.feedback;
-    card.append(el('span', selectedValue ? isManual ? `已人工评级：${selectedValue}` : `已反馈：${feedbackLabels[selectedValue] || '已记录'}` : isManual ? '待人工评级' : '待反馈', `feedback-state ${selectedValue ? 'selected' : ''}`));
+    if (selectedValue) card.append(el('span', isManual ? `已人工评级：${selectedValue}` : `已反馈：${feedbackLabels[selectedValue] || '已记录'}`, 'feedback-state selected'));
+    if (isManual && item.reviewReason) card.append(el('p', `复核依据：${item.reviewReason}`, 'review-reason'));
     if (isManual && item.pendingReview) card.append(el('p', '这篇文献尚未写入 Zotero。确认 A / B / C 后，下次完整工作流会再次去重并按确认等级处理；确认 D 则排除。', 'boundary-hint'));
     const actions = el('div', undefined, 'actions feedback-actions');
     const availableActions = isManual ? manualGrades : feedbackActions;
