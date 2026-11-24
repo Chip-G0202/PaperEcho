@@ -711,6 +711,13 @@ function applicationVersionLabel({ version, commit, development }) {
   const label = version ? `PaperEcho v${version}` : 'PaperEcho（版本未标定）';
   return [label, development ? '开发 / 源码构建' : '', commit].filter(Boolean).join(' · ');
 }
+let applicationBuildRequest;
+function loadApplicationBuild() {
+  return applicationBuildRequest ||= api('/api/version').catch(error => {
+    applicationBuildRequest = null;
+    throw error;
+  });
+}
 function updateCheckPanel(facts) {
   const panel = el('section', undefined, 'settings-section system-update');
   const status = el('p', '', 'meta');
@@ -774,13 +781,12 @@ async function system() {
     return;
   }
   const facts = el('dl', undefined, 'status-list');
-  const build = await api('/api/version');
+  const build = await loadApplicationBuild();
   facts.append(el('dt', '应用版本'), el('dd', applicationVersionLabel(build)));
   if (view === 'update') {
     main.append(updateCheckPanel(facts));
     return;
   }
-  facts.append(el('dt', '本地服务'), el('dd', '已响应 · 仅本机访问'));
   const statusPanel = el('section', undefined, 'settings-section system-status');
   statusPanel.append(facts);
   const results = el('section', undefined, 'settings-section doctor-results');
@@ -798,7 +804,7 @@ async function system() {
       const checks = report.checks.filter(check => check.status !== 'PASS' && (!check.checkId.startsWith('secret.') || ['FAIL', 'UNKNOWN'].includes(check.status)) && (!['preflight.optional', 'runtime.platform'].includes(check.checkId) || check.blocking || check.status === 'FAIL'));
       const groups = [['配置问题', report.configurationIssues || []], ['运行与数据', checks]];
       const count = groups.reduce((n, [, rows]) => n + rows.length, 0);
-      if (diagnosticState === 'current') checkStatus.textContent = count ? `诊断已更新，有 ${count} 项需要关注。` : '诊断已更新，未发现需要处理的问题。';
+      if (diagnosticState === 'current') checkStatus.textContent = '';
       results.append(el('h3', count ? `需要关注 ${count} 项` : '未发现需要处理的问题'), el('p', '仅检查本地状态；外部服务未实测。', 'meta'));
       for (const [title, rows] of groups) {
         if (!rows.length) continue;
@@ -819,7 +825,7 @@ async function system() {
       }
     } catch { diagnosticState = 'unknown'; checkStatus.textContent = '诊断结果未知，保留上次问题；请稍后刷新。'; } finally { results.setAttribute('aria-busy', 'false'); }
   };
-  const refresh = button('检查 / 刷新健康状态', () => refreshResults(true));
+  const refresh = button('刷新诊断', () => refreshResults(true));
   refresh.className = 'system-refresh'; statusPanel.append(refresh, checkStatus); main.append(statusPanel, results);
   await refreshResults();
 }
@@ -2246,7 +2252,7 @@ window.addEventListener('pagehide', () => clearCredentialInputs());
 window.addEventListener('pageshow', () => clearCredentialInputs());
 api('/api/session').then(async session => {
   csrf = session.token;
-  document.querySelector('#app-version').textContent = applicationVersionLabel(await api('/api/version'));
+  document.querySelector('#app-version').textContent = applicationVersionLabel(await loadApplicationBuild());
   setupState = await api('/api/setup');
   if (setupState.needsSetup) history.replaceState(null, '', '#setup');
   if (setupState.restoreRequired || setupState.recoveryRequired) history.replaceState(null, '', '#system');

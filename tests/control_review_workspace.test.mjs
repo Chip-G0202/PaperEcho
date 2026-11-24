@@ -83,10 +83,27 @@ function ui({ confirm = () => true } = {}) {
   Object.values(nodes).forEach(node => { node.ownerDocument = document; }); body.append(main, notice);
   const context = vm.createContext({ document, Intl, Date, setTimeout, clearTimeout, window: { addEventListener() {} }, fetch: () => new Promise(() => {}), crypto: { randomUUID }, URL, structuredClone, location: { hash: '' }, confirm });
   vm.runInContext(aiCapabilities, context);
-  vm.runInContext(script + '\nglobalThis.testing = { appendCredentialEditor, clearCredentialInputs, createReviewQueue, shortcutAction, gradeCounts, pendingPaperCounts, completionPlan, showCompletionModal, loadWeekly, loadPendingSummary, render, home, weekly, paperReview, research, suggestions, settings: (...args) => { page = "settings"; return settings(...args); }, settingGroups, settingViews, parseRoute, setApi: (value) => { api = value; } };', context);
+  vm.runInContext(script + '\nglobalThis.testing = { appendCredentialEditor, clearCredentialInputs, createReviewQueue, shortcutAction, gradeCounts, pendingPaperCounts, completionPlan, showCompletionModal, loadWeekly, loadPendingSummary, loadApplicationBuild, render, home, weekly, paperReview, research, suggestions, settings: (...args) => { page = "settings"; return settings(...args); }, settingGroups, settingViews, parseRoute, setApi: (value) => { api = value; } };', context);
   return { ...context.testing, main, notice, body, document, location: context.location };
 }
 const papers = (count = 100) => Array.from({ length: count }, (_, i) => ({ id: String(i), title: `English ${i} — ${'long title '.repeat(i === 0 ? 80 : 1)}`, translatedTitle: `中文副标题 ${i}`, authors: ['测试作者'], finalGrade: ['A', 'B', 'C'][i % 3], ruleGrade: 'B', semanticGrade: 'A', needsReview: i === count - 1, manualReviewPending: i === count - 1, reviewReason: i === count - 1 ? '既有等级复审依据' : '', source: 'PubMed', journal: 'Journal', year: '2026', doi: i ? '' : '10.1234/test', pmid: String(1000 + i), zotero: 'not_used_local', feedbackAllowed: true, feedback: null }));
+
+test('the application build request is shared and a failed fetch can be retried', async () => {
+  const app = ui();
+  const version = { version: '2.6.0', commit: 'fixture', development: true };
+  let calls = 0;
+  app.setApi(async (route) => {
+    assert.equal(route, '/api/version');
+    if (++calls === 1) throw new Error('unavailable');
+    return version;
+  });
+  await assert.rejects(app.loadApplicationBuild(), /unavailable/);
+  const active = app.loadApplicationBuild();
+  assert.equal(app.loadApplicationBuild(), active);
+  assert.equal(await active, version);
+  assert.equal(await app.loadApplicationBuild(), version);
+  assert.equal(calls, 2);
+});
 
 test('mobile navigation isolates the page and restores focus when dismissed', async () => {
   const { document } = ui();

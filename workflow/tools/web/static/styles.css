@@ -82,7 +82,7 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 }
 
 .system-support,.doctor-results{min-width:0}
-.system-update .meta:empty,.system-support .meta:empty,.doctor-results:empty{display:none}
+.system-status .meta:empty,.system-update .meta:empty,.system-support .meta:empty,.doctor-results:empty{display:none}
 .system-update .update-download{display:inline-block;text-decoration:none}
 .doctor-group{margin-top:16px;min-width:0}
 .model-settings .model-toggle{display:flex;align-items:center;gap:10px;margin:12px 0}
