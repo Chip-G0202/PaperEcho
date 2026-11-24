@@ -128,7 +128,8 @@ test('support download selects a destination before POST and handles cancellatio
 test('UI shell keeps five real routes, skip target, live status and collapsible navigation', () => {
   const routes = [...html.matchAll(/data-page="([^"]+)"/g)].map((match) => match[1]);
   assert.deepEqual(routes, ['home', 'weekly', 'feedback', 'settings', 'system']);
-  assert.match(html, /href="#content"/); assert.match(html, /<main[^>]*id="content"[^>]*tabindex="-1"/);
+  assert.match(html, /<div class="workspace">\s*<a class="skip-link" href="#content"/);
+  assert.match(html, /<main[^>]*id="content"[^>]*tabindex="-1"/);
   assert.match(html, /id="menu-toggle"[^>]*aria-controls="sidebar"[^>]*aria-expanded="false"/);
   assert.match(html, /id="notice"[^>]*role="status"[^>]*aria-live="polite"/);
   assert.doesNotThrow(() => new vm.Script(app));
@@ -142,13 +143,13 @@ test('sidebar owns L1 and L2 navigation while workspace owns L3 tabs', () => {
   assert.doesNotMatch(app, /className = 'settings-nav'/);
 });
 
-test('sidebar footer offers one accessible GitHub Star link without API or tracking', () => {
+test('sidebar footer offers one accessible GitHub repository link without API or tracking', () => {
   assert.match(html, /<div class="sidebar-footer">[\s\S]*<div class="sidebar-star">[\s\S]*仅本机访问[\s\S]*id="app-version">PaperEcho<\/span>/);
   assert.doesNotMatch(html, /PaperEcho v2\.4/); assert.doesNotMatch(app, /PaperEcho v2\.4/);
   assert.match(app, /el\('dd', applicationVersionLabel\(build\)\)/);
   assert.match(html, /<a href="https:\/\/github\.com\/Chip-G0202\/PaperEcho" target="_blank" rel="noopener noreferrer" aria-label="在 GitHub 打开 PaperEcho 仓库">/);
   assert.match(html, /<svg[^>]*aria-hidden="true"[^>]*><path fill="currentColor"/);
-  assert.match(html, /<span>GitHub Star<\/span><span aria-hidden="true">★<\/span>/);
+  assert.match(html, /<span>GitHub 仓库<\/span>/);
   assert.equal((html.match(/href="https:\/\/github\.com\/Chip-G0202\/PaperEcho"/g) || []).length, 1);
   assert.doesNotMatch(app + html, /api\.github\.com|\/api\/github|github\.com\/Chip-G0202\/PaperEcho\/(?:stargazers|issues|releases)/);
 
@@ -197,7 +198,8 @@ test('normal and manual review expose distinct rating contracts', () => {
 test('desktop workspace and shared content columns stay left aligned', () => {
   assert.match(css, /\.content-wrap\{max-width:none;margin:0;/);
   assert.match(css, /main\{width:100%;max-width:1520px;[^}]*margin:0 auto 0 0/);
-  assert.match(css, /--sidebar-width:clamp\(280px,20vw,344px\)/); assert.doesNotMatch(css, /--sidebar-width:276px/);
+  assert.match(css, /--sidebar-width:clamp\(224px,19vw,272px\)/);
+  assert.match(css, /\.workspace\{margin-left:var\(--sidebar-width\)/);
   assert.match(css, /\.review-workspace\{width:100%;max-width:none/);
   assert.match(css, /\.research-form\{width:100%;max-width:none/);
   assert.match(app, /document-list page-content document-column/);
@@ -235,7 +237,7 @@ test('UI feedback and responsive contracts retain fail-closed messaging and acce
   assert.match(app, /aria-describedby/); assert.match(app, /aria-invalid/);
   assert.match(css, /--focus:/); assert.match(css, /:focus-visible/);
   assert.match(css, /\[hidden\]\{display:none!important\}/);
-  assert.match(css, /@media\(max-width:760px\)/); assert.match(css, /position:static/);
+  assert.match(css, /@media\(max-width:760px\)[^\n]*#navigation-backdrop:not\(\[hidden\]\)\{display:block;position:fixed/);
   assert.match(css, /overflow-wrap:anywhere/);
   assert.match(app, /aria-modal', 'true'/); assert.match(app, /event\.key === 'Escape'/); assert.match(css, /\.completion-backdrop/);
 });
