@@ -78,6 +78,7 @@ class Element {
 function ui({ confirm = () => true } = {}) {
   const main = new Element('main'); const notice = new Element('p'); const body = new Element('body');
   const nodes = { '#content': main, '#notice': notice, '#page-title': new Element('h1'), '#menu-toggle': new Element('button') };
+  Object.assign(nodes, { '#sidebar': new Element('aside'), '#navigation-close': new Element('button'), '#navigation-backdrop': new Element('div'), '.workspace': new Element('div') });
   const document = { body, activeElement: null, querySelector: (key) => nodes[key] || body.querySelector(key), querySelectorAll: (key) => body.querySelectorAll(key), createElement: (tag) => Object.assign(new Element(tag), { ownerDocument: document }) };
   Object.values(nodes).forEach(node => { node.ownerDocument = document; }); body.append(main, notice);
   const context = vm.createContext({ document, Intl, Date, setTimeout, clearTimeout, window: { addEventListener() {} }, fetch: () => new Promise(() => {}), crypto: { randomUUID }, URL, structuredClone, location: { hash: '' }, confirm });
@@ -86,6 +87,22 @@ function ui({ confirm = () => true } = {}) {
   return { ...context.testing, main, notice, body, document, location: context.location };
 }
 const papers = (count = 100) => Array.from({ length: count }, (_, i) => ({ id: String(i), title: `English ${i} — ${'long title '.repeat(i === 0 ? 80 : 1)}`, translatedTitle: `中文副标题 ${i}`, authors: ['测试作者'], finalGrade: ['A', 'B', 'C'][i % 3], ruleGrade: 'B', semanticGrade: 'A', needsReview: i === count - 1, manualReviewPending: i === count - 1, reviewReason: i === count - 1 ? '既有等级复审依据' : '', source: 'PubMed', journal: 'Journal', year: '2026', doi: i ? '' : '10.1234/test', pmid: String(1000 + i), zotero: 'not_used_local', feedbackAllowed: true, feedback: null }));
+
+test('mobile navigation isolates the page and restores focus when dismissed', async () => {
+  const { document } = ui();
+  const menu = document.querySelector('#menu-toggle');
+  const backdrop = document.querySelector('#navigation-backdrop');
+  const workspace = document.querySelector('.workspace');
+  await menu.click();
+  assert.equal(menu.getAttribute('aria-expanded'), 'true');
+  assert.equal(workspace.inert, true);
+  assert.equal(backdrop.hidden, false);
+  await backdrop.click();
+  assert.equal(menu.getAttribute('aria-expanded'), 'false');
+  assert.equal(workspace.inert, false);
+  assert.equal(backdrop.hidden, true);
+  assert.equal(document.activeElement, menu);
+});
 
 test('DOM double keeps class tokens and moves existing children when prepending', () => {
   const parent = new Element('div'), child = new Element('input');
