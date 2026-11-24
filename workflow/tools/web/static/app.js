@@ -51,7 +51,8 @@ const settingViews = {
   connections: [['notifications', '通知偏好', ['Notifications']], ['credentials', '凭据', ['Credentials']]],
 };
 function el(tag, text, className) { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; }
-function button(text, action) { const node = el('button', text); node.type = 'button'; node.addEventListener('click', async () => {
+function controlButton(text) { const node = el('button', text); node.type = 'button'; return node; }
+function button(text, action) { const node = controlButton(text); node.addEventListener('click', async () => {
   node.disabled = true; node.setAttribute('aria-busy', 'true'); notice.dataset.kind = 'success';
   const scope = node.closest('.setting, article, .research-form, .settings-subgroup, .settings-section');
   const feedback = node.formFeedback;
@@ -110,7 +111,8 @@ function settingsEditorLayout(container, name) {
   return { picker, compactPicker, panels };
 }
 function settingsEditorChoice(picker, compactPicker, panel, name, selectPanel) {
-  const selector = button('', selectPanel);
+  const selector = controlButton();
+  selector.addEventListener('click', selectPanel);
   selector.setAttribute('aria-controls', panel.id);
   const status = el('small', '', 'settings-editor-status');
   const dirty = el('small', '有未保存修改', 'settings-editor-dirty');
@@ -861,8 +863,7 @@ async function weekly() {
   let start = 0;
   const choices = new Map();
   for (const grade of ['all', 'A', 'B', 'C']) {
-    const choice = el('button');
-    choice.type = 'button';
+    const choice = controlButton();
     choice.addEventListener('click', () => {
       if (selected === grade) return;
       selected = grade;
@@ -1703,7 +1704,7 @@ async function settings(group = settingsGroup, view = settingsView) {
   settingsGroup = Object.hasOwn(settingViews, group) ? group : 'common';
   const requestedChannel = settingsGroup === 'connections' && notificationChannelIds.includes(view) ? view : null;
   settingsView = requestedChannel ? 'notifications' : view;
-  main.append(pageIntro(settingsGroup === 'review' ? 'AI 功能配置' : settingsGroup === 'automation' ? '自动化' : '工作空间设置', settingsGroup === 'review' ? '智能翻译与自适应学习共用一个模型服务。' : undefined));
+  main.append(pageIntro(settingGroups.find(([key]) => key === settingsGroup)[1], settingsGroup === 'review' ? '智能翻译与自适应学习共用一个模型服务。' : undefined));
   if (settingsGroup === 'common') await appendLoginStartup(main);
   const [data, credentials] = await Promise.all([api('/api/settings'), api('/api/credentials')]);
   const groupPath = { common: 'general', review: 'models', runtime: 'runtime', automation: 'automation', connections: 'connections' }[settingsGroup];
@@ -1737,8 +1738,17 @@ async function settings(group = settingsGroup, view = settingsView) {
       if (setting.synthetic) input.addEventListener('change', () => { setting.changed = true; });
       if (input.className.includes('setting-options')) row.append(input);
       else if (setting.type === 'boolean') {
-        const state = el('p', setting.value === true ? '当前已开启' : '当前已关闭', 'meta');
-        row.append(label(setting.description, input), state); setting.stateText = state;
+        const state = el('p', '', 'meta');
+        setting.syncSwitchStatus = () => {
+          const saved = setting.value === true;
+          state.textContent = options.compactSwitches ? input.checked !== saved ? '未保存' : '' : saved ? '当前已开启' : '当前已关闭';
+        };
+        if (options.compactSwitches) {
+          state.setAttribute('role', 'status');
+          input.addEventListener('change', setting.syncSwitchStatus);
+        }
+        setting.syncSwitchStatus();
+        row.append(label(setting.description, input), state);
       } else if (options.fields) setting.currentValue = alignedSettingField(row, setting, input);
       else {
         row.append(label(`${setting.description}（留空不变）`, input));
@@ -1788,7 +1798,7 @@ async function settings(group = settingsGroup, view = settingsView) {
         if (!submitted && !(entry.setting.writeIds || []).some(id => updates.some(update => update.id === id))) continue;
         const value = submitted ? submitted.value : entry.read();
         if (['rss', 'enum', 'list'].includes(entry.setting.type)) entry.setting.sourceEntry.value = value;
-        if (entry.setting.type === 'boolean') { entry.setting.value = entry.input.checked; entry.setting.sourceEntry.value = entry.input.checked; if (entry.setting.stateText) entry.setting.stateText.textContent = entry.input.checked ? '当前已开启' : '当前已关闭'; }
+        if (entry.setting.type === 'boolean') { entry.setting.value = entry.input.checked; entry.setting.sourceEntry.value = entry.input.checked; entry.setting.syncSwitchStatus?.(); }
         else if (value !== undefined && entry.input.dataset?.replacement === 'true') { entry.setting.value = value; entry.setting.sourceEntry.value = value; entry.input.value = ''; if (entry.setting.currentValue) entry.setting.currentValue.textContent = settingNoteText(entry.setting); }
       }
       options.saved?.(committed);
@@ -1861,7 +1871,7 @@ async function settings(group = settingsGroup, view = settingsView) {
     const preferenceEntries = data.filter(entry => entry.id.startsWith('notification.')).map(entry => ({
       ...entry, description: preferenceLabels[entry.id] || entry.description,
     }));
-    appendSettingsControls(preferences, preferenceEntries, '通知偏好', '保存通知偏好');
+    appendSettingsControls(preferences, preferenceEntries, '通知偏好', '保存通知偏好', { compactSwitches: true });
     body.append(preferences);
     const { channels } = await api('/api/notifications');
     const names = { email: 'Email', qq: 'QQ', wechat: '微信', feishu: '飞书', wecom: '企业微信' };

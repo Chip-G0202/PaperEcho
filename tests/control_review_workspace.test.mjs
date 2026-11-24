@@ -1108,8 +1108,13 @@ test('notification UI saves event preferences separately and protects test in-fl
   await app.settings('connections', 'notifications');
   assert.equal(app.main.querySelectorAll('.notification-preferences').length, 1);
   assert.doesNotMatch(app.main.textContent, /Weekly 完成后发送邮件/);
+  const preferences = app.main.querySelector('.notification-preferences');
+  assert.doesNotMatch(preferences.textContent, /当前已开启|未保存/);
+  await preferences.querySelector('input').click();
+  assert.match(preferences.textContent, /未保存/);
   await byText(app.main, '保存通知偏好').click();
   assert.deepEqual(Array.from(calls[0][1].updates, (entry) => entry.id), ['notification.radar', 'notification.weekly']);
+  assert.match(preferences.textContent, /未保存/);
   app.main.replaceChildren(); await app.settings('connections', 'email');
   const modal = channelPanel(app, 'email');
   const host = modal.querySelectorAll('input').find((input) => input.type === 'text'); host.value = 'new.example.test';

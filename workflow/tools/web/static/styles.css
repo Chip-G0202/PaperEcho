@@ -64,7 +64,7 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 @media(max-width:760px){.focused-card{padding:18px}.focused-card h3,.paper-title{font-size:18px}.feedback-actions{grid-template-columns:repeat(2,minmax(0,1fr))}.rule-card .feedback-actions{grid-template-columns:1fr}.settings-section{padding:18px}.grade-evidence{padding:12px;gap:4px}.queue-receipt{padding:10px 12px}.runtime-path-options{grid-template-columns:1fr}.runtime-path-card{min-height:0}.runtime-path-panel,.runtime-shared-panel{padding:16px 0}.completion-actions{display:grid}.completion-actions button{width:100%}}
 .notification-preferences {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
   gap: 8px 16px;
   margin: 0 0 16px;
 }
@@ -779,7 +779,9 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .workbench-view #content .settings-editor .feature-toggle label { justify-content: flex-start; gap: 12px; }
 .workbench-view #content .notification-preferences { padding: 12px 18px; }
 .workbench-view #content :is(.channel-fields, .notification-preferences) label:has(input[role=switch]) { display: flex; align-items: center; gap: 8px; }
-.workbench-view #content .notification-preferences label { justify-content: space-between; max-width: 12rem; margin: 0; }
+.workbench-view #content .notification-preferences label { justify-content: space-between; margin: 0; }
+.notification-preferences .setting > .meta:empty { display: none; }
+.notification-preferences .setting > .meta { color: var(--warning); }
 .credential-field > .field-error { margin: 5px 0 0; font-weight: 600; }
 .source-help { margin: 0; }
 .source-help p { margin: 0 0 6px; }
