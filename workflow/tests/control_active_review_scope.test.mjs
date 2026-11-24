@@ -33,6 +33,23 @@ async function fixture(t) {
   return { root, reviewRoot, feedback, query, run, write };
 }
 
+test('review projection joins multiple identifiers once and rejects conflicting active matches', async (t) => {
+  const app = await fixture(t);
+  const admitted = { ...paper('admitted', false), pmid: '700001' };
+  const run = { runId: 'identity-review' };
+  app.query.latestWeeklyData = async () => ({ run, items: [admitted] });
+  const primary = { ...admitted, rule_grade: 'B' };
+  const active = [primary];
+  app.query.currentReviewScope = async () => ({ run, items: active });
+  const joined = await app.query.reviewData();
+  assert.equal(joined.items.length, 1);
+  assert.equal(joined.items[0]._activeManualItem.doi, admitted.doi);
+
+  active[0] = { ...primary, pmid: '' };
+  active.push({ ...paper('independent'), pmid: admitted.pmid });
+  await assert.rejects(app.query.reviewData(), /FEEDBACK_IDENTITY_AMBIGUOUS/);
+});
+
 test('current artifact and shared cache enrich historical Manual metadata without writing history', async (t) => {
   const app=await fixture(t);
   const old={...paper('display-history'),rule_grade:'D',llm_review_grade:'B',grade:'D',final_grade:'D',semantic_stage_status:'completed'};

@@ -192,17 +192,22 @@ export class ReviewQueryService {
       keys.forEach((key) => seen.add(key)); scopeItems.push(scoped);
     }
     const active = scopeItems.filter((item) => isActiveManualReview(item));
+    const activeByIdentity = new Map();
+    for (const item of active) {
+      for (const key of identityKeys(item)) activeByIdentity.set(key, item);
+    }
     const admittedKeys = new Set((weekly?.items || []).flatMap(identityKeys));
     const admittedReviews = new Set();
     const weeklyMembership = buildFinalReviewMembership(weekly?.items || []);
     const admittedMembership = new Set([...weeklyMembership.feedback, ...weeklyMembership.manual]);
     const weeklyItems = (weekly?.items || []).filter(item => admittedMembership.has(item)).map((item) => {
       const keys = identityKeys(item);
-      const matches = active.filter((entry) => identityKeys(entry).some((key) => keys.includes(key)));
-      if (matches.length > 1) throw new Error('FEEDBACK_IDENTITY_AMBIGUOUS');
-      if (!matches.length || admittedReviews.has(matches[0])) return item;
-      admittedReviews.add(matches[0]);
-      return { ...item, _activeManualItem: matches[0] };
+      const matches = new Set(keys.map((key) => activeByIdentity.get(key)).filter(Boolean));
+      if (matches.size > 1) throw new Error('FEEDBACK_IDENTITY_AMBIGUOUS');
+      const [match] = matches;
+      if (!match || admittedReviews.has(match)) return item;
+      admittedReviews.add(match);
+      return { ...item, _activeManualItem: match };
     });
     const held = active.filter((item) => !identityKeys(item).some((key) => admittedKeys.has(key))).map((item) => ({ ...item, _heldReview: item['写回状态'] !== '已写回', _activeManualItem: item }));
     return {
