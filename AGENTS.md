@@ -34,6 +34,21 @@ Cadence defaults:
 - If interval not reached and no force flag: skip full stages and emit skip report fields (`skipped_due_to_interval`, `next_eligible_run_at`)
 - Interval gate uses `Asia/Shanghai` 15:00 planned slot semantics; the 7-day comparison is based on planned slots, not actual start/end/Stage4 times.
 
+## PaperEcho 工作台 UI / UX / DX / AX 设计准则
+
+从第一性原理出发，以用户实际任务为起点，同时兼顾开发者与智能体的使用体验。
+
+1. **优先删减。** 移除无意义的标语、重复说明、次要标签、装饰性状态和冗余容器。
+2. **用布局表达含义。** 页面依赖大量提示才能理解时，先改善信息架构、视觉层级和操作路径。
+3. **同时评估 UX、DX 和 AX。** 用户应容易理解和操作。开发者应容易实现、维护和测试。智能体应能识别界面元素、定位目标、执行操作并核验结果。
+4. **保留必要信息。** 保留关键字段标签、校验错误、安全警告、不可逆操作确认，以及能影响用户决策的信息。
+5. **降低操作成本。** 减少无意义的点击、重复确认、过度折叠、冗余跳转和不必要的输入。
+6. **统一设计语言。** 保留品牌配色与 Logo，统一布局、字体、间距、组件、反馈和动效。
+7. **让动效传递信息。** 动效仅用于表达状态变化、空间关系和操作反馈，保持交互响应及时。
+8. **如实呈现工作流。** 界面状态必须与后台实际状态一致，准确呈现错误、缺项和失败。
+9. **优先解决共同根因。** 复用共享组件、数据契约和样式规范，在公共层处理共性问题。
+10. **保护已有正确行为。** 保留现有功能和安全边界。界面改动须通过必要的回归测试与真实交互验证。
+
 ## Capability Delegation and Existing Tool Boundary
 
 - Prefer existing capabilities first. If a capability already exists in plugins, skills, MCP servers, existing adapters, CLI/scripts, library functions, or documented workflow contracts, reuse that capability instead of re-implementing it.
