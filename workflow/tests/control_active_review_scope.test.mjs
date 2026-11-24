@@ -11,10 +11,10 @@ import { getWeeklyReviewEvidence, exportAllResearchOsXlsxWithNodeFallback } from
 import { readXlsxSheets } from '../tools/lib/review_workbook_reader.mjs';
 import { prepareStage4ExportSource } from '../tools/stage4/export_source_step.mjs';
 
-const paper = (index) => ({ title: `Synthetic mechanism review paper ${index}`, doi: `10.1234/scope-${index}`, grade: 'C', rule_grade: 'C', llm_review_grade: 'C', needs_human_review: true });
+const paper = (index, needsReview = true) => ({ title: `Synthetic mechanism review paper ${index}`, doi: `10.1234/scope-${index}`, grade: 'C', rule_grade: needsReview ? 'B' : 'C', llm_review_grade: 'C', needs_human_review: needsReview });
 const finalEligible = (item) => ({ ...item, pre_llm_skip_writeback: false, review_consensus_required: false });
 async function fixture(t) {
-  const base = fileURLToPath(new URL('./.control-test-tmp/', import.meta.url));
+  const base = fileURLToPath(new URL('../../tests/runs/control-review-scope/', import.meta.url));
   await fs.mkdir(base, { recursive: true });
   const root = await fs.mkdtemp(path.join(base, 'scope-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -39,7 +39,7 @@ test('current artifact and shared cache enrich historical Manual metadata withou
   await finalizePendingPaperReview({reviewRoot:app.reviewRoot,items:[old]});
   const history=await fs.readFile(pendingPaperReviewPath(app.reviewRoot),'utf8');
   const current={...old,source_platform:'rss',journal:'Latest Results',publicationTitle:'Current Artifact Journal',publication_date:'2026-10-04'};
-  const ordinary={...paper('display-feedback'),needs_human_review:false,source_platform:'rss',journal:'AAAS: Science Advances: Table of Contents',publicationTitle:'Science Advances',translated_title:'普通反馈中文标题'};
+  const ordinary={...paper('display-feedback',false),source_platform:'rss',journal:'AAAS: Science Advances: Table of Contents',publicationTitle:'Science Advances',translated_title:'普通反馈中文标题'};
   await app.run('display-current','2026-10-04T05:00:00Z',[current,ordinary],{weekly:true,report:{steps:{med_weekly_synthesis:{completed:true}}}});
   const pipeline=path.join(app.query.researchRoot,'pipeline/display-current');
   await app.write(path.join(pipeline,'desktop_daily_review_source.json'),{triaged:[ordinary]});
@@ -97,7 +97,7 @@ test('shared current-scope lifecycle retains 13 completed Manual items and Feedb
   const app=await fixture(t);
   const holds=Array.from({length:13},(_,index)=>({...paper(900+index),rule_grade:'D',llm_review_grade:'B',grade:'D',final_grade:'D',semantic_stage_status:'completed'}));
   await finalizePendingPaperReview({reviewRoot:app.reviewRoot,items:holds});
-  const ordinary={...paper(999),needs_human_review:false};
+  const ordinary=paper(999,false);
   const writeWeekly=async(id,at,items,admitted)=>{
     const run=await app.run(id,at,items,{weekly:true,report:{steps:{med_weekly_synthesis:{completed:true}}}});
     await app.write(path.join(app.query.pipeline(run),'desktop_daily_review_source.json'),{triaged:admitted});
@@ -125,7 +125,7 @@ test('shared current-scope lifecycle retains 13 completed Manual items and Feedb
   assert.equal((await app.query.pendingSummary()).manual,0);
   assert.equal((await app.query.pendingSummary()).normal,0);
   assert.equal(await fs.readFile(pendingPaperReviewPath(app.reviewRoot),'utf8'),pendingBefore);
-  const fresh=paper(1000),again={...holds[0]},normalNext={...paper(1001),needs_human_review:false};
+  const fresh=paper(1000),again={...holds[0]},normalNext=paper(1001,false);
   await writeWeekly('lifecycle-next','2026-10-02T05:00:00Z',[fresh,again,normalNext],[normalNext]);
   const nextPage=await app.query.weekly({limit:200});
   assert.equal(nextPage.items.filter(item=>item.reviewScopeBucket==='manual').length,2);
@@ -179,7 +179,7 @@ test('completed export and Control Center share qualified held Manual identities
   await finalizePendingPaperReview({ reviewRoot: app.reviewRoot, items: holds });
   holds.forEach((item,index)=>{ if(index<2)Object.assign(item,{rule_grade:'D',llm_review_grade:index?'B':'A',grade:'D',final_grade:'D'});else item.pre_llm_zotero_existing_duplicate=true; });
   const pendingBefore = await fs.readFile(pendingPaperReviewPath(app.reviewRoot), 'utf8');
-  const final = Array.from({ length: 49 }, (_, i) => ({ ...paper(100 + i), needs_human_review: i < 2 }));
+  const final = Array.from({ length: 49 }, (_, i) => paper(100 + i, i < 2));
   const run = await app.run('completed', '2026-10-01T05:00:00Z', [...holds, ...final], { weekly: true, report: { steps: { med_weekly_synthesis: { completed: true } } } });
   const pipeline = app.query.pipeline(run);
   const writeback = { writeback_items: final.map((item, i) => ({ ...item, itemKey: `KEY${i}` })) };
@@ -224,7 +224,7 @@ test('unfinished workflow admits current decidable holds independently of automa
     { ...paper(200), grade: 'D', final_grade: 'D' },
     { ...paper(201), llm_review_grade: 'D' },
     { ...paper(202), pre_llm_zotero_existing_duplicate: true, pre_llm_skip_writeback: true },
-    { ...paper(203), review_consensus_required: true, llm_review_grade: 'B' },
+    { ...paper(203), review_consensus_required: true },
     { title: 'Missing feedback identity', grade: 'C', rule_grade: 'C', llm_review_grade: 'C', needs_human_review: true },
   ];
   const inputBefore = JSON.stringify(items);
@@ -232,13 +232,13 @@ test('unfinished workflow admits current decidable holds independently of automa
   const pipeline = app.query.pipeline(run);
   const pendingBefore = await fs.readFile(pendingPaperReviewPath(app.reviewRoot), 'utf8');
   const artifactBefore = await fs.readFile(path.join(pipeline, 'triaged_items.json'), 'utf8');
-  const expected = [...historical.slice(60,62),...historical.slice(0,60),items[62],items[63],items[65]].map(item => item.doi);
+  const expected = [...historical.slice(0,62),items[62],items[65]].map(item => item.doi);
   const data = await app.query.reviewData();
   assert.equal(data.reviewScope.type, 'prospective_stage4');
   assert.deepEqual(data.scopeItems.map(item => item.doi), expected);
   assert.deepEqual((await app.query.weekly({limit:200})).items.map(item => item.doi), expected);
-  assert.equal((await app.query.pendingSummary()).manual, 65);
-  assert.equal((await app.query.status()).needsReview, 65);
+  assert.equal((await app.query.pendingSummary()).manual, 64);
+  assert.equal((await app.query.status()).needsReview, 64);
   const prospective = buildProspectiveStage4ExportSource(items);
   assert.deepEqual(prospective.filter(item => item.doi).map(item => item.doi), expected);
   assert.equal(JSON.stringify(items), inputBefore);
@@ -252,7 +252,7 @@ test('completed Stage4 requires normal writeback evidence while current held Man
   const app = await fixture(t);
   const run = await app.run('stage4', '2026-10-01T05:00:00Z', [paper(0)], { report: { steps: { stage4_export_audit: { stage4_export_status: 'success' } } } });
   const pipeline = app.query.pipeline(run);
-  const finalD = { ...paper(2), final_grade: 'D' };
+  const finalD = { ...paper(2,false), llm_review_grade: 'D', final_grade: 'D' };
   await app.write(path.join(pipeline, 'desktop_daily_review_source.json'), { triaged: [paper(1), finalD] });
   await app.write(path.join(pipeline, 'zotero_writeback_summary.json'), { writeback_items: [{ ...paper(1), itemKey: 'KEY1' }, { ...finalD, itemKey: 'KEY2' }] });
   const page = await app.query.weekly();
@@ -266,7 +266,7 @@ test('completed Stage4 requires normal writeback evidence while current held Man
 
 test('historical 7/20 projection mismatch shares identities, preserves rescue and canonical history after reload', async (t) => {
   const app=await fixture(t);
-  const normal=Array.from({length:20},(_,i)=>({...paper(300+i),rule_grade:i<13?'D':'C',llm_review_grade:'C',grade:'C',final_grade:'C',needs_human_review:false,'推荐等级':i<13?'D无关':'C领域相关'}));
+  const normal=Array.from({length:20},(_,i)=>({...paper(300+i,false),rule_grade:i<13?'D':'C',...(i<13?{manual_confirmed_grade:'C'}:{}),final_grade:'C','推荐等级':i<13?'D无关':'C领域相关'}));
   const manual={...paper(400),final_grade:'C'};
   const excluded={...paper(401),rule_grade:'D',llm_review_grade:'D',grade:'D',final_grade:'D',needs_human_review:false};
   const holds=['A','B'].map((g,i)=>({...paper(500+i),rule_grade:'D',llm_review_grade:g,grade:'D',final_grade:'D',pre_llm_skip_writeback:true}));
