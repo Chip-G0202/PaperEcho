@@ -25,9 +25,9 @@ result=$?
 case "$result" in
   0) exit 0 ;;
   2) message='需要 Node.js 18 或更高版本。请安装或配置所需运行环境。' ;;
-  3) message='8765 端口被其他程序或工作区占用，请先关闭对应程序。启动器不会强杀进程。' ;;
+  3) message='工作台端口被占用，请使用 PaperEcho.command 查看诊断。' ;;
   4) message='Control Center 未在规定时间内就绪，请检查环境与配置。' ;;
-  6) message='服务已就绪，但默认浏览器未能打开。请手动访问 http://127.0.0.1:8765。' ;;
+  6) message='服务已就绪，但默认浏览器未能打开。请使用 PaperEcho.command 查看本工作区的实际地址。' ;;
   *) message='启动失败，请检查 Node.js 18+、项目依赖和配置。可使用 PaperEcho.command 查看诊断信息。' ;;
 esac
 /usr/bin/osascript - "$message" <<'APPLESCRIPT'

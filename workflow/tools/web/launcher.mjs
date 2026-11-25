@@ -107,10 +107,14 @@ export async function launchControlCenter({ root = CONTROL_CENTER_ROOT, env = pr
     if (result.status !== 202) throw new Error('START_FAILED');
     return { status: 'stopping' };
   }
+  const openWorkspace = async (url) => {
+    try { await openBrowser(url); }
+    catch (cause) { throw Object.assign(new Error('BROWSER_FAILED', { cause }), { workspaceUrl: url }); }
+  };
   for (let attempt = 0; attempt < ports.length; attempt++) {
     if (!selected) throw new Error('PORT_OCCUPIED');
     const { url, port: selectedPort } = selected;
-    if (selected.status === 'same') { await openBrowser(url); return { status: 'reused', url }; }
+    if (selected.status === 'same') { await openWorkspace(url); return { status: 'reused', url }; }
     // OS port binding arbitrates concurrent launchers. A losing child exits;
     // no PID files, locks, unrelated process termination or daemon manager.
     const child = spawnImpl(process.execPath, [launcherPath, '--serve', '--port', String(selectedPort), ...argv], { cwd: startup.root, env: environmentForControlChild(env), detached: true, windowsHide: true, shell: false, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
@@ -132,7 +136,7 @@ export async function launchControlCenter({ root = CONTROL_CENTER_ROOT, env = pr
       selected = await discoverControlCenter(ports, instance, probe);
       continue;
     }
-    await openBrowser(url);
+    await openWorkspace(url);
     return { status: bound ? 'started' : 'reused', url };
   }
   throw new Error('PORT_OCCUPIED');
@@ -151,6 +155,11 @@ async function main() {
     return;
   }
   try { const result = await launchControlCenter({ argv, stop }); console.log(`PaperEcho: ${result.status}${result.url ? ` ${result.url}` : ''}`); }
-  catch (error) { const [code, text] = LAUNCH_ERRORS[error.message] || LAUNCH_ERRORS.START_FAILED; console.error(`PaperEcho 无法启动：${text}`); process.exitCode = code; }
+  catch (error) {
+    const [code, text] = LAUNCH_ERRORS[error.message] || LAUNCH_ERRORS.START_FAILED;
+    console.error(`PaperEcho 无法启动：${text}`);
+    if (code === LAUNCH_ERRORS.BROWSER_FAILED[0] && error.workspaceUrl) console.error(`工作台地址：${error.workspaceUrl}`);
+    process.exitCode = code;
+  }
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) await main();

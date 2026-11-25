@@ -109,6 +109,21 @@ test('deterministic discovery skips legitimate others and never skips foreign or
   await assert.rejects(launchControlCenter({ resolveStartup: async () => ({ root, context: {} }), probe: async () => 'other', spawnImpl: () => assert.fail('exhausted') }), /PORT_OCCUPIED/);
 });
 
+test('browser failure reports the actual workspace URL after opening an alternate port', async () => {
+  const root = repo;
+  const ports = controlCenterPorts(controlCenterInstance(root, {}));
+  const url = `http://127.0.0.1:${ports[1]}`;
+  await assert.rejects(launchControlCenter({
+    root,
+    resolveStartup: async () => ({ root, context: {} }),
+    probe: async candidate => candidate === url ? 'same' : 'other',
+    openBrowser: async candidate => {
+      assert.equal(candidate, url);
+      throw new Error('BROWSER_FAILED');
+    },
+  }), { message: 'BROWSER_FAILED', workspaceUrl: url });
+});
+
 test('a bind race with another legitimate workspace rediscoveries the next candidate', async () => {
   let spawned = 0; let occupied = false;
   const ports = controlCenterPorts(controlCenterInstance(repo));
@@ -189,6 +204,7 @@ test('Windows and macOS wrappers use their own path, fixed arguments and shared 
   assert.doesNotMatch(build, /Invoke-WebRequest|ExecutionPolicy|Start-BitsTransfer|winget/i);
   assert.match(cmd, /%~dp0/); assert.doesNotMatch(cmd, /%\*/); assert.match(cmd, /--stop/);
   assert.ok(mac.startsWith('#!/bin/sh\n')); assert.doesNotMatch(mac, /\r|C:\\|GaoChen/); assert.match(mac, /launcher\.mjs/); assert.match(mac, /command -v node/); assert.match(mac, /osascript/);
+  assert.doesNotMatch(mac, /8765/);
   assert.match(plist, /CFBundleExecutable<\/key><string>PaperEcho<\/string>/); assert.match(plist, /CFBundleIconFile<\/key><string>PaperEcho\.icns<\/string>/); assert.match(plist, /LSUIElement<\/key><true\/>/);
   assert.equal(ico.readUInt16LE(0), 0); assert.equal(ico.readUInt16LE(2), 1); assert.equal(ico.readUInt16LE(4), 7); assert.deepEqual([...Array(7)].map((_, index) => ico[6 + index * 16] || 256), [16, 24, 32, 48, 64, 128, 256]);
   assert.equal(icns.subarray(0, 4).toString('ascii'), 'icns'); assert.equal(icns.readUInt32BE(4), icns.length); assert.deepEqual(icns, bundledIcns); for (const type of ['icp4', 'icp5', 'icp6', 'ic07', 'ic08', 'ic09', 'ic10']) assert.ok(icns.includes(Buffer.from(type)));
