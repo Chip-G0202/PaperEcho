@@ -33,7 +33,7 @@ async function owner(folder) {
   const file=path.join(folder,'owner.json');
   try{const s=await fs.lstat(file);if(!s.isFile()||s.isSymbolicLink()||s.nlink!==1||s.size>2048)throw Error('WORKBENCH_PRIVATE_PATH_REQUIRED');return JSON.parse(await fs.readFile(file,'utf8'))}catch(e){if(e.code==='ENOENT')return null;throw e}
 }
-export async function runQuiet({ stop=false, env=process.env, openBrowser, onReady=()=>{} }={}) {
+export async function runQuiet({ stop=false, env=process.env, port, openBrowser, onReady=()=>{} }={}) {
   const { browserEnvironment,startBrowserWorkbench }=await import('./start.mjs');
   const selected=await browserEnvironment({env});
   // This dedicated GUI process also hosts legacy configuration readers.
@@ -54,7 +54,7 @@ export async function runQuiet({ stop=false, env=process.env, openBrowser, onRea
     await fs.writeFile(path.join(folder,'stop-'+record.nonce),record.nonce,{flag:'wx',mode:0o600}).catch(e=>{if(e.code!=='EEXIST')throw e});
     return {stopping:true};
   }
-  const result=await startBrowserWorkbench({env,openBrowser:true,openBrowserImpl:openBrowser || (async url=>{
+  const result=await startBrowserWorkbench({env,port,openBrowser:true,openBrowserImpl:openBrowser || (async url=>{
     const target=new URL(url);if(target.protocol!=='http:'||target.hostname!=='127.0.0.1'||target.pathname!=='/'||target.search||target.hash)throw Error('BROWSER_FAILED');
     if(process.platform==='darwin')await execute('/usr/bin/open',[target.origin+'/#home']);
     else if(process.platform==='win32')await execute(path.join(env.SystemRoot||'C:\\Windows','System32/rundll32.exe'),['url.dll,FileProtocolHandler',target.origin+'/#home']);

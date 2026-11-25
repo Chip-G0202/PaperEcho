@@ -60,10 +60,10 @@ test('stop refuses a service without a launcher ownership record', { skip: proce
   try {
     const { startBrowserWorkbench } = await import('../../desktop/browser-workbench/start.mjs');
     const { runQuiet } = await import('../../desktop/browser-workbench/quiet-workbench.mjs');
-    service = await startBrowserWorkbench({ env });
+    service = await startBrowserWorkbench({ env, port: 0 });
     assert.equal(service.owned, true);
     let reused = false;
-    await runQuiet({ env, openBrowser: async () => {}, onReady: state => { reused = state.reused; } });
+    await runQuiet({ env, port: service.server.address().port, openBrowser: async () => {}, onReady: state => { reused = state.reused; } });
     assert.equal(reused, true);
     await assert.rejects(runQuiet({ env, stop: true }), /WORKBENCH_NOT_OWNED/);
     const ready = await fetch(service.url + '/api/ready');
