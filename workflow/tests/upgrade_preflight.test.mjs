@@ -130,7 +130,16 @@ test('CLI is exclusive, uses protected stdin for Verify and reports a plan rathe
   let output = ''; const stdout = { write: v => output += v };
   const before = await upgradeFileHashes(f.root);
   const code = await main([...args, '--verified-backup', f.backup, '--password-stdin'], { env: f.hostEnv, stdout, stderr: { write() {} }, stdin: Readable.from([upgradePassword()]), runtimeLog: { write: () => assert.fail('no logs') } });
-  assert.equal(code, 0, output); assert.equal(JSON.parse(output).executionAllowed, false); assert.deepEqual(await upgradeFileHashes(f.root), before);
+  const report = JSON.parse(output);
+  if (process.platform === 'win32') {
+    assert.equal(code, 0, output);
+    assert.equal(status(report, 'filesystem.volume'), 'PASS');
+  } else {
+    assert.equal(code, 3, output);
+    assert.equal(report.status, 'UNKNOWN');
+    assert.deepEqual(report.checks.filter(check => check.status !== 'PASS'), [{ checkId: 'filesystem.volume', status: 'UNKNOWN' }]);
+  }
+  assert.equal(report.executionAllowed, false); assert.deepEqual(await upgradeFileHashes(f.root), before);
   output = ''; assert.equal(await main([...args, '--run'], { env: f.hostEnv, stdout }), 3); assert.doesNotMatch(output, /plan|dummy-|old-data/);
 });
 test('new readonly owner has no migration/restore execution or external service/OS registration calls', async () => {
