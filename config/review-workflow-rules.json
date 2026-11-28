@@ -16,121 +16,37 @@
       "other": "other"
     },
     "research_focus": {
-      "primary_question": "__YOUR_RESEARCH_TOPIC__",
-      "preferred_evidence": [
-        "example study design"
-      ],
-      "core_exposure_terms": [
-        "example exposure"
-      ],
-      "core_biology_terms": [
-        "example biological context"
-      ],
-      "mechanism_terms": [
-        "example mechanism"
-      ]
+      "primary_question": "",
+      "preferred_evidence": [],
+      "core_exposure_terms": [],
+      "core_biology_terms": [],
+      "mechanism_terms": []
     },
     "priority_rules": {
-      "strongly_prioritize": [
-        "Example evidence directly addresses the configured research topic."
-      ],
-      "downgrade": [
-        "Example evidence is only indirectly related to the configured topic."
-      ],
-      "strict_exclude": [
-        "Example record is outside the configured screening criteria."
-      ]
+      "strongly_prioritize": [],
+      "downgrade": [],
+      "strict_exclude": []
     },
     "grading_rules": {
       "A": {
-        "definition": "Example A grading definition.",
-        "required_features": [
-          "example required feature"
-        ],
-        "typical_cases": [
-          "example grading case"
-        ],
-        "action": "优先精读，进入重点文献库，必要时提取机制图、模型、关键通路和可复现实验设计。"
+        "action": "优先阅读"
       },
       "B": {
-        "definition": "Example B grading definition.",
-        "typical_cases": [
-          "example grading case"
-        ],
-        "action": "保留，作为专题背景、机制推断、方法借鉴或综述材料。"
+        "action": "纳入阅读"
       },
       "C": {
-        "definition": "Example C grading definition.",
-        "typical_cases": [
-          "example grading case"
-        ],
-        "action": "低优先级保留，仅在写背景、扩展综述或追踪边界主题时查看。"
+        "action": "拓展参考"
       },
       "D": {
-        "definition": "Example D grading definition.",
-        "typical_cases": [
-          "example grading case"
-        ],
-        "action": "不进入阅读队列，仅保留审计记录。"
+        "action": "暂不推荐，保留审计依据"
       }
     },
-    "decision_process": [
-      "第一步：先检查用户配置的 strict_exclude；明确命中且缺少例外条件时标为 D。",
-      "第二步：判断是否命中用户配置的核心主题与检索范围。",
-      "第三步：判断是否命中用户配置的对象、上下文和机制术语。",
-      "第四步：判断证据深度和研究设计；优先级完全由用户配置的标准决定。",
-      "第五步：同时具备核心主题、目标上下文和所需证据的，优先标为 A。",
-      "第六步：只命中部分核心方向，但能支持专题背景、机制推断、方法借鉴或相邻假设的，标为 B。",
-      "第七步：仅有宽泛领域相关性、机制深度弱或可迁移性不明确的，标为 C。",
-      "第八步：若不确定，优先降一级，并在 uncertainty 和 missing_or_weak_scope 中说明原因。"
-    ],
     "keyword_policy": {
-      "principle": "关键词只作为辅助证据，不直接决定等级。不能因为命中多个关键词就自动升为 A；也不能因为缺少某个关键词就自动降为 D。",
-      "positive_keyword_groups": {
-        "exposure": [
-          "example exposure"
-        ],
-        "biology": [
-          "example biological context"
-        ],
-        "mechanism": [
-          "example mechanism"
-        ]
-      },
-      "negative_keywords": [
-        "example exclusion term"
-      ],
-      "negative_keyword_handling": "Treat exclusions as configurable examples and apply them conservatively."
+      "principle": "词表命中提供证据。未命中时保留未知。",
+      "positive_keyword_groups": {},
+      "negative_keywords": []
     },
-    "uncertain_boundaries": [
-      "Example boundary requiring manual review."
-    ],
-    "reason_format": {
-      "required_fields": [
-        "grade",
-        "matched_scope",
-        "missing_or_weak_scope",
-        "evidence_type",
-        "grade_reason",
-        "uncertainty"
-      ],
-      "field_definitions": {
-        "grade": "A/B/C/D 分级结果。",
-        "matched_scope": "命中的用户配置范围，例如主题、上下文、方法或证据类型。",
-        "missing_or_weak_scope": "缺失或较弱的用户配置条件。",
-        "evidence_type": "证据类型，例如 animal study、in vitro、mechanism、omics with validation、cohort、clinical、engineering、environmental analysis。",
-        "grade_reason": "一句话说明为什么给出该等级。",
-        "uncertainty": "低/中/高。不确定时说明边界原因。"
-      },
-      "example": {
-        "grade": "B",
-        "matched_scope": "example matched scope",
-        "missing_or_weak_scope": "example weak scope",
-        "evidence_type": "example study design",
-        "grade_reason": "example grading rationale",
-        "uncertainty": "example uncertainty"
-      }
-    },
+    "uncertain_boundaries": [],
     "journal_quality_filter": {
       "enabled": true,
       "apply_to_sources": [
@@ -162,7 +78,9 @@
         "Retraction:",
         "Withdrawn:"
       ]
-    }
+    },
+    "relevance_rules": [],
+    "strict_exclusions": []
   },
   "llm_review": {
     "enabled": true,

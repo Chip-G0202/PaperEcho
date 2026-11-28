@@ -1,3 +1,4 @@
+import { RATING_STANDARD_VERSION } from "../lib/grade_primitives.mjs";
 import { classifyLiterature, projectLiteratureClassification } from './semantic_grade_synthesis.mjs';
 import { hashInput } from "../lib/llm_json_support.mjs";
 import {
@@ -126,7 +127,11 @@ export function classificationContextComplete(context = {}) {
 
 export function buildClassificationFingerprintRecord(item = {}, context = {}) {
   const canonicalIdentity = getLiteratureIdentityKeys(item)[0] || "";
-  const metadataHash = hashInput(classificationMetadata(item));
+  const current = item.rating_standard_version === RATING_STANDARD_VERSION;
+  const metadataHash = hashInput(current ? {
+    ...classificationMetadata(item), exactTitle: item.title, exactAbstract: item.abstract || item.abstractText || item.abstractNote,
+    exactPublicationTypes: item.publication_types || item.publication_type,
+  } : classificationMetadata(item));
   const parts = {
     schemaVersion: CLASSIFICATION_FINGERPRINT_SCHEMA_VERSION,
     canonicalIdentity,
@@ -139,15 +144,17 @@ export function buildClassificationFingerprintRecord(item = {}, context = {}) {
     classifierCodeVersion: context.classifierCodeVersion || "",
     classifierSchemaVersion: context.classifierSchemaVersion || "",
     modelParametersHash: context.modelParametersHash || "",
-    ruleGrade: grade(item.rule_grade || item.ruleGrade || item.grade),
+    ruleGrade: grade(current ? item.rule_grade : item.rule_grade || item.ruleGrade || item.grade),
   };
-  const complete = Boolean(canonicalIdentity && parts.ruleGrade && classificationContextComplete(context));
+  const complete = Boolean(canonicalIdentity && (current || parts.ruleGrade) && classificationContextComplete(context));
   return { fingerprint: hashInput(parts), parts, complete };
 }
 
 export function buildClassificationSnapshot(item = {}) {
   return {
-    ruleGrade: grade(item.rule_grade || item.ruleGrade || item.grade),
+    ...(item.rating_standard_version === RATING_STANDARD_VERSION
+      ? { ratingStandardVersion: item.rating_standard_version, llmReview: item.llm_review, semanticStatus: item.semantic_stage_status } : {}),
+    ruleGrade: grade(item.rating_standard_version === RATING_STANDARD_VERSION ? item.rule_grade : item.rule_grade || item.ruleGrade || item.grade),
     llmGrade: grade(item.llm_review_grade || item.llmGrade || item.semantic_grade),
     finalGrade: grade(item.final_grade || item.finalGrade || item.grade),
     semanticReason: clean(item.semantic_reason),
@@ -159,12 +166,18 @@ export function buildClassificationSnapshot(item = {}) {
 }
 
 export function classificationSnapshotComplete(snapshot = {}) {
+  if (snapshot.ratingStandardVersion === RATING_STANDARD_VERSION)
+    return Boolean(snapshot.semanticStatus === 'completed' && snapshot.llmReview?.status === 'graded' && grade(snapshot.llmGrade));
   return Boolean(grade(snapshot.ruleGrade) && grade(snapshot.llmGrade) && grade(snapshot.finalGrade));
 }
 
 export function applyClassificationSnapshot(item, snapshot = {}) {
   if (classifyLiterature(item).classificationReason === 'canonical_manual') return Object.assign(item, projectLiteratureClassification(item));
   item.rule_grade = grade(snapshot.ruleGrade);
+  if (snapshot.ratingStandardVersion === RATING_STANDARD_VERSION) {
+    item.llm_review = snapshot.llmReview;
+    item.semantic_stage_status = snapshot.semanticStatus;
+  }
   item.llm_review_grade = grade(snapshot.llmGrade);
   item.semantic_grade = grade(snapshot.llmGrade);
   item.final_grade = grade(snapshot.finalGrade);
@@ -178,5 +191,5 @@ export function applyClassificationSnapshot(item, snapshot = {}) {
 
 export function hasReliableLlmClassification(item = {}) {
   return Boolean(grade(item.llm_review_grade || item.semantic_grade))
-    && new Set(["llm_title_review", "llm_title_review_grade"]).has(clean(item.semantic_source));
+    && new Set(["llm_title_review", "llm_title_review_grade", "llm_research_review"]).has(clean(item.semantic_source));
 }

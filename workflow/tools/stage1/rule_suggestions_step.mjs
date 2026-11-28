@@ -8,6 +8,7 @@ import {
   readScreeningStandardsFile,
   syncScreeningStandardsDocx,
 } from "./screening_standards_file.mjs";
+import { generateUnifiedPendingRuleSuggestions } from "../lib/unified_pending_rule_suggestions.mjs";
 import { loadScreeningStandards } from "./screening_standards_parser.mjs";
 
 /**
@@ -28,6 +29,8 @@ export async function runRuleSuggestionStep({
   startedAt,
   feedbackLearning,
   manualStandardEvaluation,
+  generateLegacyDomainSuggestions = true,
+  llmPreferenceCandidates = [],
 }) {
   const suggestionsLogPath = ruleSuggestionsLogPath(reviewRoot);
   let ruleSuggestionsReport = {
@@ -49,18 +52,18 @@ export async function runRuleSuggestionStep({
   try {
     const feedbackSignals = feedbackLearning?.signals || [];
     const feedbackSource = feedbackLearning?.path || "";
-    const existingSuggestionsLog = await loadRuleSuggestionsLog(suggestionsLogPath);
+    let existingSuggestionsLog = await loadRuleSuggestionsLog(suggestionsLogPath);
     const screeningStandardsParsed = loadScreeningStandards(reviewRoot);
     const standardsContent = screeningStandardsParsed?.content || (await readScreeningStandardsFile(reviewRoot)).content;
 
-    const { suggestions: newSuggestions } = generateRuleSuggestionsFromFeedback({
+    const { suggestions: newSuggestions } = generateLegacyDomainSuggestions ? generateRuleSuggestionsFromFeedback({
       feedbackSignals,
       feedbackSource,
       standardsContent,
       screeningStandards: screeningStandardsParsed,
       existingSuggestionsLog,
       generatedAt: startedAt,
-    });
+    }) : { suggestions: [] };
 
     const dedupedNewSuggestions = newSuggestions.filter((s) => {
       const hash = s.suggestion_hash;
@@ -68,6 +71,12 @@ export async function runRuleSuggestionStep({
     });
 
     for (const s of dedupedNewSuggestions) existingSuggestionsLog.suggestions.push(s);
+    const proposed = generateUnifiedPendingRuleSuggestions({
+      existingSuggestionsLog,
+      llmPreferenceCandidates: llmPreferenceCandidates.map(item => ({ ...item, status: "pending", requires_human_approval: true })),
+      generatedAt: startedAt,
+    });
+    existingSuggestionsLog = proposed.log;
     await writeRuleSuggestionsLog(suggestionsLogPath, existingSuggestionsLog);
 
     // Sync docx again to include newly generated suggestions in the Pending Rule Suggestions table
@@ -96,7 +105,7 @@ export async function runRuleSuggestionStep({
 
     await fs.writeFile(path.join(pipeDir, "standards_rule_suggestions.json"), JSON.stringify({
       suggestions: allSuggestions,
-      new_suggestions: dedupedNewSuggestions,
+      new_suggestions: [...dedupedNewSuggestions, ...proposed.added],
       log_path: suggestionsLogPath,
       generated_at: startedAt,
     }, null, 2), "utf8");

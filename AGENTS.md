@@ -539,14 +539,10 @@ node workflow/tools/stage0/check_zotero_backend_ready.mjs
 
 ## Semantic Review Eligibility
 
-- Semantic review (`rule_grade → semantic_grade → final_grade`) only processes **B** and **C** items.
-- **A** items are not reviewed (already highest grade, no upgrade path).
-- **D** items are not reviewed, including those with `flags.uncertain=true`.
-- The eligibility check is: `ruleGrade === "B" || ruleGrade === "C"`.
-- 周报 and human review still operate on all ABC items; D items are excluded from daily review as before.
-- 合并任何已有的有效 A/B/C/D 评级对时（不改变上游评级范围）：语义D自动最终D、无人工任务；A/A、B/B、C/C自动确认；其余非D分歧保留规则等级并进入人工复核。
-- 人工确认/锁定结果优先；独立 `review_required` 强制条件保持既有阻塞。`needs_human_review` 与 LLM同名标志是派生状态，不能覆盖完整一致评级或自动D；缺失、无效及失败评级不得伪装为一致。
-- 缓存与旧记录通过统一只读投影重算派生状态，不批量改写真实历史。尚未入库的旧挂起文献需正常授权重跑，不能假装已写回或直接授予反馈资格。
+- 新运行的通用 A/B/C/D 定义以 `workflow/tools/lib/grade_primitives.mjs` 为准。确定性规则、语义与融合共用同一有效规则快照。未命中或缺有效规则保留未知。
+- 新契约下有效同级自动确认、有效分歧复核，普通规则 D 或语义 D 均无单方否决。证据充分时允许规则未知、语义单独判定。主动关闭 AI 可采用可靠的独立规则评级。技术失败按条记录，保留成功证据。
+- 人工决定优先保护，严格排除、质量与其他独立交付门禁保持有效。暂定值单独记录，无真实自动评级时保留空值。
+- 无新契约版本的历史记录沿用历史分流。禁止批量重算或改写历史、伪造写回或直接授予反馈资格。Radar 的紧急通知仍需规则与语义双 A。
 
 ## 脚本入口与验证约定
 

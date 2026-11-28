@@ -1,6 +1,6 @@
 import { emitRunProgress, finishRunPhase } from '../lib/control_run_progress.mjs';
 import { writeAtomicJson } from "../lib/atomic_json.mjs";
-import { loadPubMedPmcSearchConfig, loadWorkflowRules } from "../lib/literature_config.mjs";
+import { loadPubMedPmcSearchConfig } from "../lib/literature_config.mjs";
 import { resolveLlmRuntime } from "../lib/llm_json_support.mjs";
 // Internal stage notice:
 // This script implements the current Stage 1 / primary pipeline logic.
@@ -17,7 +17,9 @@ import { buildStage1TriageSummary } from "./triage_summary.mjs";
 import { writeStage1CompletedArtifacts } from "./artifact_writer.mjs";
 import { LABELS, TRIAGE_VERSION } from "../lib/grade_primitives.mjs";
 import { classifyItem } from "./rule_classifier.mjs";
-import { loadScreeningStandards } from "./screening_standards_parser.mjs";
+import { classifyLiterature, projectLiteratureClassification } from "./semantic_grade_synthesis.mjs";
+import { readCanonicalFeedback } from "../lib/control_feedback_service.mjs";
+import { getLiteratureIdentityKeys } from "../lib/literature_identity.mjs";
 import { ensureZoteroBackendReady } from "../lib/ensure_zotero_backend_ready.mjs";
 import { checkPwshVersionGate } from "./pwsh_gate.mjs";
 import { buildRuntimeConfig, buildRuntimeSafetyConfig } from "../lib/runtime_config.mjs";
@@ -36,7 +38,7 @@ import { buildLlmReviewCandidates, gradeReviewPromptContractHash, resolveEligibl
 import { runSourceSelectionAndFetch } from "./source_selection_step.mjs";
 import { runPreferenceLearningPhase } from "./preference_learning_step.mjs";
 import { runFeedbackActionsAndWriteback } from "./feedback_actions_step.mjs";
-import { preparePendingPaperReview, attachPendingPaperReview, finalizePendingPaperReview } from "../lib/pending_paper_review.mjs";
+import { preparePendingPaperReview, attachPendingPaperReview, finalizePendingPaperReview, manualDecisionForRecord } from "../lib/pending_paper_review.mjs";
 import { enrichManualReviewTitles } from './manual_review_translation_step.mjs';
 import {
   finalizeRadarStage1,
@@ -46,7 +48,7 @@ import {
   radarRunArtifactDir,
 } from "./radar_step.mjs";
 import { buildClassificationContext } from "./classification_fingerprint.mjs";
-import { buildLlmRuleContextSummary } from "./llm_rule_context.mjs";
+import { loadRatingRuleSnapshot, loadRatingWorkflowRules } from "./llm_rule_context.mjs";
 import { getDefaultZoteroLibraryIndexPath } from "../lib/zotero_library_index_store.mjs";
 import { runWeeklyIntegrityMonitor } from "../integrity/main.mjs";
 import { excludeConfirmedRetractionsFromWeekly } from "../integrity/mutation_plan.mjs";
@@ -90,6 +92,7 @@ export async function runResearchOsPipeline({
   feedbackSource = "",
   skipZotero = null,
   zoteroBoundaries = {},
+  ratingSnapshot: suppliedRatingSnapshot = null,
 } = {}) {
   const totalStarted = Date.now();
   const runProfile = String(process.env.PAPERECHO_RUN_PROFILE || "standard").trim().toLowerCase();
@@ -200,14 +203,15 @@ export async function runResearchOsPipeline({
   const pubmedPmcConfig = loadPubMedPmcSearchConfig({ root: ROOT, now: new Date() });
   emitRunProgress('feedback_learning', 'running');
   const llmPreferenceStarted = Date.now();
-  const preferenceLearning = radarProfile ? radarPreferenceLearningPlaceholder() : await runPreferenceLearningPhase({
+  const learningRules = suppliedRatingSnapshot?.workflowRules || loadRatingWorkflowRules(ROOT);
+  const preferenceLearning = radarProfile || learningRules.invalid ? radarPreferenceLearningPlaceholder() : await runPreferenceLearningPhase({
     reviewRoot: REVIEW_ROOT,
     desktopRoot: DESKTOP_REVIEW_ROOT,
     researchRoot: RESEARCH_ROOT,
     root: ROOT,
     pipeDir,
     now,
-    workflowRules: loadWorkflowRules(),
+    workflowRules: learningRules,
     normalizedFeedbackRows,
     feedbackSource,
   });
@@ -410,23 +414,55 @@ export async function runResearchOsPipeline({
     duplicate_removed_count: dedupeResult.diagnostics.duplicate_removed_count,
   };
   finishRunPhase('dedupe', {}, Date.now()-dedupeStarted);
-  const triageStandards = loadScreeningStandards(REVIEW_ROOT);
-  report.triage_standards = {
-    path: triageStandards.path || "",
-    loaded: Boolean(triageStandards.loaded),
-    parsed: Boolean(triageStandards.parsed),
-    rules_count: (triageStandards.hard_excludes || []).length,
-    error: triageStandards.error || "",
-  };
-  if (!triageStandards.parsed) {
-    report.failures.push({ stage: "triage_standards", reason: "screening_standards_unavailable_using_fallback", fallback: "hardcoded_keywords_only" });
+  const ratingSnapshot = suppliedRatingSnapshot || await loadRatingRuleSnapshot({ root: ROOT, reviewRoot: REVIEW_ROOT });
+  report.triage_standards = ratingSnapshot.audit;
+  if (!ratingSnapshot.hasResearchIntent) report.failures.push({ stage: "triage_standards", reason: ratingSnapshot.configInvalid ? "rating_configuration_invalid" : "research_intent_missing" });
+  const humanDecisions = new Map();
+  if (!radarProfile) {
+    for (const entry of (await readCanonicalFeedback(REVIEW_ROOT)).history) {
+      if (entry.kind === 'manual_grade') humanDecisions.set(entry.identity, entry);
+    }
+  }
+  const confirmedByKey = new Map();
+  for (const entry of humanDecisions.values()) {
+    for (const key of entry.keys) {
+      if (key.startsWith('title:')) continue;
+      const previous = confirmedByKey.get(key);
+      confirmedByKey.set(key, previous === undefined || previous === entry ? entry : null);
+    }
   }
   emitRunProgress('rule_based_triage', 'running');
   const triageStarted = Date.now();
   let triagedAll = merged.map((it) => {
-    const scored = classifyItem(it, report.steps.feedback_learning || { hardPositiveTerms: [], hardNegativeTerms: [] }, triageStandards);
+    const scored = classifyItem(it, ratingSnapshot);
+    const keys = getLiteratureIdentityKeys(it);
+    if (it.pending_review_id) keys.push(`review:${it.pending_review_id}`);
+    const matches = new Set(keys.map(key => confirmedByKey.get(key)).filter(entry => entry !== undefined));
+    const priorDecision = matches.size === 1 ? [...matches][0] : null;
+    const confirmed = priorDecision ? manualDecisionForRecord({ id: it.pending_review_id || '', keys }, [priorDecision]) : '';
+    const automatic = confirmed && priorDecision?.automatic_rating?.standard_version === ratingSnapshot.standardVersion
+      ? priorDecision.automatic_rating : null;
     return {
       ...it,
+      rating_standard_version: ratingSnapshot.standardVersion,
+      rating_rules_fingerprint: ratingSnapshot.fingerprint,
+      rating_config_invalid: ratingSnapshot.configInvalid,
+      rule_grade: scored.grade,
+      automatic_grade: automatic?.grade || ((confirmed || it.manual_confirmed_grade) ? it.automatic_grade || "" : ""),
+      automatic_rating_rules_fingerprint: automatic?.rules_fingerprint
+        || ((confirmed || it.manual_confirmed_grade) ? it.automatic_rating_rules_fingerprint || "" : ""),
+      provisional_grade: "",
+      final_grade: (confirmed || it.manual_confirmed_grade) || "",
+      semantic_stage_status: "",
+      semantic_grade: "",
+      llm_review_grade: "",
+      llm_review: null,
+      semantic_reason: "",
+      semantic_source: "",
+      rule_status: scored.rule_status,
+      strict_exclusion_rule: scored.strict_exclusion_rule,
+      review_required: Boolean(it.review_required || scored.review_required || matches.has(null) || matches.size > 1),
+      ...(confirmed ? { manual_confirmed_grade: confirmed } : {}),
       grade: scored.grade,
       grade_label: scored.grade_label,
       grade_reason: scored.grade_reason,
@@ -459,22 +495,13 @@ export async function runResearchOsPipeline({
   report.steps.triage = { ok: true, triage_summary: stage1TriageSummary };
   const triageSummary = stage1TriageSummary;
 
-  const workflowRulesForQualityGate = loadWorkflowRules();
+  const workflowRulesForQualityGate = ratingSnapshot.workflowRules;
   const llmReviewConfig = { ...(workflowRulesForQualityGate?.config?.llm_review || {}) };
-  if (radarProfile) llmReviewConfig.eligible_rule_grades = ["A", "B", "C"];
-  else if (pendingPreparation) llmReviewConfig.eligible_rule_grades = ["A", "B", "C", "D"];
-  let classificationRuleContext = null;
-  try {
-    classificationRuleContext = await buildLlmRuleContextSummary({ root: ROOT, reviewRoot: REVIEW_ROOT });
-  } catch {
-    classificationRuleContext = null;
-  }
   const classificationContext = buildClassificationContext({
     workflowRules: workflowRulesForQualityGate,
-    screeningStandards: triageStandards,
-    feedbackLearning: report.steps.feedback_learning,
+    screeningStandards: ratingSnapshot.audit,
     promptHash: gradeReviewPromptContractHash(),
-    ruleContextHash: classificationRuleContext?.context_hash || "",
+    ruleContextHash: ratingSnapshot.fingerprint,
     runtime: llmRuntime,
     classifierCodeVersion: TRIAGE_VERSION,
   });
@@ -492,7 +519,7 @@ export async function runResearchOsPipeline({
     cachePath: path.join(RESEARCH_ROOT, "journal_quality_cache.json"),
   });
   finishRunPhase('journal_quality_gate', qualityGate.report, Date.now()-qualityGateStarted);
-  triagedAll = qualityGate.items;
+  triagedAll = [...qualityGate.items, ...(qualityGate.heldItems || [])];
   const weeklyReuse = weeklyRadarMergeEnabled
     ? applyWeeklyClassificationReuse(triagedAll, classificationContext)
     : { decisions: [], reusedCount: 0, regradeCount: 0 };
@@ -585,8 +612,17 @@ export async function runResearchOsPipeline({
     root: ROOT,
     reviewRoot: REVIEW_ROOT,
     mergedCount: merged.length,
-    ruleContextSummary: classificationRuleContext,
+    ratingSnapshot,
   });
+  for (const item of triagedAll) {
+    if (item.pre_llm_zotero_existing_duplicate && !item.semantic_stage_status) item.semantic_stage_status = 'existing_duplicate';
+    Object.assign(item, projectLiteratureClassification(item));
+  }
+  report.steps.rating_decisions = triagedAll.reduce((counts, item) => {
+    const reason = classifyLiterature(item).classificationReason;
+    counts[reason] = (counts[reason] || 0) + 1;
+    return counts;
+  }, {});
   if (pendingPreparation) {
     report.steps.pending_paper_review = {
       ...await finalizePendingPaperReview({ reviewRoot: REVIEW_ROOT, items: triagedAll }),
@@ -629,6 +665,8 @@ export async function runResearchOsPipeline({
     startedAt: report.started_at,
     feedbackLearning: report.steps.feedback_learning,
     manualStandardEvaluation: report.steps.manual_standard_evaluation,
+    generateLegacyDomainSuggestions: false,
+    llmPreferenceCandidates: preferenceLearning.llmPreferenceReport?.suggestion_candidates || [],
   });
   report.steps.standards_rule_suggestions = ruleSuggestionsReport;
 
@@ -685,7 +723,14 @@ export async function runResearchOsPipeline({
       pipeDir,
       now,
     });
-    if (integrityResult.updatedIndex) writebackReady = excludeConfirmedRetractionsFromWeekly(writebackReady, integrityResult.updatedIndex);
+    if (integrityResult.updatedIndex) {
+      writebackReady = excludeConfirmedRetractionsFromWeekly(writebackReady, integrityResult.updatedIndex);
+      const safe = new Set(excludeConfirmedRetractionsFromWeekly(triagedAll, integrityResult.updatedIndex));
+      for (const item of triagedAll) if (!safe.has(item)) {
+        item.integrity_status = "retraction";
+        Object.assign(item, projectLiteratureClassification(item));
+      }
+    }
   } catch (error) {
     integrityResult = { status: "degraded", reason: String(error?.message || error).slice(0, 200), checkedCount: 0, plan: [] };
   }

@@ -474,6 +474,7 @@ export async function runZoteroLiteratureFilter({
 
   if (research) artifacts.research_feedback = await research.safely('prepare', recoveryCoordinator.store);
   stages.push(await executeStage(stageDefs.stage1, runSameProcessStage, clock));
+  const ratingDegraded = stages.at(-1).data?.report?.rating_degraded === true;
   notificationHealthObservations = Array.isArray(stages.at(-1).data?.report?.notification_health_observations) ? stages.at(-1).data.report.notification_health_observations : [];
   if (stage1Only && stages.at(-1).exitCode === 0) {
     stages.push(skippedStage(stageDefs.zoteroBackendReady.name, stageDefs.zoteroBackendReady.scriptPath, "stage1_only_mode", clock));
@@ -858,12 +859,12 @@ export async function runZoteroLiteratureFilter({
     artifacts,
   });
   const report = buildOrchestratorReport({
-    status: finalStatus,
+    status: ratingDegraded && finalStatus === "completed" ? "completed_with_warnings" : finalStatus,
     runContext,
     finishedAt: iso(clock()),
     stages,
     artifacts,
-    extra: { startup, interval_gate_diagnostics: intervalGateDiagnostics, runtimeSafety, housekeeping },
+    extra: { startup, interval_gate_diagnostics: intervalGateDiagnostics, runtimeSafety, housekeeping, ...(ratingDegraded ? { rating_degraded: true } : {}) },
   });
   report.steps = { ...(report.steps || {}), stage5_notification: stage5Notification };
   await writeReport(report);

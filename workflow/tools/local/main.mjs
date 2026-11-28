@@ -314,7 +314,7 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
     businessSucceeded = true;
     if (recoveryCoordinator) await recoveryCoordinator.store.setRunStatus(recoveryCoordinator.store.ledger.operations.every((operation) => operation.status === "verified") ? "completed" : "incomplete");
     await writeTiming(timingPath, finalTimingReport);
-    return { ok: true, run_id: runId, output_root: options.outputRoot, imported: imported.items.length, import_errors: imported.errors, persistence, feedback_events_used: normalizedFeedbackRows.length, export_path: exported.exportAudit.actual_output_path, export_manifest: exportManifest, run_summary: runSummary, stage5_notification: stage5Notification, notification_health_observations: stage1Result.report?.notification_health_observations || [], housekeeping, timing_path: timingPath, timings: finalTimingReport };
+    return { ok: true, ...(stage1Result.report?.rating_degraded ? { status: "completed_with_warnings", rating_degraded: true } : {}), run_id: runId, output_root: options.outputRoot, imported: imported.items.length, import_errors: imported.errors, persistence, feedback_events_used: normalizedFeedbackRows.length, export_path: exported.exportAudit.actual_output_path, export_manifest: exportManifest, run_summary: runSummary, stage5_notification: stage5Notification, notification_health_observations: stage1Result.report?.notification_health_observations || [], housekeeping, timing_path: timingPath, timings: finalTimingReport };
   } catch (error) {
     businessError = error;
     if (recoveryCoordinator) await recoveryCoordinator.store.setRunStatus("failed").catch(() => {});
@@ -353,7 +353,7 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
       try {
         await finishRunGroup({
           manifestPath: runGroupManifestPath,
-          status: businessSucceeded ? "completed" : "failed",
+          status: businessSucceeded ? (stage1Result?.report?.rating_degraded ? "completed_with_warnings" : "completed") : "failed",
           finishedAt: new Date().toISOString(),
           artifacts: extraArtifacts,
           monthlyAggregationPending: false,

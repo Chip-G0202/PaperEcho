@@ -1,3 +1,4 @@
+import { RATING_STANDARD_VERSION } from "./grade_primitives.mjs";
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -15,6 +16,9 @@ const PAPER_FIELDS = [
   'semantic_scholar_id', 'corpus_id', 'publication_type', 'is_preprint',
   'rule_grade', 'llm_review_grade', 'final_grade', 'grade', 'grade_reason', 'semantic_reason',
   'semantic_grade', 'semantic_source', 'semantic_stage_status', 'review_required', 'reviewRequired', 'semantic_review',
+  'rating_standard_version', 'rating_rules_fingerprint', 'rating_status', 'rule_status',
+  'provisional_grade', 'automatic_grade', 'automatic_rating_rules_fingerprint', 'llm_review',
+  'strict_exclusion_rule', 'journal_quality_excluded', 'journal_quality_reason', 'integrity_status',
 ];
 
 export const pendingPaperReviewPath = (reviewRoot) => path.join(reviewRoot, 'pending_paper_review.json');
@@ -123,12 +127,13 @@ export async function finalizePendingPaperReview({ reviewRoot, items, now = new 
       item.needs_human_review = false;
       item.manual_review_state = confirmed === 'D' ? 'manual_d' : 'manual_abc';
       item.disagreement_type = '';
+      if (item.rating_standard_version === RATING_STANDARD_VERSION) Object.assign(item, projectLiteratureClassification(item));
       if (confirmed === 'D') item.pre_llm_skip_writeback = true;
       else if (!item.pre_llm_zotero_existing_duplicate) delete item.pre_llm_skip_writeback;
       continue;
     }
     Object.assign(item, projectLiteratureClassification(item));
-    const automaticD = classifyLiterature(item).reviewBucket === 'excluded';
+    const automaticD = classifyLiterature(item).reviewBucket === 'excluded' && !item.strict_exclusion_rule;
     const pending = classifyLiterature(item).needsHumanReview;
     // Persist only pending/excluded state, using the shared decision owner.
     item.review_consensus_required = false;

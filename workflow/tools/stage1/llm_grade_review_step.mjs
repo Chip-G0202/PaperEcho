@@ -44,6 +44,7 @@ export async function runLlmGradeReviewStep({
   reviewRoot,
   mergedCount,
   ruleContextSummary: providedRuleContextSummary = null,
+  ratingSnapshot = null,
 }) {
   const {
     effectiveMaxGradeReviewItems,
@@ -55,6 +56,7 @@ export async function runLlmGradeReviewStep({
   // ─── LLM Grade Review Pass ──────────────────────────────────────────
   const semanticGradingStarted = Date.now();
   for (const item of triagedAll) {
+    if (ratingSnapshot) continue;
     item.rule_grade = item.rule_grade || item.grade;
     if (!item.final_grade) item.final_grade = item.rule_grade || item.grade;
     if (item.semantic_grade) item.semantic_source = "llm_title_review_grade";
@@ -63,11 +65,11 @@ export async function runLlmGradeReviewStep({
   const llmRuleContextStarted = Date.now();
   let ruleContextSummary = providedRuleContextSummary;
   try {
-    ruleContextSummary ||= await buildLlmRuleContextSummary({ root, reviewRoot });
+    if (!ratingSnapshot) ruleContextSummary ||= await buildLlmRuleContextSummary({ root, reviewRoot });
     report.steps.llm_rule_context = {
       ok: true,
-      context_hash: ruleContextSummary.context_hash || "",
-      warnings: ruleContextSummary.warnings || [],
+      context_hash: ratingSnapshot?.fingerprint || ruleContextSummary?.context_hash || "",
+      warnings: ruleContextSummary?.warnings || [],
     };
   } catch (err) {
     report.steps.llm_rule_context = { ok: false, error: String(err?.message || err) };
@@ -95,6 +97,7 @@ export async function runLlmGradeReviewStep({
     config: llmReviewConfig,
     runtime: llmRuntime,
     ruleContextSummary,
+    ratingSnapshot,
     reviewInputDiagnostics: {
       pre_llm_zotero_duplicate_check_enabled: true,
       pre_llm_eligible_count: llmReviewCandidateCount,
@@ -105,6 +108,7 @@ export async function runLlmGradeReviewStep({
   });
 
   for (const item of triagedAll) {
+    if (ratingSnapshot) continue;
     item.rule_grade = item.rule_grade || item.grade;
     if (!item.final_grade) item.final_grade = item.rule_grade || item.grade;
     if (!item.semantic_grade) item.semantic_grade = "";
@@ -116,7 +120,7 @@ export async function runLlmGradeReviewStep({
   }
 
   recordTiming("llm_grade_review", llmGradeReviewStarted, {
-    method: "llm_title_grade_review",
+    method: ratingSnapshot ? "llm_research_review" : "llm_title_grade_review",
     ok: Boolean(llmGradeReport.ok),
     skipped: Boolean(llmGradeReport.skipped),
     max_grade_review_items: effectiveMaxGradeReviewItems,
@@ -150,13 +154,13 @@ export async function runLlmGradeReviewStep({
 
   const semanticGradingReport = {
     ...llmGradeReport,
-    method: "llm_title_grade_review",
-    compatibility_only: true,
-    compatibility_reason: "removed_llm_workflow",
+    method: ratingSnapshot ? "llm_research_review" : "llm_title_grade_review",
+    compatibility_only: !ratingSnapshot,
+    ...(ratingSnapshot ? {} : { compatibility_reason: "removed_llm_workflow" }),
     semantic_search_used: false,
     ollama_required: false,
     semantic_backend_used: false,
-    semantic_grade_source: "llm_title_review_grade",
+    semantic_grade_source: ratingSnapshot ? "llm_research_review" : "llm_title_review_grade",
     max_grade_review_items: effectiveMaxGradeReviewItems,
     max_grade_review_items_source: maxGradeReviewItemsSource,
     batch_size: effectiveGradeReviewBatchSize,
@@ -187,12 +191,12 @@ export async function runLlmGradeReviewStep({
 
   report.steps.semantic_grading = semanticGradingReport;
   recordTiming("semantic_grading", semanticGradingStarted, {
-    method: "llm_title_grade_review",
+    method: ratingSnapshot ? "llm_research_review" : "llm_title_grade_review",
     enabled: Boolean(semanticGradingReport.enabled),
     semantic_search_used: false,
     ollama_required: false,
     semantic_backend_used: false,
-    semantic_grade_source: "llm_title_review_grade",
+    semantic_grade_source: ratingSnapshot ? "llm_research_review" : "llm_title_review_grade",
     max_grade_review_items: effectiveMaxGradeReviewItems,
     max_grade_review_items_source: maxGradeReviewItemsSource,
     batch_size: effectiveGradeReviewBatchSize,
@@ -237,18 +241,25 @@ export async function runLlmGradeReviewStep({
     })(),
   };
 
+  const eligibleFailures = ["model_unconfigured", "research_intent_missing", "rating_configuration_invalid", "rules_budget_exceeded"];
+  const appliedCount = ratingSnapshot ? Number(llmGradeReport.items_with_semantic_grade || 0)
+    : Number(llmGradeReport.llm_review_grades?.length || llmGradeReport.items_reviewed || 0);
+  const degraded = Number(llmGradeReport.failed_batch_count || 0) > 0
+    || Boolean(ratingSnapshot && (Number(llmGradeReport.missing_grade_count || 0) > 0
+      || eligibleFailures.includes(llmGradeReport.skipped_reason)));
+  if (ratingSnapshot) report.rating_degraded = degraded;
   report.llm_review_execution_summary = buildLlmReviewExecutionSummary({
     candidateCount: llmReviewItems.length,
     enabled: Boolean(llmGradeReport?.enabled ?? true),
     triggered: Boolean(!llmGradeReport?.skipped && llmReviewItems.length > 0),
     reviewedCount: Number(llmGradeReport?.items_reviewed || 0),
-    succeededCount: Number(llmGradeReport?.llm_review_grades?.length || llmGradeReport?.items_reviewed || 0),
+    succeededCount: appliedCount,
     failedCount: Number(llmGradeReport?.failed_batch_count || 0),
     skippedReason: report.llm_review_candidate_summary.skip_reason || null,
     failureReasons: llmGradeReport?.failed_batch_details || [],
-    degraded: Boolean(llmGradeReport?.failed_batch_count > 0 && llmGradeReport?.items_reviewed > 0),
-    resultItemsCount: Number(llmGradeReport?.llm_review_grades?.length || 0),
-    outputAppliedCount: Number(llmGradeReport?.llm_review_grades?.length || 0),
+    degraded,
+    resultItemsCount: ratingSnapshot ? Number(llmGradeReport.items?.length || 0) : Number(llmGradeReport?.llm_review_grades?.length || 0),
+    outputAppliedCount: ratingSnapshot ? appliedCount : Number(llmGradeReport?.llm_review_grades?.length || 0),
   });
 
   report.llm_review_application_summary = buildLlmReviewApplicationSummary({

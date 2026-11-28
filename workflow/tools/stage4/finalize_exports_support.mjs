@@ -1,3 +1,4 @@
+import { RATING_STANDARD_VERSION } from "../lib/grade_primitives.mjs";
 import { resolveCachedTranslation } from "../lib/title_translation_support.mjs";
 import { classifyLiterature } from '../stage1/semantic_grade_synthesis.mjs';
 import { feedbackIdentity } from '../lib/control_feedback_service.mjs';
@@ -13,13 +14,13 @@ import {
 export function buildReviewProjectionContext(report = {}, options = {}) {
   const stage = report.steps?.llm_grade_review || report.steps?.semantic_grading;
   const failed = stage && (Number(stage.failed_batch_count || 0) > 0 || (stage.ok === false && stage.skipped !== true));
-  return { ...options, workflowValid: !report.skipped && report.profile !== 'radar' && report.runtime_profile !== 'radar', semanticStageStatus: failed ? 'failed' : stage?.skipped === true ? 'skipped' : stage?.ok === true ? 'completed' : undefined };
+  return { ...options, itemLevelRating: Boolean(stage?.rating_standard_version === RATING_STANDARD_VERSION || report.triage_standards?.standard_version === RATING_STANDARD_VERSION), workflowValid: !report.skipped && report.profile !== 'radar' && report.runtime_profile !== 'radar', semanticStageStatus: failed ? 'failed' : stage?.skipped === true ? 'skipped' : stage?.ok === true ? 'completed' : undefined };
 }
 
 // Current artifact selection belongs to the caller. A safety hold alone does
 // not grant reachability, and automatic writeback eligibility is not required.
 export function isManualReviewReachable(item, context = {}) {
-  if (context.workflowValid === false || context.semanticStageStatus === 'failed' || classifyLiterature(item, context).reviewBucket !== 'manual'
+  if (context.workflowValid === false || (!context.itemLevelRating && context.semanticStageStatus === 'failed') || classifyLiterature(item, context).reviewBucket !== 'manual'
     || (context.currentRunId && item.last_run_id !== context.currentRunId)
     || item.pre_llm_zotero_existing_duplicate === true) return false;
   let keys;
@@ -45,7 +46,7 @@ export function buildFinalReviewMembership(items = [], context = {}) {
     membership.manual.push(item);
   };
   for (const item of items) {
-    if (context.semanticStageStatus === 'failed') { membership.blocked.push(item); continue; }
+    if (!context.itemLevelRating && context.semanticStageStatus === 'failed') { membership.blocked.push(item); continue; }
     const decision = classifyLiterature(item, context);
     if (decision.reviewBucket === 'manual') addManual(item);
     else {
@@ -130,9 +131,9 @@ export function buildFinalExportPayload({
   const normalKeys = new Set(normalItems.flatMap(item => { try { return feedbackIdentity(item); } catch { return []; } }));
   const admittedManualKeys = new Set(membership.manual.flatMap(feedbackIdentity));
   const triaged = normalItems.filter(item => {
-    if (reviewContext.semanticStageStatus === 'failed') return false;
+    if (!reviewContext.itemLevelRating && reviewContext.semanticStageStatus === 'failed') return false;
     const bucket = classifyLiterature(item, reviewContext).reviewBucket;
-    if (bucket === 'excluded') return false;
+    if (bucket === 'excluded' || (item.rating_standard_version === RATING_STANDARD_VERSION && bucket === 'blocked')) return false;
     if (bucket !== 'manual') return true;
     try { return feedbackIdentity(item).some(key => admittedManualKeys.has(key)); } catch { return false; }
   });

@@ -160,8 +160,8 @@ export function buildLocalStage4ExportSource({ papers = [], runReport = {}, pref
     .map(paper => projectLiteratureClassification(paper, reviewContext))
     .filter(paper => paper.final_grade && paper.final_grade !== 'D');
   const membership = buildFinalReviewMembership(normalItems, reviewContext);
-  const admitted = new Set([...membership.feedback, ...membership.manual, ...membership.blocked]);
-  const triaged = reviewContext.semanticStageStatus === 'failed' ? [] : [...normalItems.filter(item => admitted.has(item)), ...membership.manual.filter(item => !normalItems.includes(item)).map(item => ({ ...item }))];
+  const admitted = new Set([...membership.feedback, ...membership.manual, ...membership.blocked.filter(item => !item.rating_standard_version)]);
+  const triaged = !reviewContext.itemLevelRating && reviewContext.semanticStageStatus === 'failed' ? [] : [...normalItems.filter(item => admitted.has(item)), ...membership.manual.filter(item => !normalItems.includes(item)).map(item => ({ ...item }))];
   for (const paper of triaged) {
     delete paper.itemKey;
     delete paper.item_key;

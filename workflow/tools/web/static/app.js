@@ -501,8 +501,8 @@ function paperHeading(card, item, { showGrade = true, compactGrade = false } = {
 function gradeEvidence(item, manual) {
   const grades = el('dl', undefined, 'grade-evidence grade-chain');
   const outcome = manual && !item.manualGrade ? '系统暂定' : '最终评级';
-  const finalGrade = (manual && item.manualGrade) || displayGrade(item);
-  const semantic = item.semanticGrade || { skipped: '未执行', failed: '评级失败', missing: '未返回有效评级' }[item.semanticStatus];
+  const finalGrade = (manual && (item.manualGrade || item.provisionalGrade)) || displayGrade(item);
+  const semantic = item.semanticGrade || { skipped: '未执行', disabled: '已关闭', model_unconfigured: '模型未配置', budget_exhausted: '未送评（预算不足）', insufficient: '文献证据不足', failed: '评级失败', missing: '未返回有效评级' }[item.semanticStatus];
   for (const [name, grade, tone] of [['规则评级', item.ruleGrade, 'rule'], ['语义评级', semantic, 'semantic'], [outcome, finalGrade, manual && !item.manualGrade ? 'provisional' : 'final']]) {
     const group = el('div', undefined, `grade-step grade-step-${tone}`);
     group.append(el('dt', name), el('dd', grade || '未提供', `grade-value grade-value-${tone}`)); grades.append(group);

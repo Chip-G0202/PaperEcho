@@ -14,7 +14,8 @@ export function parseScreeningStandards(markdown) {
     if (!line) continue;
     if (line.startsWith("## ")) {
       const heading = line.replace(/^##\s*/, "").trim();
-      if (heading.includes("优先关注")) currentSection = "positive";
+      if (/核心科学问题|核心研究问题|研究背景/.test(heading)) currentSection = "preamble";
+      else if (heading.includes("优先关注")) currentSection = "positive";
       else if (heading.includes("降权")) currentSection = "negative";
       else if (heading.includes("严格排除") || heading.includes("排除")) currentSection = "hard_exclude";
       else if (heading.includes("不确定")) currentSection = "uncertain";
@@ -23,7 +24,6 @@ export function parseScreeningStandards(markdown) {
       continue;
     }
     if (line.startsWith("# ")) {
-      if (currentSection === "preamble") currentSection = "title";
       continue;
     }
     if (line === "---") continue;

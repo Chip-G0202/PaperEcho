@@ -1,3 +1,4 @@
+import { RATING_STANDARD_VERSION } from "./grade_primitives.mjs";
 import { classifyLiterature } from '../stage1/semantic_grade_synthesis.mjs';
 import { LABELS } from "./grade_primitives.mjs";
 import { resolveCachedTranslation } from "./title_translation_support.mjs";
@@ -56,6 +57,10 @@ export function resolveVerifiedWritebackItems(writebackSummary) {
 
 export function isWritebackEligibleItem(item) {
   const decision = classifyLiterature(item || {});
+  if (item?.rating_standard_version === RATING_STANDARD_VERSION) {
+    return decision.reviewBucket === "feedback" && /^[ABC]$/.test(decision.finalGrade)
+      && item.pre_llm_skip_writeback !== true && item.pre_llm_zotero_existing_duplicate !== true;
+  }
   return Boolean(item && !["manual", "excluded"].includes(decision.reviewBucket) && item.grade && item.grade !== "D" && item.final_grade !== "D"
     && item.semantic_stage_status !== 'failed' && item.semantic_source !== 'llm_title_review_failed'
     && item.pre_llm_skip_writeback !== true

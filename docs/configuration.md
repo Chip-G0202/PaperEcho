@@ -590,3 +590,12 @@ Web 的 API v3、读取 page size 100、写入 batch 50、timeout 30 秒、默�
 8. 单纯应用个人配置不 stage、不 commit。文档/模板维护任务才可在通过验证后提交非个人文件。
 
 统一 AI 服务的非敏感参数保存在现有 translation owner 的 `shared_service`，既有字段不删除。首次读取优先历史学习服务及其 Key；仅在服务匹配时复用唯一旧 Key，读取不写回，后续共享保存不被迁移覆盖。新 Key 仍由 SecretService 保存并绑定服务身份，改换服务不会自动发送旧 Key。`ai_capabilities.cjs` 同时约束 UI 与请求：思考模式、采样字段按模型及 API 版本判定；Anthropic 默认保持 `2023-06-01`，不自动升级。主动连接测试单次、8 秒、无重试；只有有效输出及正常完成原因才算模型可调用。新配置等级复审默认开启，显式关闭状态保留；已有基础配置不因环境检查失败重复进入首次向导。
+
+## 科研阅读评级
+
+`screening_standards.md` 保存当前研究意图，canonical `review` 节保存机器条件，未使用统一配置时沿用 `review-workflow-rules.json`。同次运行用共享快照，报告记录评级版本、配置状态和指纹。修改规则后在下一次运行生效。
+
+- `triage.relevance_rules` 可用 `{ "id": "writing-feedback", "grade": "B", "all_of": [["反馈时机", "feedback timing"], ["论证质量"]] }`。每组至少命中一个词，至少两组具有不同命中词。旧有效 `research_focus` 词表仍可读取。占位词不参与判级。
+- `triage.strict_exclusions` 可用 `{ "id": "meeting-agenda", "enabled": true, "sources": ["crossref"], "publication_types": ["meeting agenda"], "except_terms": ["完整研究结果"] }`。按来源与结构化类型匹配，有例外但证据不足时进入核对。
+- `llm_review.uncertain_review_limit` 控制一次运行内普通 D 和未知的送评额度，默认 20，并受总送评上限约束。超出额度会记录未送评原因。
+- 期刊门禁保留已有过滤设置。显式设置 `triage.journal_quality_filter.mode: "advisory"` 可把影响因子、分区判断降为提示。已有预印本和文献通知类型过滤开关分别生效。

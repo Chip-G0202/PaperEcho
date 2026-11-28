@@ -1,3 +1,4 @@
+import { RATING_STANDARD_VERSION } from "./grade_primitives.mjs";
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -46,7 +47,7 @@ export function currentPaperFeedback(state) {
   return [...current.values()];
 }
 export function canonicalFeedbackActionRows(state, reviewRoot) {
-  return currentPaperFeedback(state).map((entry) => {
+  return currentPaperFeedback(state).filter(entry => entry.feedback).map((entry) => {
     const value = (kind) => entry.keys.find((key) => key.startsWith(`${kind}:`))?.slice(kind.length + 1) || '';
     return {
       feedback_source: canonicalFeedbackPath(reviewRoot), row_number: entry.revision,
@@ -83,15 +84,24 @@ export class FeedbackService {
       for (const input of inputs) {
     if (!['paper_feedback', 'manual_grade'].includes(input.kind)) throw new Error('FEEDBACK_KIND_INVALID');
     const keys = feedbackIdentity(input.paper);
-    const originalFinalGrade = String(input.paper?.final_grade || input.paper?.finalGrade || input.paper?.grade || '').trim().charAt(0).toUpperCase();
-    const manualGrade = input.kind === 'manual_grade' ? String(input.manualGrade || '').trim().toUpperCase() : '';
-    const derivedFeedback = input.kind === 'manual_grade' ? manualGradeFeedback(originalFinalGrade, manualGrade) : PAPER_FEEDBACK[input.value];
-    const value = input.kind === 'manual_grade' ? feedbackValue(derivedFeedback) : input.value;
-    if (!Object.hasOwn(PAPER_FEEDBACK, value)) throw new Error('FEEDBACK_VALUE_INVALID');
+    const currentContract = input.paper?.rating_standard_version === RATING_STANDARD_VERSION;
+    const originalFinalGrade = String((currentContract ? input.paper.automatic_grade : input.paper?.final_grade || input.paper?.finalGrade || input.paper?.grade) || '').trim().charAt(0).toUpperCase();
+    const manual = input.kind === 'manual_grade';
+    const manualGrade = manual ? String(input.manualGrade || '').trim().toUpperCase() : '';
+    if (manual && !GRADE_ORDER.includes(manualGrade)) throw new Error('MANUAL_GRADE_INVALID');
+    const withoutBaseline = manual && currentContract && !originalFinalGrade;
+    const derivedFeedback = withoutBaseline ? null : manual ? manualGradeFeedback(originalFinalGrade, manualGrade) : PAPER_FEEDBACK[input.value];
+    const value = withoutBaseline ? null : manual ? feedbackValue(derivedFeedback) : input.value;
+    if (!withoutBaseline && !Object.hasOwn(PAPER_FEEDBACK, value)) throw new Error('FEEDBACK_VALUE_INVALID');
     if (input.reason && !FEEDBACK_REASONS.has(input.reason)) throw new Error('FEEDBACK_REASON_INVALID');
     if (typeof input.requestId !== 'string' || !/^[a-zA-Z0-9:_-]{1,160}$/.test(input.requestId)) throw new Error('FEEDBACK_REQUEST_ID_REQUIRED');
     const payload = { keys, value, reason: input.reason || '', comment: String(input.comment || '').slice(0, 4000) };
     if (manualGrade) Object.assign(payload, { manual_grade: manualGrade, original_final_grade: originalFinalGrade });
+    if (manualGrade && currentContract && originalFinalGrade
+      && /^[a-f0-9]{64}$/.test(input.paper.automatic_rating_rules_fingerprint || "")) {
+      payload.automatic_rating = { grade: originalFinalGrade, standard_version: RATING_STANDARD_VERSION,
+        rules_fingerprint: input.paper.automatic_rating_rules_fingerprint };
+    }
     const digest = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
       const duplicate = state.history.find((entry) => entry.requestId === input.requestId);
       if (duplicate) {

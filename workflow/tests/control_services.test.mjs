@@ -22,7 +22,7 @@ import { syncScreeningStandardsDocx, processUserSuggestionDecisions } from '../t
 import { ruleSuggestionsLogPath } from '../tools/lib/screening_standards_paths.mjs';
 import { writeUnifiedPendingRuleSuggestions } from '../tools/lib/unified_pending_rule_suggestions.mjs';
 
-const base = fileURLToPath(new URL('./.control-test-tmp/', import.meta.url));
+const base = fileURLToPath(new URL('../../tests/runs/control-services/', import.meta.url));
 async function fixture(t) {
   await fs.mkdir(base, { recursive: true });
   const root = await fs.mkdtemp(path.join(base, 'case-'));

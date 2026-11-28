@@ -101,8 +101,11 @@ test("real Local Stage1 completes while every poison Zotero boundary stays unuse
   assert.deepEqual(calls, { ensureBackendReady: 0, backendFactory: 0, desktopLauncher: 0, stage2: 0, stage3: 0 });
   const papers = JSON.parse(await fs.readFile(path.join(root, "out", "state", "papers.json"), "utf8"));
   assert.equal(papers.papers.length, 1);
-  assert.equal(["A", "B", "C", "D"].includes(papers.papers[0].grade), true);
-  assert.equal(/itemKey|collections|attachments|rating/.test(JSON.stringify(papers)), false);
+  assert.equal(papers.papers[0].grade, "");
+  assert.equal(papers.papers[0].rule_status, "unknown");
+  assert.equal(papers.papers[0].rating_status, "research_intent_missing");
+  for (const field of ["itemKey", "collections", "attachments", "rating"])
+    assert.equal(Object.hasOwn(papers.papers[0], field), false);
   const timing = JSON.parse(await fs.readFile(result.timing_path, "utf8"));
   assert.equal(timing.schema_version, 1);
   assert.equal(timing.run_id, result.run_id);

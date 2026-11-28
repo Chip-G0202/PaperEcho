@@ -1,3 +1,4 @@
+import { RATING_STANDARD_VERSION } from "../lib/grade_primitives.mjs";
 import fs from "node:fs/promises";
 
 import { getLiteratureIdentityKeys } from "../lib/literature_identity.mjs";
@@ -204,7 +205,9 @@ export function ensureWeeklyRadarClassificationCoverage({ items = [], llmReviewI
     const hasBacklog = Boolean(item.weekly_radar_backlog);
     if (!hasQueue && !hasBacklog) continue;
     const requiresReview = hasBacklog || item.weekly_classification_regrade_required === true;
-    const eligible = new Set(["A", "B", "C"]).has(grade(item.rule_grade || item.grade));
+    const eligible = item.rating_standard_version === RATING_STANDARD_VERSION
+      ? !item.strict_exclusion_rule && !item.journal_quality_excluded
+      : ["A", "B", "C"].includes(grade(item.rule_grade || item.grade));
     if (item.pre_llm_skip_writeback === true) {
       item.pre_llm_skip_writeback = false;
       item.weekly_existing_state_requires_reconciliation = true;
@@ -238,8 +241,13 @@ export async function finalizeWeeklyRadarReview({
   for (const item of items) {
     const reliable = hasReliableLlmClassification(item);
     const finalGrade = grade(item.final_grade || item.grade);
+    const unresolved = item.rating_standard_version === RATING_STANDARD_VERSION
+      && !finalGrade && !item.strict_exclusion_rule && !item.journal_quality_excluded;
     if (item.weekly_radar_backlog) {
-      if (reliable) backlogResolved.push(item);
+      if (unresolved) {
+        item.weekly_backlog_status = "retained_rating_unresolved";
+        backlogRetained.push(item.weekly_radar_backlog.key);
+      } else if (reliable) backlogResolved.push(item);
       else if (!new Set(["A", "B", "C"]).has(finalGrade)) backlogNotAdmitted.push(item);
       else {
         item.pre_llm_skip_writeback = true;
@@ -249,7 +257,7 @@ export async function finalizeWeeklyRadarReview({
     }
     if (!item.weekly_radar_queue) continue;
     const reusable = item.weekly_classification_reused === true;
-    if (!reusable && !reliable && new Set(["A", "B", "C"]).has(finalGrade)) {
+    if (unresolved || (!reusable && !reliable && new Set(["A", "B", "C"]).has(finalGrade))) {
       item.pre_llm_skip_writeback = true;
       item.weekly_queue_status = "regrade_deferred";
       queueDeferred.push(item.weekly_radar_queue.key);

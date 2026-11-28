@@ -12,7 +12,7 @@ import { buildFinalReviewMembership } from '../tools/stage4/finalize_exports_sup
 import { getWeeklyReviewEvidence } from '../tools/stage4/spreadsheet_adapter.mjs';
 
 async function fixture(t) {
-  const base = fileURLToPath(new URL('./.pending-paper-test-tmp/', import.meta.url));
+  const base = fileURLToPath(new URL('../../tests/runs/pending-paper-eligibility/', import.meta.url));
   await fs.mkdir(base, { recursive: true });
   const root = await fs.mkdtemp(path.join(base, 'eligibility-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

@@ -1,3 +1,4 @@
+import { RATING_STANDARD_VERSION } from "../lib/grade_primitives.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -73,8 +74,9 @@ export async function prepareRadarCandidatePool({ projectRoot, reviewRoot, runId
 }
 
 function reliableLlmReview(item) {
-  return Boolean(clean(item.llm_review_grade || item.semantic_grade))
-    && new Set(["llm_title_review", "llm_title_review_grade"]).has(clean(item.semantic_source));
+  return (item.rating_standard_version !== RATING_STANDARD_VERSION || /^[ABCD]$/.test(item.final_grade))
+    && Boolean(clean(item.llm_review_grade || item.semantic_grade))
+    && new Set(["llm_title_review", "llm_title_review_grade", "llm_research_review"]).has(clean(item.semantic_source));
 }
 
 export async function finalizeRadarStage1({
@@ -90,7 +92,9 @@ export async function finalizeRadarStage1({
   atomicWriter = writeAtomicJson,
   clock = () => new Date(),
 } = {}) {
-  const eligible = triagedItems.filter((item) => ["A", "B", "C"].includes(clean(item.rule_grade || item.grade).toUpperCase()));
+  const eligible = triagedItems.filter(item => item.rating_standard_version === RATING_STANDARD_VERSION
+    ? !item.strict_exclusion_rule && !item.journal_quality_excluded && !item.pre_llm_zotero_existing_duplicate
+    : ["A", "B", "C"].includes(clean(item.rule_grade || item.grade).toUpperCase()));
   await updateSharedLiteratureRecordState(getDefaultZoteroLibraryIndexPath(projectRoot), triagedItems.map((item) => ({ item, patch: { radar_metadata: radarCoreMetadata(item) } })), { generatedAt: clock().toISOString() });
   const resolved = eligible.filter(reliableLlmReview);
   const unresolved = eligible.filter((item) => !reliableLlmReview(item));

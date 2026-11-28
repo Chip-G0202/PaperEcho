@@ -1,3 +1,4 @@
+import { RATING_STANDARD_VERSION } from "../lib/grade_primitives.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -97,7 +98,7 @@ export function radarNotificationFingerprint(item = {}) {
 
 export function isUrgentA(item = {}) {
   const finalGrade = clean(item.final_grade || item.finalGrade || item.grade).toUpperCase();
-  const ruleGrade = clean(item.rule_grade || item.ruleGrade || item.grade).toUpperCase();
+  const ruleGrade = clean(item.rating_standard_version === RATING_STANDARD_VERSION ? item.rule_grade : item.rule_grade || item.ruleGrade || item.grade).toUpperCase();
   const llmGrade = clean(item.llm_review_grade || item.llmGrade || item.semantic_grade).toUpperCase();
   return finalGrade === "A" && ruleGrade === "A" && llmGrade === "A";
 }

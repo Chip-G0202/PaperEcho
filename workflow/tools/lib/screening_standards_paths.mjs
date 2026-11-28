@@ -11,39 +11,23 @@ export const SCREENING_STANDARDS_SOURCE_NAME = "screening_standards_md";
 
 export const INITIAL_SCREENING_STANDARDS_ZH = `# 文献筛选标准
 
-请根据自己的研究问题替换以下公开示例。该模板不包含任何预设研究方向。
+<!-- 按需填写。空章节不构成生效规则。严格排除须另行确认可核验的结构化条件。 -->
 
----
+## 研究背景与核心科学问题
+
+## 核心关注方向
+
+## 关联与拓展方向
+
+## 研究价值与优先偏好
 
 ## 优先关注
 
-* <YOUR_SCREENING_CRITERIA>
-* Example priority rule for a fully fictional research topic.
-
----
-
 ## 相对降权
-
-* Example downgrade rule for weak or indirect evidence.
-
----
 
 ## 严格排除
 
-* Example exclusion rule for records outside <YOUR_RESEARCH_TOPIC>.
-
----
-
-## 不确定边界
-
-* Example ambiguous boundary requiring more feedback.
-
----
-
-## 注意事项
-
-* 单条反馈只作为证据，不应直接成为稳定规则。
-* 排除和降权规则应保留适用范围与例外条件。
+## 不确定边界与注意事项
 `;
 
 export function screeningStandardsPath(reviewRoot) {

@@ -3,7 +3,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadWorkflowRules } from "../tools/lib/literature_config.mjs";
-import { classifyItem } from "../tools/stage1/rule_classifier.mjs";
+import { classifyItem, compileRatingRules } from "../tools/stage1/rule_classifier.mjs";
 import { buildWritebackReadyItems } from "../tools/lib/pipeline_stage_support.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -12,23 +12,20 @@ test("loadWorkflowRules defaults to project config root", () => {
   const rules = loadWorkflowRules();
   assert.equal(rules.path, path.join(repoRoot, "config", "review-workflow-rules.json"));
   assert.deepEqual(rules.warnings, []);
-  assert.ok(rules.config.triage?.research_focus?.core_biology_terms?.includes("example biological context"));
+  assert.deepEqual(rules.config.triage?.research_focus?.core_biology_terms, []);
 });
 
 test("configured topic groups, rather than a lone broad term, determine admission", () => {
-  assert.equal(classifyItem({
-    title: "Developing example biological context opportunities",
-    abstract: "",
-  }).grade, "D");
-
-  assert.equal(classifyItem({
-    title: "Synthetic example exposure links example biological context to example mechanism evidence",
-    abstract: "",
-  }).grade, "A");
-
-  assert.equal(classifyItem({ title: "example biological context in example study design" }).grade, "D");
-  assert.equal(classifyItem({ title: "example biological context with example mechanism" }).grade, "C");
-  assert.equal(classifyItem({ title: "example exposure in example study design" }).grade, "B");
+  const machine = compileRatingRules({ research_focus: {
+    core_exposure_terms: ["feedback timing"], core_biology_terms: ["university writing"],
+    mechanism_terms: ["argument quality"], preferred_evidence: ["controlled study"],
+  }});
+  const classify = title => classifyItem({ title }, { machine, hasResearchIntent: true }).grade;
+  assert.equal(classify("Developing university writing opportunities"), "");
+  assert.equal(classify("Feedback timing in university writing improves argument quality"), "A");
+  assert.equal(classify("University writing in a controlled study"), "");
+  assert.equal(classify("University writing and argument quality"), "C");
+  assert.equal(classify("Feedback timing in a controlled study"), "B");
 });
 
 test("a semantic D review remains auditable but is not admitted to Zotero", () => {

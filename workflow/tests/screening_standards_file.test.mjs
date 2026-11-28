@@ -284,8 +284,8 @@ describe("screening_standards_file", () => {
       assert.ok(prompt.includes("Do not mechanically append"));
       assert.ok(prompt.includes("Every accepted/revised suggestion must have a disposition"));
       assert.ok(prompt.includes("Every deleted or modified old rule must include a reason"));
-      assert.ok(prompt.includes("do not silently change A/B/C/D/E grading meanings"));
-      assert.ok(prompt.includes("Do not introduce new medical claims"));
+      assert.ok(prompt.includes("do not silently change A/B/C/D grading meanings"));
+      assert.ok(prompt.includes("Do not introduce new research claims"));
       assert.ok(prompt.includes("SUG-LLM"));
     });
 

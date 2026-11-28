@@ -1,9 +1,7 @@
 import { loadWorkflowRules } from "../lib/literature_config.mjs";
-import { normalizeGradeLetter, LABELS } from "../lib/grade_primitives.mjs";
+import { normalizeGradeLetter, LABELS, RATING_STANDARD_VERSION } from "../lib/grade_primitives.mjs";
 import { normalizeIdentifier, normalizeTitleForDedupe as normTitle } from "../lib/dedupe_key.mjs";
 
-const WORKFLOW_RULES = loadWorkflowRules().config;
-const TRIAGE_RULES = WORKFLOW_RULES.triage || {};
 
 // Stage 1 semantic grade synthesis helpers.
 
@@ -132,7 +130,7 @@ export function deriveSemanticGradeFromStandards({
   searchResults = [],
   researchFocus = null,
 } = {}) {
-  const focus = researchFocus || (TRIAGE_RULES && TRIAGE_RULES.research_focus) || {};
+  const focus = researchFocus || loadWorkflowRules().config?.triage?.research_focus || {};
   const text = [
     item.title,
     item.abstract,
@@ -220,8 +218,39 @@ export function semanticEvidenceGrade(item = {}) {
   }
   return '';
 }
+function classifyCurrentLiterature(item, semanticStageStatus) {
+  const rule = decisionGrade(item.rule_grade);
+  const semantic = semanticEvidenceGrade(item);
+  const human = decisionGrade(item.manual_confirmed_grade
+    || (['manual_abc', 'manual_d'].includes(item.manual_review_state) ? item.final_grade || item.grade : ''));
+  const status = item.semantic_stage_status || semanticStageStatus;
+  const provisional = rule || semantic;
+  const result = (reason, reviewBucket, finalGrade = '', automaticGrade = '', provisionalGrade = '') => ({
+    classificationReason: reason, reviewBucket, finalGrade, automaticGrade, provisionalGrade,
+    needsHumanReview: reviewBucket === 'manual',
+    disagreementType: reviewBucket === 'manual' ? reason : '',
+  });
+  if (item.strict_exclusion_rule) return result('strict_exclusion', 'excluded', human, item.automatic_grade || '');
+  if (item.rating_config_invalid || item.journal_quality_excluded || item.integrity_status === 'retraction') return result('independent_delivery_hold', 'blocked', human, item.automatic_grade || '');
+  if (human) return result('canonical_manual', human === 'D' ? 'excluded' : 'feedback', human, item.automatic_grade || '');
+  if (item.review_required === true || item.reviewRequired === true || item.semantic_review?.review_required === true)
+    return result('explicit_manual_request', 'manual', '', '', provisional);
+  if (status === 'failed') return result('semantic_stage_failure', 'blocked', '', '', rule);
+  if (status === 'disabled' && rule)
+    return result('rule_only', rule === 'D' ? 'excluded' : 'feedback', rule, rule);
+  if (status === 'insufficient' || item.llm_review?.review_reason || item.llm_review?.needs_human_review === true)
+    return result('semantic_evidence_insufficient', 'manual', '', '', provisional);
+  if (status === 'missing') return result('semantic_unavailable', 'manual', '', '', rule);
+  if (!semantic) return result(status || 'semantic_stage_unverified', 'blocked', '', '', rule);
+  if (rule && semantic !== rule) return result('grade_disagreement', 'manual', '', '', rule);
+  const confidence = item.llm_review?.confidence;
+  if (confidence === 'low') return result('low_confidence_evidence', 'manual', '', '', provisional);
+  return result(rule ? 'consensus' : 'semantic_only', semantic === 'D' ? 'excluded' : 'feedback', semantic, semantic);
+}
+
 export function classifyLiterature(item = {}, { semanticStageStatus } = {}) {
   item ||= {};
+  if (item.rating_standard_version === RATING_STANDARD_VERSION) return classifyCurrentLiterature(item, semanticStageStatus);
   const rule = decisionGrade(item.rule_grade || item.ruleGrade || item.original_grade || item.initial_grade || item.grade || item.final_grade);
   const semantic = semanticEvidenceGrade(item);
   const confirmed = decisionGrade(item.manual_confirmed_grade || (['manual_abc','manual_d'].includes(item.manual_review_state) ? item.final_grade || item.grade : ''));
@@ -254,6 +283,20 @@ export function projectLiteratureClassification(item, context = {}) {
   const projected = { ...item, final_grade: decision.finalGrade, grade: decision.finalGrade,
     needs_human_review: decision.needsHumanReview, disagreement_type: decision.disagreementType,
     classification_reason: decision.classificationReason, review_consensus_required: false };
+  if (item.rating_standard_version === RATING_STANDARD_VERSION) {
+    projected.automatic_grade = decision.automaticGrade;
+    projected.automatic_rating_rules_fingerprint = decision.automaticGrade
+      ? item.automatic_rating_rules_fingerprint || (decision.classificationReason === 'canonical_manual' ? '' : item.rating_rules_fingerprint || '')
+      : '';
+    projected.provisional_grade = decision.provisionalGrade;
+    projected.rating_status = decision.classificationReason;
+    if (decision.classificationReason === 'canonical_manual') {
+      projected.manual_confirmed_grade = decision.finalGrade;
+      projected.manual_review_state = decision.finalGrade === 'D' ? 'manual_d' : 'manual_abc';
+    } else if (decision.needsHumanReview) projected.manual_review_state = 'pending';
+    else if (projected.manual_review_state === 'pending' || projected.manual_review_state === 'auto_d') delete projected.manual_review_state;
+    return projected;
+  }
   if (decision.classificationReason === 'canonical_manual') {
     projected.manual_confirmed_grade = decision.finalGrade;
     projected.manual_review_state = decision.finalGrade === 'D' ? 'manual_d' : 'manual_abc';

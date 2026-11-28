@@ -140,6 +140,12 @@ export function resolveLlmRuntime({ env = process.env } = {}) {
 
 function mockOutputForTask(taskType, input = {}) {
   if (taskType === "grade_review") {
+    if (Array.isArray(input.papers)) return {
+      items: input.papers.map(({ id, title, abstract }) => ({ id, status: "insufficient", grade: null, confidence: "low",
+        evidence: title ? "title" : abstract ? "abstract" : "none", reason: "模拟模式不推断文献等级。",
+        review_reason: "insufficient_evidence", rule_refs: [] })),
+      warnings: ["mock_llm_response"],
+    };
     const items = Array.isArray(input.items) ? input.items : [];
     return {
       items: items.map((item) => ({
@@ -209,7 +215,10 @@ export function buildLlmCacheKey({ taskType, promptVersion = LLM_JSON_PROMPT_VER
     runtime.top_p ?? "",
     runtime.max_output_tokens ?? "",
   ].join("|");
-  return hashInput({ taskType, promptVersion, modelConfig, inputHash: hashInput(input) });
+  const modelProtocol = taskType === "grade_review" && Array.isArray(input?.papers)
+    ? { provider: runtime.provider, api_version: runtime.api_version, thinking: runtime.thinking, response_format: runtime.response_format }
+    : undefined;
+  return hashInput({ taskType, promptVersion, modelConfig, ...(modelProtocol ? { modelProtocol } : {}), inputHash: hashInput(input) });
 }
 
 async function fetchJsonCompletion(runtime, prompt, taskType) {

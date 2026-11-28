@@ -1,3 +1,4 @@
+import { GRADE_STANDARD } from "./grade_primitives.mjs";
 import { parseJsonOnlyWithInfo } from "./llm_json_support.mjs";
 
 export function rewriteDispositionMissingReason(entries = []) {
@@ -80,15 +81,15 @@ export function buildScreeningStandardsRewritePrompt({
       applied_rule: String(suggestion.applied_rule || suggestion.revised_rule || suggestion.suggested_rule || ""),
     })),
     context: {
-      grading_semantics: context.grading_semantics || "Preserve the existing A/B/C/D/E grading meanings exactly.",
+      grading_semantics: context.grading_semantics || GRADE_STANDARD,
       section_hints: context.section_hints || ["优先关注", "相对降权", "严格排除", "不确定", "注意事项"],
       current_date: context.current_date || "",
     },
   };
   return [
-    "You are rewriting the main screening standards rules section for a medical literature workflow.",
+    "You are rewriting the main screening standards rules section for a cross-disciplinary research workflow.",
     "Return structured JSON only. Do not output prose, markdown fences, comments, or explanations outside JSON.",
-    "Preserve semantics: do not silently change A/B/C/D/E grading meanings.",
+    "Preserve semantics: do not silently change A/B/C/D grading meanings.",
     "Preserve inclusion/exclusion boundaries; do not silently broaden or narrow the user's screening scope.",
     "Prefer reusing existing rules. Prefer merging duplicates, near-duplicates, and synonymous redundancy.",
     "Do not mechanically append every suggestion to the end.",
@@ -97,7 +98,7 @@ export function buildScreeningStandardsRewritePrompt({
     "Every deleted or modified old rule must include a reason.",
     "Mark high-risk semantic changes with semantic_risk_level='high' and do not present them as safe to apply.",
     "If unsure, do not apply the change; mark a blocker or high semantic risk.",
-    "Do not introduce new medical claims unless supported by the current rules or applicable suggestions.",
+    "Do not introduce new research claims unless supported by the current rules or applicable suggestions.",
     "正式规则必须默认使用中文；英文术语、缩写、基因名、通路名和模型名可以保留，但规则句子的主体必须是中文。",
     "JSON schema fields: updated_rules_text, consumed_suggestion_ids, suggestion_coverage_map, old_rule_disposition, reused_rules, merged_rules, modified_rules, deleted_rules, created_rules, semantic_risk_level, semantic_risk_reasons, requires_human_review.",
     "Input JSON:",

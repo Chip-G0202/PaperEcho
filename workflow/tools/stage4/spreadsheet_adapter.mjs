@@ -139,14 +139,17 @@ export function getWeeklyReviewEvidence(item) {
   const semanticGrade = semanticEvidenceGrade(item || {});
   let semanticStatus = "unknown";
   if (semanticGrade) semanticStatus = "available";
+  else if (item?.rating_standard_version && item.semantic_stage_status) semanticStatus = item.semantic_stage_status;
   else if (item?.semantic_stage_status === "failed" || item?.semantic_source === "llm_title_review_failed") semanticStatus = "failed";
   else if (item?.semantic_source === "llm_title_review_missing" || item?.semantic_stage_status === "completed") semanticStatus = "missing";
   else if (item?.semantic_stage_status === "skipped") semanticStatus = "skipped";
   return {
-    ruleGrade: extractGradeLetter(item, ["rule_grade", "ruleGrade", "original_grade", "initial_grade", "grade"]),
+    ruleGrade: extractGradeLetter(item, item?.rating_standard_version ? ["rule_grade"] : ["rule_grade", "ruleGrade", "original_grade", "initial_grade", "grade"]),
     semanticGrade,
     semanticStatus,
-    finalGrade: classification.finalGrade || extractGradeLetter(item, ["final_grade", "finalGrade", "adjusted_grade", "grade"]),
+    finalGrade: item?.rating_standard_version ? classification.finalGrade : classification.finalGrade || extractGradeLetter(item, ["final_grade", "finalGrade", "adjusted_grade", "grade"]),
+    ...(item?.rating_standard_version ? { automaticGrade: classification.automaticGrade,
+      provisionalGrade: classification.provisionalGrade, ratingStandardVersion: item.rating_standard_version } : {}),
     needsReview: classification.needsHumanReview,
     reviewBucket: classification.reviewBucket,
     classificationReason: classification.classificationReason,

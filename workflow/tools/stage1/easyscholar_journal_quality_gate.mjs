@@ -1,4 +1,6 @@
 const EASY_SCHOLAR_URL = "https://www.easyscholar.cc/open/getPublicationRank";
+import { RATING_STANDARD_VERSION } from "../lib/grade_primitives.mjs";
+
 const DEFAULT_MIN_IMPACT_FACTOR = 3;
 const DEFAULT_RATE_LIMIT_PER_SECOND = 2;
 const DEFAULT_PREPRINT_SOURCES = ["biorxiv", "medrxiv", "arxiv", "research square", "ssrn"];
@@ -195,6 +197,7 @@ export function buildJournalQualityConfig(raw = {}) {
   const filter = raw?.triage?.journal_quality_filter || raw?.journal_quality_filter || raw || {};
   return {
     enabled: filter.enabled !== false,
+    mode: filter.mode === "advisory" ? "advisory" : "filter",
     applyToSources: Array.isArray(filter.apply_to_sources) ? filter.apply_to_sources : (Array.isArray(filter.applyToSources) ? filter.applyToSources : ["pubmed", "pmc"]),
     minImpactFactor: Number(filter.min_impact_factor ?? filter.minImpactFactor ?? DEFAULT_MIN_IMPACT_FACTOR),
     excludeCasSmallPartitions: filter.exclude_cas_small_partitions || filter.excludeCasSmallPartitions || ["4区"],
@@ -262,8 +265,12 @@ export function shouldQueryJournalQuality(item = {}, config = {}) {
   const source = sourcePlatform(item);
   if (!sources.has(source)) return { query: false, reason: source === "rss" ? "rss" : "source_not_configured" };
   const grade = gradeLetter(item);
-  if (grade === "D") return { query: false, reason: "d_grade" };
-  if (!["A", "B", "C"].includes(grade)) return { query: false, reason: "not_abc" };
+  const current = item.rating_standard_version === RATING_STANDARD_VERSION;
+  if (item.strict_exclusion_rule) return { query: false, reason: "strict_exclusion" };
+  // Unknown and ordinary D may later reach A/B/C. Apply the existing user's
+  // delivery gate to those candidates before any semantic promotion.
+  if (!current && grade === "D") return { query: false, reason: "d_grade" };
+  if (!current && !["A", "B", "C"].includes(grade)) return { query: false, reason: "not_abc" };
   if (config.excludeNonResearchRecords !== false && isNonResearchRecordTitle(titleText(item), config.nonResearchTitlePrefixes)) {
     return { query: false, reason: "non_research_record" };
   }
@@ -363,6 +370,8 @@ export async function applyJournalQualityGate(items = [], {
   const persistentEntries = persistentCache.entries;
   const report = {
     enabled: Boolean(config.enabled),
+    mode: config.mode,
+    advisory_count: 0,
     apply_to_sources: config.applyToSources,
     min_impact_factor: config.minImpactFactor,
     exclude_cas_small_partitions: config.excludeCasSmallPartitions,
@@ -402,6 +411,12 @@ export async function applyJournalQualityGate(items = [], {
 
   const cache = new Map();
   const output = [];
+  const heldItems = [];
+  const hold = (item, reason) => {
+    if (item.rating_standard_version === RATING_STANDARD_VERSION) heldItems.push({
+      ...item, journal_quality_excluded: true, journal_quality_reason: reason,
+    });
+  };
   let lookupCount = 0;
   let persistentCacheDirty = false;
   const delayMs = Math.ceil(1000 / Math.max(1, config.rateLimitPerSecond || DEFAULT_RATE_LIMIT_PER_SECOND));
@@ -418,11 +433,16 @@ export async function applyJournalQualityGate(items = [], {
       else if (decision.reason === "preprint") {
         report.excluded_count += 1;
         report.excluded_items.push(itemAuditRecord(item, { reason: "preprint_excluded" }));
+        hold(item, "preprint_excluded");
         continue;
       }
       else if (decision.reason === "non_research_record") {
         report.excluded_count += 1;
-        report.excluded_items.push(itemAuditRecord(item, { reason: "non_research_record_excluded" }));
+        const title = titleText(item).toLowerCase();
+        const reason = title.startsWith("retraction:") ? "retraction_notice" : title.startsWith("withdrawn:")
+          ? "withdrawal_notice" : /^(correction|erratum)/.test(title) ? "correction_notice" : "non_research_record_excluded";
+        report.excluded_items.push(itemAuditRecord(item, { reason: item.rating_standard_version === RATING_STANDARD_VERSION ? reason : "non_research_record_excluded" }));
+        hold(item, reason);
         continue;
       }
       else report.skipped_other_count += 1;
@@ -485,12 +505,18 @@ export async function applyJournalQualityGate(items = [], {
 
     const quality = classifyQuality(metrics, config);
     if (!quality.keep) {
+      if (config.mode === "advisory") {
+        report.advisory_count += 1;
+        output.push({ ...enriched, journal_quality_advisory: quality.reason });
+        continue;
+      }
       report.excluded_count += 1;
       report.excluded_items.push(itemAuditRecord(enriched, {
         reason: quality.reason,
         impact_factor: metrics?.impactFactor ?? null,
         cas_small_partition: metrics?.casSmallPartition || "",
       }));
+      hold(enriched, quality.reason);
       continue;
     }
     output.push(enriched);
@@ -506,5 +532,5 @@ export async function applyJournalQualityGate(items = [], {
       report.failed_items.push(itemAuditRecord({}, { reason: "journal_cache_write_failed", error: String(error?.message || error).slice(0, 180) }));
     }
   }
-  return { items: output, report };
+  return { items: output, heldItems, report };
 }

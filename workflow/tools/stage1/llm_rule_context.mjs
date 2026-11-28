@@ -1,6 +1,11 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { loadWorkflowRules } from "../lib/literature_config.mjs";
+import { GRADE_STANDARD, RATING_STANDARD_VERSION } from "../lib/grade_primitives.mjs";
+import { cleanScreeningStandardsMarkdown } from "../lib/screening_standards_paths.mjs";
+import { parseScreeningStandards } from "./screening_standards_parser.mjs";
+import { compileRatingRules, isResearchText } from "./rule_classifier.mjs";
 import { DOMAIN_SECTIONS, readDomainConfig } from '../lib/application_config.mjs';
 
 function stableJson(value) {
@@ -200,4 +205,60 @@ export async function buildLlmRuleContextSummary({
     constraints: summary.constraints,
   });
   return summary;
+}
+
+// One runtime view for the classifier, prompt, and decision audit. The report
+// records identifiers and availability; it does not duplicate research text.
+export async function loadRatingRuleSnapshot({ root, reviewRoot, workflowRules }) {
+  if (!workflowRules) workflowRules = loadRatingWorkflowRules(root);
+  const standards = await readText(path.join(reviewRoot, "screening_standards.md"));
+  const triage = workflowRules.config?.triage || {};
+  const machine = compileRatingRules(triage);
+  const researchText = cleanScreeningStandardsMarkdown(standards.content).replace(/<!--[\s\S]*?-->/g, "")
+    .split(/\r?\n/).filter(line => {
+      const text = line.trim().replace(/^[-*]\s+/, "");
+      return !text || /^#|^---$/.test(text) || (isResearchText(text) && !/^(请根据自己的研究问题替换|单条反馈只作为证据|排除和降权规则应保留)/.test(text));
+    }).join("\n").trim();
+  const sections = parseScreeningStandards(researchText);
+  const positiveHeadings = /^(?:研究背景|核心关注|关联与拓展|研究价值|核心研究|核心科学|优先关注)/;
+  let inResearchSection = true;
+  let userIntent = false;
+  for (const line of researchText.split("\n")) {
+    if (/^##\s/.test(line)) inResearchSection = positiveHeadings.test(line.replace(/^##\s*/, ""));
+    else if (inResearchSection && line.trim() && !/^(#|---$)/.test(line.trim())) userIntent = true;
+  }
+  const question = isResearchText(triage.research_focus?.primary_question) ? triage.research_focus.primary_question.trim() : "";
+  const configInvalid = Boolean(workflowRules.invalid || machine.invalidStrictRules);
+  const hasResearchIntent = !configInvalid && Boolean(userIntent || question || machine.relevance.some(rule => rule.grade !== "D"));
+  const modelRules = {
+    research_intent: researchText,
+    core_question: sections.topic_definition || question,
+    machine_evidence: machine.relevance,
+    strict_conditions: machine.strict,
+    preferences: Object.fromEntries(["strongly_prioritize", "downgrade"].map(key =>
+      [key, Array.isArray(triage.priority_rules?.[key]) ? triage.priority_rules[key].filter(isResearchText) : []])),
+  };
+  const fingerprint = hashValue({
+    standard: RATING_STANDARD_VERSION, definitions: GRADE_STANDARD, modelRules,
+    workflowRules: workflowRules.config, standardsHash: standards.hash,
+  });
+  return {
+    standardVersion: RATING_STANDARD_VERSION, fingerprint, machine, hasResearchIntent, configInvalid, workflowRules,
+    semantic: { ...modelRules, rules_fingerprint: fingerprint, standard_version: RATING_STANDARD_VERSION,
+      grade_standard: GRADE_STANDARD },
+    audit: { standard_version: RATING_STANDARD_VERSION, fingerprint, research_intent: hasResearchIntent ? "available" : "missing",
+      standards_status: standards.included ? (userIntent ? "loaded" : "no_effective_intent") : standards.warning,
+      machine_status: configInvalid ? "invalid" : workflowRules.warnings?.length ? "fallback" : "loaded",
+      invalid_machine_rules: machine.invalidRules, standards_hash: standards.hash,
+      machine_hash: hashValue(workflowRules.config), machine_source: path.basename(workflowRules.path || "review-workflow-rules.json") },
+  };
+}
+
+export function loadRatingWorkflowRules(root) {
+  try { return loadWorkflowRules({ root }); }
+  catch (error) {
+    if (!["LEGACY_CONFIG_UNREADABLE", "APPLICATION_CONFIG_INVALID"].includes(error.message)
+      && !error.message.startsWith("APPLICATION_CONFIG_")) throw error;
+    return { config: {}, invalid: true, warnings: ["rating_configuration_invalid"] };
+  }
 }

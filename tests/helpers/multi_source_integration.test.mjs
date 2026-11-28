@@ -130,7 +130,7 @@ test('legacy config and Settings source owners retain configuration and isolate 
 test('four disciplines and six source records retain grading, report projection and existing Zotero payload contracts',async()=>{
   for(const query of ['education outcomes','quantum networks','agriculture soil','cancer immunotherapy'])for(const source of sources){
     const item={...paper(source,1),title:query,publication_type:'Article',pmid:source==='pubmed_pmc'?'7':'',grade:'B'};
-    const classified=classifyItem(item);assert.match(classified.grade,/^[ABCD]$/);
+    const classified=classifyItem(item);assert.equal(classified.rule_status,"unknown");assert.equal(classified.hard_excluded,false);
     const request=await buildCreateItemRequest({...item,...classified,_target_collections:['SOURCE_KEY','GRADE_KEY']});assert.equal(request.itemType,'journalArticle');assert.equal(request.fields.date,'2026-11');assert.deepEqual(request.collections,['SOURCE_KEY','GRADE_KEY']);assert.equal(SOURCE_COLLECTIONS[item.source_channel],'数据库检索');if(source!=='pubmed_pmc')assert.equal(SOURCE_COLLECTIONS[item.source_platform],'数据库检索');
     const display=getReviewDisplayMetadata(item);assert.equal(display.title,query);assert.ok(display.source);assert.equal(display.date,'2026-11');
   }
