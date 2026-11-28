@@ -1,11 +1,14 @@
 import test from 'node:test';
+import { RATING_STANDARD_VERSION } from '../tools/lib/grade_primitives.mjs';
+import { isWritebackEligibleItem } from '../tools/lib/pipeline_stage_support.mjs';
+import { classifyLiterature } from '../tools/stage1/semantic_grade_synthesis.mjs';
 import '../../tests/research_evaluation.test.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ExcelJS from 'exceljs';
-import { FeedbackService, readCanonicalFeedback, canonicalFeedbackPath, canonicalFeedbackActionRows, manualGradeFeedback } from '../tools/lib/control_feedback_service.mjs';
+import { FeedbackService, readCanonicalFeedback, canonicalFeedbackPath, canonicalFeedbackActionRows, currentLegacyPaperFeedback, projectPaperRating, manualGradeFeedback } from '../tools/lib/control_feedback_service.mjs';
 import { importLegacyWorkbook } from '../tools/lib/control_legacy_feedback_adapter.mjs';
 import { ConfigService, validateSetting } from '../tools/lib/control_config_service.mjs';
 import { validateRunnerConfigObject } from '../tools/runner/config_loader.mjs';
@@ -451,4 +454,64 @@ test('secret status never returns raw values and redaction removes supplied secr
   assert.equal(JSON.stringify(await service.list()).includes('unique-test-secret'), false);
   assert.equal(service.redact('failure unique-test-secret Bearer xyz'), 'failure [REDACTED] Bearer [REDACTED]');
   await assert.rejects(service.replace('SMTP_PASS', 'new'), /UNAVAILABLE/);
+});
+
+test('absolute decisions preserve reliable Delta, revision history and legacy isolation', async (t) => {
+  const reviewRoot = await fixture(t);
+  const service = new FeedbackService({ reviewRoot });
+  const fingerprint = 'e'.repeat(64);
+  const getPaper = (id, automatic, semantic = automatic) => ({
+    doi: `10.1234/${id}`, title: 'Synthetic grade evidence',
+    rating_standard_version: RATING_STANDARD_VERSION, rating_rules_fingerprint: fingerprint,
+    automatic_rating_rules_fingerprint: fingerprint, semantic_stage_status: 'completed',
+    rule_grade: automatic, semantic_grade: semantic, automatic_grade: automatic === semantic ? automatic : '',
+    provisional_grade: automatic, final_grade: automatic === semantic ? automatic : '',
+  });
+  const examples = [['C','A',2], ['C','B',1], ['A','C',-2], ['A','D',-3], ['B','B',0]];
+  for (const [index, [automatic, manualGrade, delta]] of examples.entries()) {
+    const paper = getPaper(index, automatic);
+    const requestId = `absolute-${index}`;
+    const input = { kind: 'manual_grade', paper, manualGrade, expectedRevision: null, requestId };
+    const receipt = await service.submit(input);
+    assert.equal(receipt.effectiveGrade, manualGrade);
+    assert.equal(receipt.manualReviewPending, false);
+    assert.equal((await service.submit(input)).duplicate, true);
+    const decided = (await service.current()).find(entry => entry.requestId === requestId);
+    assert.equal(decided.delta, delta);
+    assert.deepEqual(decided.automatic_rating, { grade: automatic, standard_version: RATING_STANDARD_VERSION, rules_fingerprint: fingerprint });
+    assert.equal(paper.final_grade, automatic);
+  }
+  const uncertain = getPaper('uncertain', 'B', 'A');
+  const first = await service.submit({ kind: 'manual_grade', paper: uncertain, manualGrade: 'A', expectedRevision: null, requestId: 'choose-a' });
+  await service.submit({ kind: 'paper_feedback', paper: uncertain, value: 'irrelevant', requestId: 'legacy-relative' });
+  assert.equal((await service.current()).at(-1).manual_grade, 'A');
+  const competing = await Promise.allSettled(['B', 'C'].map(manualGrade => service.submit({
+    kind: 'manual_grade', paper: uncertain, manualGrade, expectedRevision: first.decisionRevision, requestId: `change-${manualGrade}`,
+  })));
+  const second = competing.find(entry => entry.status === 'fulfilled').value;
+  const conflict = competing.find(entry => entry.status === 'rejected').reason;
+  assert.equal(conflict.message, 'RATING_REVISION_CONFLICT');
+  assert.equal(conflict.rating.saved, false);
+  assert.equal(conflict.rating.manualGrade, second.manualGrade);
+  assert.equal(conflict.rating.decisionRevision, second.decisionRevision);
+  const undo = expectedRevision => service.submit({ kind:'manual_grade_undo', paper:uncertain, expectedRevision, requestId:`undo-${expectedRevision}` });
+  const restored = await undo(second.decisionRevision);
+  assert.equal(restored.manualGrade, 'A');
+  const pending = await undo(restored.decisionRevision);
+  assert.equal(pending.manualReviewPending, true);
+  assert.equal(pending.effectiveGrade, null);
+  assert.equal(pending.canUndoRating, false);
+
+  const persisted = await readCanonicalFeedback(reviewRoot);
+  assert.equal(persisted.history.find(entry => entry.requestId === 'choose-a').delta, null);
+  assert.equal(persisted.history.find(entry => entry.requestId === 'choose-a').rating_evidence.provisional_grade, 'B');
+  assert.equal(currentLegacyPaperFeedback(persisted).length, 0);
+  assert.equal(canonicalFeedbackActionRows(persisted, reviewRoot).length, 0);
+  const tombstone = (await service.current()).at(-1);
+  const replayed = { ...uncertain, semantic_grade: '', semantic_stage_status: '', final_grade: 'A', manual_confirmed_grade: 'A', manual_rating_revision: first.revision };
+  assert.equal(classifyLiterature(projectPaperRating(replayed, tombstone)).needsHumanReview, true);
+  assert.equal(classifyLiterature(projectPaperRating({ ...uncertain, integrity_status: 'retraction' }, { ...tombstone, manual_grade: 'A' })).reviewBucket, 'blocked');
+  assert.equal(classifyLiterature(projectPaperRating({ ...uncertain, strict_exclusion_rule: 'test' }, { ...tombstone, manual_grade: 'A' })).reviewBucket, 'excluded');
+  assert.equal(isWritebackEligibleItem(projectPaperRating({ grade:'B', rule_grade:'B', semantic_grade:'B', integrity_status:'retraction' },
+    { ...tombstone, manual_grade:'A' })), false);
 });

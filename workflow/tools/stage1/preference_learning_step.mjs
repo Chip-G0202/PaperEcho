@@ -11,7 +11,7 @@ import { buildPreferenceLearningExecutionSummary } from "./preference_learning_e
 import { runFeedbackLearningDiagnostic } from "../lib/feedback_learning_support.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { readCanonicalFeedback, currentPaperFeedback, canonicalFeedbackPath } from '../lib/control_feedback_service.mjs';
+import { readCanonicalFeedback, currentLegacyPaperFeedback, canonicalFeedbackPath } from '../lib/control_feedback_service.mjs';
 
 /**
  * Load previous feedback preferences.
@@ -118,7 +118,7 @@ export async function runPreferenceLearningPhase({ reviewRoot, desktopRoot, rese
   if (Array.isArray(normalizedFeedbackRows)) {
     feedbackLearning = buildNormalizedFeedbackLearning(normalizedFeedbackRows, feedbackSource);
   } else {
-    const canonical = currentPaperFeedback(await readCanonicalFeedback(reviewRoot));
+    const canonical = currentLegacyPaperFeedback(await readCanonicalFeedback(reviewRoot));
     if (canonical.length) {
       feedbackLearning = buildNormalizedFeedbackLearning(canonical.map((entry) => ({
         ...entry, id: `control-feedback-${entry.revision}`, event_id: `control-feedback-${entry.revision}`,

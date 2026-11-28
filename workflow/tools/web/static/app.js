@@ -27,12 +27,10 @@ const pageNames = { home: '概览 · Overview', weekly: '文献 · Literature', 
 const errorMessages = { SHARED_MODEL_PROVIDER_MISMATCH: '请检查 AI 服务地址；API Key 未保存。', SETTING_VALUE_INVALID: '请检查字段格式或允许范围，原设置未改变。', SEARCH_KEYWORD_OWNER_REQUIRED: '请使用检索词分组修改检索式。', CREDENTIAL_VALUE_INVALID: '请输入有效单行凭据（最多 4096 字符）；请勿同时包含两种引号。', CREDENTIAL_EXTERNALLY_MANAGED: '该凭据由外部环境管理，请在原入口修改。', CREDENTIAL_WRITE_FAILED: '凭据未保存，请检查本地配置权限后重试。', CREDENTIAL_ENV_FORMAT_UNSUPPORTED: '凭据文件格式无法安全编辑，原文件未改变。', WEEKLY_CHANGED_RELOAD: '当前文献已更新，请刷新页面后重试。' };
 // Keep the existing API/canonical values; the stored learning action is unchanged.
 Object.assign(errorMessages, { SESSION_REQUIRED: '会话已失效，请刷新页面后重试。', CSRF_REQUIRED: '安全校验未通过，请刷新页面后重试。', ORIGIN_REJECTED: '请求来源未通过安全校验。', CREDENTIAL_ACL_UNSAFE: '文件权限无法安全确认，凭据未保存，请在原配置入口检查权限。', CREDENTIAL_CONCURRENT_CHANGE: '凭据文件已被其他操作更改，请重新读取后重试。', CREDENTIAL_RECOVERY_REQUIRED: '凭据恢复未完成，请通过原配置入口检查后再继续。', CREDENTIAL_KEY_NOT_ALLOWED: '此凭据字段不允许修改。' });
-const feedbackLabels = { highly_relevant: '升级', relevant: '不变', maybe: '降级', irrelevant: '排除', do_not_recommend_similar: '排除（原强负反馈）' };
 Object.assign(errorMessages, {
   CREDENTIAL_ACL_RUNTIME_UNAVAILABLE: '安全校验运行时不可用，未保存。请完整解压官方程序包后重试；无需修改目录权限。',
   CREDENTIAL_ACL_CHECK_FAILED: '安全校验未能完成，未保存。请关闭并重启程序后重试；不要放宽目录权限。',
 });
-const feedbackActions = ['highly_relevant', 'relevant', 'maybe', 'irrelevant'];
 const manualGrades = ['A', 'B', 'C', 'D'];
 const statusLabels = { pending: '待确认', candidate: '候选', accepted: '已接受', revised: '已修改接受', rejected: '已拒绝', superseded: '已被替代', expired: '已过期' };
 const riskLabels = { low: '低', medium: '中', high: '高' };
@@ -216,7 +214,11 @@ function keyboardHelp(title, rows, note = '在输入框中输入文字时，快�
 async function api(url, value, { announce = true } = {}) {
   const response = await fetch(url, value === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(value) }).catch(() => { throw new Error('无法连接本地服务，请检查服务是否仍在运行。'); });
   const result = await response.json().catch(() => { throw new Error('服务响应暂不可用，请刷新页面后重试。'); });
-  if (!response.ok) throw new Error(errorMessages[result.error] || '操作未完成。请检查输入或刷新页面后重试；安全限制仍然有效。');
+  if (!response.ok) {
+    const error = new Error(errorMessages[result.error] || '操作未完成。请检查输入或刷新页面后重试；安全限制仍然有效。');
+    if (response.status === 409 && result.error === 'RATING_REVISION_CONFLICT') error.rating = result.rating;
+    throw error;
+  }
   if (value !== undefined && ['/api/settings', '/api/credentials'].includes(url)) {
     if (announce) notice.textContent = '配置保存成功，诊断重新检查中…';
     await refreshConfigurationDiagnostics();
@@ -402,14 +404,6 @@ function shortcutAction(event, mode) {
   if (key === 'ArrowDown') return 'next';
   return (mode === 'rules' ? { 1: 'accepted', 2: 'rejected', 3: 'edit' } : mode === 'manual' ? { 1: 'A', 2: 'B', 3: 'C', 4: 'D' } : { 1: 'highly_relevant', 2: 'relevant', 3: 'maybe', 4: 'irrelevant' })[key] || null;
 }
-function pendingPaperCounts(items = []) {
-  const visible = displayablePapers(items);
-  return {
-    normal: visible.filter((item) => item.feedbackAllowed && (item.reviewScopeBucket === undefined
-      ? !item.needsReview && !item.feedback : item.reviewScopeBucket === 'feedback' && item.reviewPending)).length,
-    manual: items.filter((item) => item.manualReviewPending && item.feedbackAllowed && !item.manualGrade).length,
-  };
-}
 const pendingRuleCount = (rows = []) => rows.filter((entry) => ['pending', 'candidate'].includes(entry.status)).length;
 async function loadPendingSummary() { return api('/api/pending-summary'); }
 function completionPlan(kind, counts = { normal: 0, manual: 0, rules: 0 }) {
@@ -475,11 +469,11 @@ async function loadWeekly() {
   if (new Set(data.items.map((item) => item.id)).size !== data.items.length) throw new Error('文献读取不完整，请重新读取。');
   return data;
 }
-function displayGrade(item) { return item.finalGrade ?? item.grade; }
-function displayablePapers(items) { return items.filter((item) => !item.pendingReview && ['A', 'B', 'C'].includes(displayGrade(item))); }
+function displayGrade(item) { return Object.hasOwn(item, 'effectiveGrade') ? item.effectiveGrade : item.finalGrade ?? item.grade; }
+function displayablePapers(items) { return items.filter((item) => !item.pendingReview && !['blocked', 'excluded'].includes(item.reviewBucket) && ['A', 'B', 'C'].includes(displayGrade(item))); }
 function gradeCounts(items) { return items.reduce((counts, item) => { const grade = displayGrade(item); if (Object.hasOwn(counts, grade)) counts[grade] += 1; return counts; }, { A: 0, B: 0, C: 0 }); }
 function gradeBadge(value, compact = false) {
-  const text = { A: 'A级 · 高优先', B: 'B级 · 中优先', C: 'C级 · 低优先' }[value] || '最终等级 · 未提供';
+  const text = { A: 'A级 · 核心相关', B: 'B级 · 明确相关', C: 'C级 · 潜在相关', D: 'D级 · 低相关' }[value] || '最终等级 · 未提供';
   const badge = el('span', compact ? `${value}级` : text, `badge grade-${['A', 'B', 'C'].includes(value) ? value : 'unknown'}`);
   if (compact) badge.title = text;
   return badge;
@@ -501,7 +495,7 @@ function paperHeading(card, item, { showGrade = true, compactGrade = false } = {
 function gradeEvidence(item, manual) {
   const grades = el('dl', undefined, 'grade-evidence grade-chain');
   const outcome = manual && !item.manualGrade ? '系统暂定' : '最终评级';
-  const finalGrade = (manual && (item.manualGrade || item.provisionalGrade)) || displayGrade(item);
+  const finalGrade = manual ? item.provisionalGrade || item.ruleGrade : displayGrade(item);
   const semantic = item.semanticGrade || { skipped: '未执行', disabled: '已关闭', model_unconfigured: '模型未配置', budget_exhausted: '未送评（预算不足）', insufficient: '文献证据不足', failed: '评级失败', missing: '未返回有效评级' }[item.semanticStatus];
   for (const [name, grade, tone] of [['规则评级', item.ruleGrade, 'rule'], ['语义评级', semantic, 'semantic'], [outcome, finalGrade, manual && !item.manualGrade ? 'provisional' : 'final']]) {
     const group = el('div', undefined, `grade-step grade-step-${tone}`);
@@ -510,10 +504,9 @@ function gradeEvidence(item, manual) {
   return grades;
 }
 async function home() {
-  const [statusResult, scheduleResult, weeklyResult] = await Promise.allSettled([api('/api/status'), api('/api/schedule-status'), loadWeekly()]);
+  const [statusResult, scheduleResult] = await Promise.allSettled([api('/api/status'), api('/api/schedule-status')]);
   const status = statusResult.value;
-  const weekly = weeklyResult.value;
-  const items = weekly ? displayablePapers(weekly.items) : [];
+  const literatureCount = status?.literatureCount;
   main.append(pageIntro('研究工作空间'));
   const task = taskCard(scheduleResult.value);
   task.append(...manualRunView(scheduleResult.value || {}));
@@ -523,7 +516,7 @@ async function home() {
   pending.append(el('h3', '待你处理'));
   const work = el('ul', undefined, 'home-task-list');
   for (const [label, count, unit, route, actionLabel] of [
-    ['文献反馈', weekly && pendingPaperCounts(weekly.items).normal, '篇', 'feedback/rating/normal', '开始文献评级'],
+    ['文献反馈', status?.needsRating, '篇', 'feedback/rating/normal', '开始文献评级'],
     ['人工复核', status?.needsReview, '篇', 'feedback/rating/manual', '前往人工复核'],
     ['规则建议', status?.pendingSuggestions, '条', 'feedback/rules', '前往规则建议'],
   ]) {
@@ -537,7 +530,7 @@ async function home() {
     work.append(row);
   }
   if (work.children.length) pending.append(work);
-  if (!weekly || status?.needsReview == null || status?.pendingSuggestions == null) {
+  if (status?.needsRating == null || status?.needsReview == null || status?.pendingSuggestions == null) {
     pending.append(el('p', '部分待办暂无法核实，可打开反馈页重试。', 'meta'));
   } else if (!work.children.length) pending.append(el('p', '当前没有待处理事项。', 'meta'));
   const research = el('div', undefined, 'home-card-actions');
@@ -559,9 +552,9 @@ async function home() {
   if (status?.lastRadar) fact('每日雷达（北京时间）', date(status.lastRadar));
   if (facts.children.length) results.append(facts);
   else results.append(el('p', status ? '暂无运行记录。' : '运行记录暂不可用。', 'meta'));
-  if (items.length) {
+  if (literatureCount > 0) {
     const summary = el('div', undefined, 'home-literature');
-    summary.append(el('strong', `本次文献 ${items.length} 篇`));
+    summary.append(el('strong', `本次文献 ${literatureCount} 篇`));
     results.append(summary);
   }
   if (status?.integrity) {
@@ -572,9 +565,9 @@ async function home() {
       results.append(alert);
     }
   }
-  if (items.length || !weekly) {
+  if (literatureCount > 0 || literatureCount == null) {
     const actions = el('div', undefined, 'home-card-actions');
-    actions.append(button(weekly ? '查看文献' : '重新读取文献', () => navigate('weekly')));
+    actions.append(button(literatureCount != null ? '查看文献' : '重新读取文献', () => navigate('weekly')));
     results.append(actions);
   }
   overview.append(results);
@@ -954,81 +947,164 @@ function reviewToolbar(workspace, shortcuts, note) {
   return progress;
 }
 async function paperReview(showIntro = true, section = reviewSection) {
-  const mode = section === 'manual' ? 'manual' : 'normal';
-  const isManual = mode === 'manual';
-  const data = await loadWeekly();
   if (showIntro) main.append(pageIntro('文献评级'));
-  const tabs = el('nav', undefined, 'tertiary-nav page-toolbar'); tabs.setAttribute('aria-label', '文献评级任务');
-  const workspace = el('section', undefined, 'review-workspace page-content document-column'); workspace.tabIndex = -1; workspace.setAttribute('aria-label', '文献审阅工作区');
+  const workspace = el('section', undefined, 'review-workspace page-content document-column');
+  workspace.tabIndex = -1;
+  workspace.setAttribute('aria-label', '文献审阅工作区');
+  const toolbar = el('div', undefined, 'page-toolbar actions');
+  const filter = el('select');
+  filter.setAttribute('aria-label', '筛选文献评级');
+  for (const [value, text] of [['all', '全部文献'], ['pending', '待人工复核'], ['rated', '已人工评级']]) {
+    const option = el('option', text);
+    option.value = value;
+    filter.append(option);
+  }
+  filter.value = section === 'manual' ? 'pending' : 'all';
+  const status = el('p', '', 'receipt queue-receipt');
+  status.setAttribute('role', 'status');
+  const list = el('div', undefined, 'document-list');
+  const pagination = el('nav', undefined, 'actions review-navigation');
+  pagination.setAttribute('aria-label', '文献评级分页');
+  const range = el('span', '', 'literature-range');
+  const state = { busy: false };
+  activeReview = { workspace, queue: state };
+  let offset = 0;
+  const limit = 25;
+  let total = 0;
+  let shown = 0;
+  const previous = button('上一页', () => load(Math.max(0, offset - limit)));
+  const next = button('下一页', () => load(offset + shown));
+  const syncPage = () => {
+    range.textContent = `${shown ? offset + 1 : 0}–${offset + shown} / ${total}`;
+    previous.disabled = offset === 0;
+    next.disabled = offset + shown >= total;
+  };
+  pagination.append(previous, range, next);
+  toolbar.append(filter, keyboardHelp('快捷键', manualGrades.map((grade, i) => [String(i + 1), `评为 ${grade} 级`]), '焦点在文献卡片内时，可使用主键盘或小键盘数字键。'));
+  workspace.append(toolbar, status, list, pagination);
+  main.append(workspace);
 
-  // Pending candidates are shown only in manual review, not in admitted Weekly papers.
-  const visibleItems = displayablePapers(data.items);
-  const groups = {
-    normal: visibleItems.filter((item) => item.reviewScopeBucket === undefined ? !item.needsReview : item.reviewScopeBucket === 'feedback'),
-    manual: data.items.filter((item) => (item.reviewScopeBucket === undefined ? item.manualReviewPending : item.reviewScopeBucket === 'manual') && item.feedbackAllowed),
-  };
-  const queues = Object.fromEntries(Object.entries(groups).map(([key, items]) => [key, createReviewQueue(items, (item) => Boolean(key === 'manual' ? item.manualGrade : item.feedback), (item) => item.feedbackAllowed)]));
-  main.append(tabs);
-  const shortcuts = isManual
-    ? [['1', '评为 A 级'], ['2', '评为 B 级'], ['3', '评为 C 级'], ['4', '评为 D 级'], ['↑', '返回上一篇'], ['↓', '前往下一篇']]
-    : [['1', '升级当前文献'], ['2', '保持当前评级'], ['3', '降低当前评级'], ['4', '排除当前文献'], ['↑', '返回上一篇'], ['↓', '前往下一篇']];
-  const progress = reviewToolbar(workspace, shortcuts, '可使用主键盘或小键盘数字键。在输入框中输入时快捷键会暂停。');
-  const queue = queues[mode]; let message = ''; let messageKind = 'success';
-  const draw = (focus = false) => {
-    tabs.replaceChildren(); workspace.replaceChildren();
-    for (const [key, title] of [['normal', '常规文献'], ['manual', '人工复核']]) { const tab = button(title, () => navigate(`feedback/rating/${key}`)); tab.disabled = queue.busy; tab.setAttribute('aria-current', mode === key ? 'page' : 'false'); tabs.append(tab); }
-    activeReview = { workspace, queue };
-    const processed = queue.items.filter((item) => isManual ? item.manualGrade : item.feedback).length;
-    progress.textContent = `${isManual ? '本次已处理' : '已处理'} ${processed} / 共 ${queue.items.length} · 待处理 ${queue.items.length - processed}`;
-    if (!queue.items.length) { workspace.append(el('p', '此队列暂无文献。', 'empty-state')); return; }
-    if (message) { const receipt = el('p', message, `queue-receipt ${messageKind}`); receipt.setAttribute('role', 'status'); workspace.append(receipt); }
-    if (processed === queue.items.length) workspace.append(el('p', isManual ? '本轮人工复核已完成。可用上 / 下一篇回看并修改已确认等级。' : '本队列已完成。可用上 / 下一篇回看并修改已记录反馈。', 'completion'));
-    const item = queue.items[queue.index]; const card = el('article', undefined, 'focused-card paper-card'); paperHeading(card, item, { showGrade: false });
-    card.append(gradeEvidence(item, isManual));
-    const selectedValue = isManual ? item.manualGrade : item.feedback;
-    if (selectedValue) card.append(el('span', isManual ? `已人工评级：${selectedValue}` : `已反馈：${feedbackLabels[selectedValue] || '已记录'}`, 'feedback-state selected'));
-    if (isManual && item.reviewReason) card.append(el('p', `复核依据：${item.reviewReason}`, 'review-reason'));
-    if (isManual && item.pendingReview) card.append(el('p', '这篇文献尚未写入 Zotero。确认 A / B / C 后，下次完整工作流会再次去重并按确认等级处理；确认 D 则排除。', 'boundary-hint'));
-    const actions = el('div', undefined, 'actions feedback-actions');
-    const availableActions = isManual ? manualGrades : feedbackActions;
-    for (const [i, value] of availableActions.entries()) {
-      const labelText = isManual ? value : feedbackLabels[value];
-      const action = button(`${labelText} ${i + 1}`, () => choose(value));
-      const boundaryDisabled = !isManual && value === 'highly_relevant' && displayGrade(item) === 'A';
-      action.dataset.action = value; action.setAttribute('aria-label', isManual ? `人工评级 ${value}` : labelText); action.setAttribute('aria-pressed', String(isManual ? item.manualGrade === value : item.feedback === value || value === 'irrelevant' && item.feedback === 'do_not_recommend_similar')); action.disabled = queue.busy || !item.feedbackAllowed || boundaryDisabled;
-      if (!isManual && value === 'irrelevant' || isManual && value === 'D') action.className = 'danger';
-      if (boundaryDisabled) action.title = 'A级已是最高展示等级';
-      actions.append(action);
+  function cardFor(item, runId) {
+    const card = el('article', undefined, 'focused-card paper-card');
+    paperHeading(card, item, { showGrade: false });
+    const badges = el('div', undefined, 'badge-row');
+    const details = el('details');
+    details.append(el('summary', '评级依据'));
+    const evidence = el('div');
+    details.append(evidence);
+    const actions = el('div', undefined, 'feedback-actions paper-rating-options');
+    actions.setAttribute('role', 'group');
+    actions.setAttribute('aria-label', '人工评级');
+    const receipt = el('p', '', 'receipt');
+    receipt.setAttribute('role', 'status');
+    const grades = new Map();
+    let request;
+    const undo = controlButton('撤销人工评级');
+    undo.addEventListener('click', () => save('undo'));
+    for (const grade of manualGrades) {
+      const choice = controlButton(grade);
+      choice.addEventListener('click', () => save(grade));
+      choice.setAttribute('aria-label', `人工评级 ${grade}`);
+      grades.set(grade, choice);
+      actions.append(choice);
     }
-    card.append(el('h4', isManual ? '人工评级' : '最终评级是否正确？'), actions);
-    if (!isManual && displayGrade(item) === 'A') card.append(el('p', 'A级已是最高展示等级，“升级”不可用；仍可选择不变、降级或排除。', 'boundary-hint'));
-    if (!isManual && displayGrade(item) === 'C') card.append(el('p', 'C级仍可选择降级或排除：降级表示当前等级偏高，排除表示不应进入有效推荐；两种反馈会分别记录。', 'boundary-hint'));
-    if (!item.feedbackAllowed) card.append(el('p', '缺少可靠文献标识，无法安全记录反馈；可跳过此篇。', 'warning'));
-    workspace.append(card);
-    reviewNavigation(workspace, queue, draw);
-    if (focus) workspace.focus();
-  };
-  const choose = async (value) => {
-    if (queue.busy) return;
-    const pendingBefore = queue.items.filter((item) => item.feedbackAllowed && !(isManual ? item.manualGrade : item.feedback)).length;
-    const currentGrade = displayGrade(queue.items[queue.index]);
-    if (!isManual && value === 'highly_relevant' && currentGrade === 'A') return;
-    const pending = queue.submit(value,
-      (item, requestId) => api('/api/feedback', { runId: data.runId, paperId: item.id, ...(isManual ? { manualGrade: value } : { value }), reason: '', requestId }),
-      (item) => { if (isManual) item.manualGrade = value; else item.feedback = value; });
-    draw();
-    let saved = null;
-    try { saved = await pending; if (saved) { const labelText = isManual ? `人工评级 ${value}` : feedbackLabels[value]; message = `已记录：${labelText} · ${saved.item.title.slice(0, 90)}。`; messageKind = 'success'; } }
-    catch (error) { message = error.message + ' 当前文献未前进，请重试。'; messageKind = 'error'; }
-    if (!workspace.isConnected) return;
-    draw(true);
-    const pendingAfter = queue.items.filter((item) => item.feedbackAllowed && !(isManual ? item.manualGrade : item.feedback)).length;
-    if (saved && pendingBefore > 0 && pendingAfter === 0) await showQueueCompletion(isManual ? 'manual' : 'normal', workspace);
-  };
-  workspace.addEventListener('keydown', (event) => {
-    if (queue.busy) return; const action = shortcutAction(event, isManual ? 'manual' : 'papers'); if (!action) return; event.preventDefault();
-    if (action === 'previous' || action === 'next') { queue.move(action === 'previous' ? -1 : 1); message = ''; draw(true); } else choose(action);
-  }); draw();
+    function sync() {
+      badges.replaceChildren();
+      if (item.manualReviewPending) badges.append(el('span', '待人工复核', 'badge warning review-badge'));
+      if (item.reviewBucket === 'blocked') badges.append(el('span', '交付受限', 'badge'));
+      if (displayGrade(item)) badges.append(gradeBadge(displayGrade(item), true));
+      else if (!item.manualReviewPending) badges.append(el('span', '评级未完成', 'meta'));
+      if (item.manualGrade) badges.append(el('span', `人工评级 ${item.manualGrade}`, 'feedback-state selected'));
+      evidence.replaceChildren(gradeEvidence(item, item.manualReviewPending));
+      if (item.automaticGrade) evidence.append(el('p', `系统自动评级：${item.automaticGrade}`, 'meta'));
+      if (item.runGrade && item.runGrade !== displayGrade(item)) evidence.append(el('p', `运行时等级：${item.runGrade}`, 'meta'));
+      if (item.pendingReview) evidence.append(el('p', '尚未交付 Zotero。', 'meta'));
+      if (item.reviewReason) evidence.append(el('p', item.reviewReason, 'meta'));
+      for (const [grade, choice] of grades) choice.setAttribute('aria-pressed', String(item.manualGrade === grade));
+      undo.hidden = !item.canUndoRating;
+    }
+    async function save(value) {
+      if (state.busy || value === 'undo' && !item.canUndoRating) return;
+      state.busy = true;
+      card.setAttribute('aria-busy', 'true');
+      for (const choice of [...grades.values(), undo]) choice.setAttribute('aria-disabled', 'true');
+      const same = request?.value === value && request.expectedRevision === (item.decisionRevision ?? null);
+      if (!same) request = { value, expectedRevision: item.decisionRevision ?? null, id: crypto.randomUUID() };
+      receipt.textContent = '正在保存…';
+      let remove = false;
+      try {
+        const result = await api('/api/feedback', { runId, paperId: item.id, expectedRevision: request.expectedRevision,
+          requestId: request.id, ...(value === 'undo' ? { undo: true } : { manualGrade: value }) });
+        if (!result.saved) throw new Error('未确认保存，请重试。');
+        Object.assign(item, result);
+        request = null;
+        receipt.textContent = value === 'undo' ? '已撤销本次人工评级。' : '人工评级已保存。';
+        remove = filter.value === 'pending' && !item.manualReviewPending || filter.value === 'rated' && !item.manualGrade;
+      } catch (error) {
+        if (error.rating) {
+          Object.assign(item, error.rating);
+          request = null;
+          receipt.textContent = '评级已在其他页面更新。已显示最新状态，请重新选择。';
+        } else receipt.textContent = error.message;
+      } finally {
+        state.busy = false;
+        card.setAttribute('aria-busy', 'false');
+        for (const choice of [...grades.values(), undo]) choice.removeAttribute('aria-disabled');
+        const hadUndoFocus = document.activeElement === undo;
+        sync();
+        if (hadUndoFocus && undo.hidden) grades.get(item.manualGrade || 'A').focus({ preventScroll: true });
+      }
+      if (remove) {
+        const target = card.nextElementSibling || card.previousElementSibling;
+        status.textContent = receipt.textContent;
+        card.remove();
+        shown -= 1; total -= 1; syncPage();
+        if (target) target.querySelector('button')?.focus({ preventScroll: true });
+        else await load(offset);
+      }
+    }
+    card.addEventListener('keydown', (event) => {
+      const grade = shortcutAction(event, 'manual');
+      if (!grades.has(grade)) return;
+      event.preventDefault();
+      save(grade);
+    });
+    const undoControls = el('div', undefined, 'actions');
+    undoControls.append(undo);
+    card.append(badges, actions, undoControls, receipt, details);
+    sync();
+    return card;
+  }
+
+  async function load(start) {
+    if (state.busy) return;
+    state.busy = true;
+    filter.disabled = previous.disabled = next.disabled = true;
+    list.setAttribute('aria-busy', 'true');
+    status.textContent = '正在读取文献…';
+    try {
+      const query = (position) => api(`/api/weekly?view=${filter.value}&offset=${position}&limit=${limit}`);
+      let page = await query(start);
+      if (start && start >= page.total) {
+        start = Math.max(0, Math.floor((page.total - 1) / limit) * limit);
+        page = await query(start);
+      }
+      offset = start;
+      list.replaceChildren(...(page.items.length ? page.items.map(item => cardFor(item, page.runId))
+        : [el('p', '没有符合当前筛选条件的文献。', 'empty-state')]));
+      total = page.total; shown = page.items.length; syncPage();
+      status.textContent = '';
+    } catch (error) {
+      list.replaceChildren(button('重新读取', () => load(start)));
+      status.textContent = error.message;
+    } finally {
+      list.setAttribute('aria-busy', 'false');
+      filter.disabled = false;
+      state.busy = false;
+    }
+  }
+  filter.addEventListener('change', () => load(0));
+  await load(0);
 }
 async function research(showIntro = true) {
   if (showIntro) main.append(pageIntro('研究方向反馈', '告诉 PaperEcho 最近推荐结果哪里与你的研究需求不一致。'));

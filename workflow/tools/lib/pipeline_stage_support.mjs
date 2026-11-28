@@ -61,7 +61,7 @@ export function isWritebackEligibleItem(item) {
     return decision.reviewBucket === "feedback" && /^[ABC]$/.test(decision.finalGrade)
       && item.pre_llm_skip_writeback !== true && item.pre_llm_zotero_existing_duplicate !== true;
   }
-  return Boolean(item && !["manual", "excluded"].includes(decision.reviewBucket) && item.grade && item.grade !== "D" && item.final_grade !== "D"
+  return Boolean(item && !["manual", "excluded", "blocked"].includes(decision.reviewBucket) && item.grade && item.grade !== "D" && item.final_grade !== "D"
     && item.semantic_stage_status !== 'failed' && item.semantic_source !== 'llm_title_review_failed'
     && item.pre_llm_skip_writeback !== true
     && (item.review_consensus_required !== true || item.manual_review_state === "manual_abc"

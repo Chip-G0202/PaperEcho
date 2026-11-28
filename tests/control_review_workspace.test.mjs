@@ -83,7 +83,7 @@ function ui({ confirm = () => true } = {}) {
   Object.values(nodes).forEach(node => { node.ownerDocument = document; }); body.append(main, notice);
   const context = vm.createContext({ document, Intl, Date, setTimeout, clearTimeout, window: { addEventListener() {} }, fetch: () => new Promise(() => {}), crypto: { randomUUID }, URL, structuredClone, location: { hash: '' }, confirm });
   vm.runInContext(aiCapabilities, context);
-  vm.runInContext(script + '\nglobalThis.testing = { appendCredentialEditor, clearCredentialInputs, createReviewQueue, shortcutAction, gradeCounts, pendingPaperCounts, completionPlan, showCompletionModal, loadWeekly, loadPendingSummary, loadApplicationBuild, render, home, weekly, paperReview, research, suggestions, settings: (...args) => { page = "settings"; return settings(...args); }, settingGroups, settingViews, parseRoute, setApi: (value) => { api = value; } };', context);
+  vm.runInContext(script + '\nglobalThis.testing = { appendCredentialEditor, clearCredentialInputs, createReviewQueue, shortcutAction, gradeCounts, completionPlan, showCompletionModal, loadWeekly, loadPendingSummary, loadApplicationBuild, render, home, weekly, paperReview, research, suggestions, settings: (...args) => { page = "settings"; return settings(...args); }, settingGroups, settingViews, parseRoute, setApi: (value) => { api = value; } };', context);
   return { ...context.testing, main, notice, body, document, location: context.location };
 }
 const papers = (count = 100) => Array.from({ length: count }, (_, i) => ({ id: String(i), title: `English ${i} — ${'long title '.repeat(i === 0 ? 80 : 1)}`, translatedTitle: `中文副标题 ${i}`, authors: ['测试作者'], finalGrade: ['A', 'B', 'C'][i % 3], ruleGrade: 'B', semanticGrade: 'A', needsReview: i === count - 1, manualReviewPending: i === count - 1, reviewReason: i === count - 1 ? '既有等级复审依据' : '', source: 'PubMed', journal: 'Journal', year: '2026', doi: i ? '' : '10.1234/test', pmid: String(1000 + i), zotero: 'not_used_local', feedbackAllowed: true, feedback: null }));
@@ -410,23 +410,19 @@ test('Feedback and Manual cards render shared translated venue metadata and esca
     assert.match(app.main.textContent,/统一中文副标题/);assert.match(app.main.textContent,/Science Advances · RSS/);
     assert.doesNotMatch(app.main.textContent,/AAAS:|Table of Contents|Latest Results/);
     assert.equal(app.main.querySelector('h3').textContent,item.title);
-    const toolbar = app.main.querySelector('.review-toolbar');
-    assert.ok(app.main.children.indexOf(toolbar) < app.main.children.indexOf(app.main.querySelector('.review-workspace')));
-    const shortcuts = toolbar.querySelector('details');
-    assert.equal(shortcuts.querySelector('summary').textContent, '快捷键');
-    assert.ok(!shortcuts.open);
-    assert.equal(toolbar.querySelector('.queue-progress').getAttribute('role'), 'status');
-    assert.match(toolbar.textContent, /待处理 1/);
+    assert.equal(work(app.main).querySelector('select').value, section === 'manual' ? 'pending' : 'all');
+    assert.equal(work(app.main).querySelectorAll('summary')[1].textContent, '评级依据');
+    assert.equal(work(app.main).querySelectorAll('[aria-pressed="false"]').length, 4);
     assert.equal(app.main.querySelectorAll('img').length,0);
   }
 });
 
 test('untitled Manual card uses existing fallback and saves its stable paper ID', async () => {
   const app=ui(),calls=[],item={...papers(1)[0],id:'stable-untitled',title:'',translatedTitle:'',doi:'',pmid:'',url:'https://example.org/untitled',pendingReview:true,manualReviewPending:true};
-  app.setApi(async(url,payload)=>{if(payload){calls.push(payload);return {revision:1};}return {runId:'fixture',total:1,items:[item]};});
+  app.setApi(async(url,payload)=>{if(payload){calls.push(payload);return {saved:true,decisionRevision:1,manualGrade:'B',effectiveGrade:'B'};}return {runId:'fixture',total:1,items:[item]};});
   await app.paperReview(true,'manual');
   assert.match(app.main.textContent,/原始标题未提供/);assert.match(app.main.textContent,/来源链接：https:\/\/example.org\/untitled/);
-  await byText(app.main,'B 2').click();assert.equal(calls[0].paperId,'stable-untitled');assert.equal(calls[0].manualGrade,'B');assert.equal(item.title,'');
+  await byText(app.main,'B').click();assert.equal(calls[0].paperId,'stable-untitled');assert.equal(calls[0].manualGrade,'B');assert.equal(item.title,'');
 });
 const byText = (root, text) => root.querySelectorAll('button').find((node) => node.textContent === text);
 const work = (root) => root.querySelector('.review-workspace');
@@ -445,7 +441,7 @@ test('Weekly view model reuses unified decisions ahead of stale final grades and
   assert.deepEqual(data.items.map((item) => item.needsReview), source.map((item) => getWeeklyReviewEvidence(item).needsReview));
   assert.equal(data.items.filter((item) => item.needsReview).length, 10);
   assert.equal(data.items.filter((item) => item.legacyReviewEvidence).length, 2);
-  assert.equal(data.items[0].ruleGrade, 'B'); assert.equal(data.items[0].semanticGrade, 'A'); assert.equal(data.items[0].finalGrade, 'B'); assert.equal(data.items[0].grade, 'B');
+  assert.equal(data.items[0].ruleGrade, 'B'); assert.equal(data.items[0].semanticGrade, 'A'); assert.equal(data.items[0].finalGrade, 'B'); assert.equal(data.items[0].effectiveGrade, null); assert.equal(data.items[0].runGrade, 'B');
   assert.equal(data.items[0].reviewReason, '原有依据'); assert.equal(JSON.stringify(source), before);
   query.rules = { list: async () => [{ status: 'pending' }, { status: 'candidate' }, { status: 'accepted' }] };
   assert.equal(data.items.filter((item) => item.manualReviewPending).length, 10);
@@ -471,45 +467,40 @@ test('manual queue scopes history to current items and retains completed results
   const app = ui();
   app.setApi(async (url, payload) => {
     if (url === '/api/pending-summary') return query.pendingSummary();
-    if (!payload) { const params = new URL(url, 'http://local').searchParams; return query.weekly({ offset: Number(params.get('offset') || 0), limit: Number(params.get('limit') || 50) }); }
+    if (!payload) { const params = new URL(url, 'http://local').searchParams; return query.weekly({ offset: Number(params.get('offset') || 0), limit: Number(params.get('limit') || 50), view: params.get('view') ?? 'weekly' }); }
     return feedback.submit({ kind: 'manual_grade', paper: await query.resolvePaper(payload.runId, payload.paperId), ...payload });
   });
   const before = await query.weekly({ limit: 200 });
-  assert.equal(before.items.filter((item) => item.needsReview && !item.pendingReview).length, 10);
+  assert.equal(before.items.filter((item) => item.needsReview && !item.pendingReview).length, 0);
+  assert.equal(before.items.filter((item) => item.manualGrade === 'B').length, 10);
   assert.equal(before.items.filter((item) => item.legacyReviewEvidence).length, 142);
   assert.equal(before.items.filter((item) => item.manualReviewPending).length, 2);
   assert.equal((await query.pendingSummary()).manual, 2);
   assert.equal((await app.loadPendingSummary()).manual, 2);
   await app.paperReview(true, 'manual');
-  assert.match(app.main.textContent, /本次已处理 0 \/ 共 2 · 待处理 2/);
-  await byText(app.main, 'A 1').click();
-  assert.match(app.main.textContent, /本次已处理 1 \/ 共 2 · 待处理 1/);
+  assert.equal(work(app.main).querySelectorAll('.review-badge').length, 2);
+  await byText(app.main, 'A').click();
+  assert.equal(work(app.main).querySelectorAll('.review-badge').length, 1);
   assert.equal((await query.pendingSummary()).manual, 1);
   const remaining = await query.weekly({ limit: 200 });
   assert.equal(remaining.items.find((item) => item.manualReviewPending).id, before.items.at(-1).id);
-  await key(work(app.main), 'ArrowUp');
-  assert.match(app.main.textContent, /已人工评级：A/);
-  await byText(app.main, 'B 2').click(); // Just-decided ID still resolves for a revision.
-  app.main.replaceChildren(); await app.paperReview(true, 'manual');
-  assert.match(app.main.textContent, /本次已处理 1 \/ 共 2 · 待处理 1/);
-  await byText(app.main, 'D 4').click();
-  assert.match(app.main.textContent, /本次已处理 2 \/ 共 2 · 待处理 0/);
-  app.main.replaceChildren();await app.paperReview(true,'manual');
-  assert.match(app.main.textContent,/本轮人工复核已完成/);
-  assert.match(app.main.textContent,/已人工评级：B/);
-  assert.equal(byText(app.main,'B 2').getAttribute('aria-pressed'),'true');
-  assert.equal(byText(app.main,'D 4').disabled,false);
-  assert.doesNotMatch(app.main.textContent,/此队列暂无文献/);
+  await byText(app.main, 'D').click();
   assert.equal((await query.pendingSummary()).manual, 0);
+  const rated = await query.weekly({ view: 'rated', limit: 200 });
+  assert.ok(rated.items.some(item => item.doi === held[0].doi && item.manualGrade === 'A'));
+  assert.ok(rated.items.some(item => item.doi === held[1].doi && item.manualGrade === 'D'));
+  app.main.replaceChildren();
+  await app.paperReview(true, 'manual');
+  assert.match(app.main.textContent, /没有符合当前筛选条件的文献/);
   const completedSummary = await app.loadPendingSummary();
   assert.equal(completedSummary.manual, 0);
   assert.equal(app.completionPlan('normal', completedSummary).actions.some(action => action.route === 'feedback/rating/manual'), false);
   assert.equal((await readPendingPaperReview(root)).records.length, 145);
+  const decided = rated.items.find(item => item.doi === held[0].doi);
+  await feedback.submit({ kind: 'manual_grade', paper: await query.resolvePaper(rated.runId, decided.id),
+    expectedRevision: decided.decisionRevision, manualGrade: 'B', requestId: 'held-revision' });
   assert.equal((await readCanonicalFeedback(root)).history.length, 14);
-  app.main.replaceChildren(); await app.paperReview(true, 'manual');
-  assert.match(app.main.textContent, /本次已处理 2 \/ 共 2 · 待处理 0/);
-  const denied = ui(); denied.setApi(async () => ({ runId: 'denied', total: 1, items: [{ ...papers(1)[0], manualReviewPending: true, feedbackAllowed: false }] }));
-  await denied.paperReview(true, 'manual'); assert.match(denied.main.textContent, /此队列暂无文献/);
+  assert.equal((await query.weekly({ view: 'rated', limit: 200 })).items.find(item => item.id === decided.id).manualGrade, 'B');
 });
 test('Literature shows only compact A/B/C cards and filters without feedback actions', async () => {
   const app = ui(); const items = papers(101); items[100].finalGrade = 'D';
@@ -602,85 +593,135 @@ test('Weekly pagination fetches beyond 200; a changed run fails closed', async (
   app.setApi(async (url) => ({ runId: url.includes('offset=0&') ? 'first' : 'changed', total: 1000, items: items.slice(0, 200) }));
   await assert.rejects(app.loadWeekly(), /文献已更新/);
 });
-test('single paper card: immediate click saves existing values, advances, revisit changes with history', async (t) => {
-  const base = new URL('./runs/control-review/', import.meta.url); await fs.mkdir(base, { recursive: true });
-  const root = await fs.mkdtemp(path.join(fileURLToPath(base), 'feedback-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const service = new FeedbackService({ reviewRoot: root }); const items = papers(); items[0].finalGrade = 'B'; const before = items.map((item) => [item.ruleGrade, item.semanticGrade, item.finalGrade]);
-  const app = ui(); const calls = [];
-  app.setApi(async (url, payload) => { if (!payload) return { runId: 'fixture', total: items.length, items }; calls.push(payload); return service.submit({ kind: 'paper_feedback', paper: items.find((item) => item.id === payload.paperId), ...payload }); });
-  await app.paperReview(); assert.equal(app.main.querySelectorAll('article').length, 1); assert.doesNotMatch(app.main.textContent, /保存反馈/);
-  await byText(app.main, '升级 1').click(); assert.equal(calls[0].value, 'highly_relevant'); assert.equal(currentTitle(app.main), items[1].title);
-  await key(work(app.main), 'ArrowUp'); assert.equal(currentTitle(app.main), items[0].title); assert.equal(byText(app.main, '升级 1').getAttribute('aria-pressed'), 'true');
-  // Await the click handler's save promise before inspecting the on-disk audit.
-  await byText(app.main, '降级 3').click(); assert.equal(calls[1].value, 'maybe');
-  const state = await readCanonicalFeedback(root); assert.deepEqual(state.history.map((entry) => entry.feedback), ['upgrade', 'downgrade']); assert.deepEqual(state.history.map((entry) => entry.revision), [1, 2]);
-  assert.deepEqual(items.map((item) => [item.ruleGrade, item.semanticGrade, item.finalGrade]), before);
-  assert.equal(PAPER_FEEDBACK.relevant, 'keep'); assert.equal(PAPER_FEEDBACK.irrelevant, 'drop');
-  app.main.replaceChildren(); await app.paperReview(true, 'manual'); assert.match(app.main.textContent, /规则评级.*语义评级.*系统暂定/); assert.equal(currentTitle(app.main), items[99].title);
-  assert.equal(byText(app.main, 'A 1').disabled, false); assert.equal(byText(app.main, 'D 4').disabled, false); assert.doesNotMatch(app.main.textContent, /最终评级是否正确？|升级 1/);
-});
-test('save failure keeps card and selection, bounded concurrent submissions, retry reuses request id', async () => {
-  const app = ui(); const items = papers(3); const calls = []; let reject;
-  app.setApi(async (url, payload) => { if (!payload) return { runId: 'fixture', total: 3, items }; calls.push(payload); if (calls.length === 1) return new Promise((_, fail) => { reject = fail; }); return { revision: 1 }; });
-  await app.paperReview(); const click = byText(app.main, '不变 2').click();
-  await key(work(app.main), '4'); await key(work(app.main), 'ArrowDown'); assert.equal(calls.length, 1); assert.equal(currentTitle(app.main), items[0].title);
-  reject(new Error('保存失败')); await click;
-  assert.equal(currentTitle(app.main), items[0].title); assert.equal(items[0].feedback, null); assert.match(app.main.textContent, /当前文献未前进/);
-  await byText(app.main, '不变 2').click(); assert.equal(calls[1].requestId, calls[0].requestId); assert.equal(currentTitle(app.main), items[1].title);
-});
-test('keyboard 1/2/3/4 and arrows operate only in workspace; input/editor/combinations suppressed', async () => {
-  const app = ui(); const items = papers(8); items.forEach((item) => { item.finalGrade = 'B'; }); const calls = [];
-  app.setApi(async (url, payload) => { if (!payload) return { runId: 'fixture', total: 8, items }; calls.push(payload); return { revision: calls.length }; });
+test('unified list requests one page, revises direct grades in place and preserves evidence', async () => {
+  const app = ui();
+  const items = papers(100);
+  items[0].finalGrade = 'C';
+  const calls = [], pages = [];
+  app.setApi(async (url, payload) => {
+    if (payload) {
+      calls.push(payload);
+      return { saved: true, manualGrade: payload.manualGrade, effectiveGrade: payload.manualGrade,
+        decisionRevision: calls.length, canUndoRating: true, manualReviewPending: false };
+    }
+    const params = new URL(url, 'http://local').searchParams;
+    pages.push(url);
+    const offset = Number(params.get('offset')), limit = Number(params.get('limit'));
+    return { runId: 'fixture', total: items.length, items: items.slice(offset, offset + limit) };
+  });
   await app.paperReview();
+  assert.deepEqual(pages, ['/api/weekly?view=all&offset=0&limit=25']);
+  assert.equal(work(app.main).querySelectorAll('article').length, 25);
+  const card = work(app.main).querySelector('article'), details = card.querySelector('details');
+  details.open = true;
+  const first = byText(card, 'A');
+  assert.equal(first.getAttribute('aria-pressed'), 'false');
+  first.focus();
+  await first.click();
+  assert.equal(calls[0].expectedRevision, null);
+  assert.equal(calls[0].manualGrade, 'A');
+  assert.equal(work(app.main).querySelector('article'), card);
+  assert.equal(app.document.activeElement, first);
+  assert.equal(details.open, true);
+  assert.equal(first.getAttribute('aria-pressed'), 'true');
+  await byText(card, 'D').click();
+  assert.equal(calls[1].expectedRevision, 1);
+  assert.match(card.textContent, /D级/);
+  assert.equal(items[0].finalGrade, 'C');
+  assert.equal(pages.length, 1);
+  await byText(app.main, '下一页').click();
+  assert.match(pages[1], /offset=25&limit=25$/);
+  assert.equal(currentTitle(app.main), items[25].title);
+});
+
+test('save failure keeps card and selection, blocks concurrent submissions and retries with the same ID', async () => {
+  const app = ui(), items = papers(2), calls = [];
+  let reject;
+  app.setApi(async (url, payload) => {
+    if (!payload) return { runId: 'fixture', total: 2, items };
+    calls.push(payload);
+    if (calls.length === 1) return new Promise((_, fail) => { reject = fail; });
+    return { saved: true, manualGrade: 'B', effectiveGrade: 'B', decisionRevision: 1, canUndoRating: true };
+  });
+  await app.paperReview();
+  const click = byText(app.main, 'B').click();
+  await byText(app.main, 'D').click();
+  assert.equal(calls.length, 1);
+  reject(new Error('保存失败')); await click;
+  assert.equal(currentTitle(app.main), items[0].title);
+  assert.equal(byText(app.main, 'B').getAttribute('aria-pressed'), 'false');
+  assert.match(app.main.textContent, /保存失败/);
+  await byText(app.main, 'B').click();
+  assert.equal(calls[1].requestId, calls[0].requestId);
+  assert.equal(byText(app.main, 'B').getAttribute('aria-pressed'), 'true');
+});
+
+test('keyboard 1/2/3/4 applies the direct grade on the focused card and ignores input and modified keys', async () => {
+  const app = ui(), calls = [];
+  app.setApi(async (url, payload) => {
+    if (!payload) return { runId: 'fixture', total: 1, items: papers(1) };
+    calls.push(payload);
+    return { saved: true, manualGrade: payload.manualGrade, effectiveGrade: payload.manualGrade, decisionRevision: calls.length };
+  });
+  await app.paperReview();
+  const card = work(app.main).querySelector('article');
   for (const tag of ['input', 'textarea', 'select', 'div', 'section']) {
-    const input = new Element(tag); if (tag === 'div') input.setAttribute('contenteditable', 'true'); if (tag === 'section') input.setAttribute('role', 'dialog');
-    const event = await key(work(app.main), '1', input); assert.equal(event.defaultPrevented, undefined);
+    const input = new Element(tag);
+    if (tag === 'div') input.setAttribute('contenteditable', 'true');
+    if (tag === 'section') input.setAttribute('role', 'dialog');
+    const event = await key(card, '1', input);
+    assert.equal(event.defaultPrevented, undefined);
   }
-  for (const extra of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }, { repeat: true }, { isComposing: true }]) await key(work(app.main), '1', work(app.main), extra);
+  for (const extra of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }, { repeat: true }, { isComposing: true }]) await key(card, '1', card, extra);
   assert.equal(calls.length, 0);
-  assert.equal(app.shortcutAction({ key: 'End', code: 'Numpad1' }, 'papers'), 'highly_relevant');
   assert.equal(app.shortcutAction({ key: 'ArrowDown', code: 'Numpad2' }, 'manual'), 'B');
   assert.equal(app.shortcutAction({ key: 'PageDown', code: 'Numpad3' }, 'rules'), 'edit');
-  assert.equal(app.shortcutAction({ key: '4', code: 'Digit4' }, 'papers'), 'irrelevant');
-  for (const value of ['1', '2', '3', '4']) await key(work(app.main), value);
-  assert.deepEqual(calls.map((entry) => entry.value), ['highly_relevant', 'relevant', 'maybe', 'irrelevant']);
-  await key(work(app.main), 'ArrowUp'); assert.equal(currentTitle(app.main), items[3].title);
-  await key(work(app.main), 'ArrowDown'); assert.equal(currentTitle(app.main), items[4].title);
+  for (const value of ['1', '2', '3', '4']) await key(card, value);
+  assert.deepEqual(calls.map(entry => entry.manualGrade), ['A', 'B', 'C', 'D']);
 });
-test('manual review saves direct A/B/C/D grades, advances on success and preserves history', async (t) => {
-  const base = new URL('./runs/control-review/', import.meta.url); await fs.mkdir(base, { recursive: true });
-  const root = await fs.mkdtemp(path.join(fileURLToPath(base), 'manual-grade-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const service = new FeedbackService({ reviewRoot: root }); const items = papers(3);
-  items.forEach((item, index) => { item.needsReview = item.manualReviewPending = true; item.finalGrade = ['B', 'C', 'A'][index]; });
-  const before = items.map((item) => [item.ruleGrade, item.semanticGrade, item.finalGrade]);
-  const calls = []; const app = ui();
+
+test('review badges and effective grade use server receipts and undo restores pending', async () => {
+  const app = ui(), calls = [];
+  const items = [{ ...papers(1)[0], manualReviewPending: true, effectiveGrade: null, provisionalGrade: 'B' }];
   app.setApi(async (url, payload) => {
-    if (!payload) return { runId: 'manual-run', total: items.length, items };
-    calls.push(payload); const paper = items.find((item) => item.id === payload.paperId);
-    return service.submit({ kind: 'manual_grade', paper, manualGrade: payload.manualGrade, requestId: payload.requestId });
+    if (!payload) return { runId: 'fixture', total: 1, items };
+    calls.push(payload);
+    return { saved: true, manualGrade: payload.undo ? null : 'D', effectiveGrade: payload.undo ? null : 'D',
+      decisionRevision: calls.length, canUndoRating: !payload.undo, manualReviewPending: Boolean(payload.undo) };
   });
-  await app.paperReview(true, 'manual');
-  assert.match(app.main.querySelector('.grade-step-provisional').textContent, /系统暂定.*B/);
-  assert.equal(app.shortcutAction({ key: '1' }, 'manual'), 'A'); assert.equal(app.shortcutAction({ key: '4' }, 'manual'), 'D');
-  await byText(app.main, 'A 1').click(); assert.equal(calls[0].manualGrade, 'A'); assert.equal(currentTitle(app.main), items[1].title);
-  await byText(app.main, 'D 4').click(); assert.equal(calls[1].manualGrade, 'D'); assert.equal(currentTitle(app.main), items[2].title);
-  await key(work(app.main), 'ArrowUp'); assert.equal(currentTitle(app.main), items[1].title); assert.equal(byText(app.main, 'D 4').getAttribute('aria-pressed'), 'true');
-  assert.match(app.main.querySelector('.grade-step-final').textContent, /最终评级.*D/);
-  await byText(app.main, 'B 2').click();
-  const state = await readCanonicalFeedback(root);
-  assert.deepEqual(state.history.map((entry) => entry.manual_grade), ['A', 'D', 'B']);
-  assert.deepEqual(state.history.map((entry) => entry.feedback), ['upgrade', 'drop', 'upgrade']);
-  assert.deepEqual(items.map((item) => [item.ruleGrade, item.semanticGrade, item.finalGrade]), before);
+  await app.paperReview();
+  const card = work(app.main).querySelector('article');
+  assert.match(card.querySelector('.grade-step-provisional').textContent, /系统暂定.*B/);
+  assert.ok(card.querySelector('.review-badge'));
+  await byText(card, 'D').click();
+  assert.equal(card.querySelector('.review-badge'), null);
+  assert.match(card.querySelector('.grade-step-final').textContent, /最终评级.*D/);
+  await byText(card, '撤销人工评级').click();
+  assert.equal(calls[1].undo, true);
+  assert.equal(calls[1].expectedRevision, 1);
+  assert.ok(card.querySelector('.review-badge'));
 });
-test('manual review failure stays on the paper and editor focus suppresses direct-grade shortcuts', async () => {
-  const app = ui(); const items = papers(2); items.forEach((item) => { item.needsReview = item.manualReviewPending = true; }); const calls = [];
-  app.setApi(async (url, payload) => { if (!payload) return { runId: 'manual-fail', total: 2, items }; calls.push(payload); throw new Error('保存失败'); });
-  await app.paperReview(true, 'manual'); const title = currentTitle(app.main);
-  const textarea = new Element('textarea'); const event = await key(work(app.main), '2', textarea); assert.equal(event.defaultPrevented, undefined); assert.equal(calls.length, 0);
-  await byText(app.main, 'C 3').click(); assert.equal(currentTitle(app.main), title); assert.equal(items[0].manualGrade, undefined); assert.match(app.main.textContent, /当前文献未前进/);
+
+test('revision conflict refreshes only the affected card and requires a fresh explicit choice', async () => {
+  const app = ui(), calls = [];
+  app.setApi(async (url, payload) => {
+    if (!payload) return { runId: 'fixture', total: 1, items: papers(1) };
+    calls.push(payload);
+    if (calls.length === 1) throw Object.assign(new Error('conflict'), {
+      rating: { manualGrade: 'A', effectiveGrade: 'A', decisionRevision: 9, canUndoRating: true, manualReviewPending: false },
+    });
+    return { saved: true, manualGrade: 'C', effectiveGrade: 'C', decisionRevision: 10, canUndoRating: true };
+  });
+  await app.paperReview();
+  await byText(app.main, 'C').click();
+  assert.match(app.main.textContent, /已显示最新状态/);
+  assert.equal(byText(app.main, 'A').getAttribute('aria-pressed'), 'true');
+  assert.equal(calls.length, 1);
+  await byText(app.main, 'C').click();
+  assert.equal(calls[1].expectedRevision, 9);
+  assert.notEqual(calls[1].requestId, calls[0].requestId);
 });
+
 test('rule focused queue retries an old unapplied receipt; successful accept applies and editor suppresses shortcuts', async () => {
   const app = ui(); const rows = [{ id: 'high', status: 'pending', risk_level: 'high', target: 'pubmed_pmc_search.json', rule_text: '添加必含检索词：机制', can_apply: true, decision_receipt: { application_status: 'requires_manual_action' } }, { id: 'low', status: 'pending', risk_level: 'low', rule_text: '机制研究', can_apply: true }]; const calls = [];
   app.setApi(async (url, payload) => { if (!payload) return rows; calls.push(payload); return { status: payload.decision, application_status: 'applied' }; });
@@ -878,20 +919,21 @@ test('changing the workbench view dismisses an open completion dialog and releas
   assert.equal(app.main.inert, undefined);
 });
 
-test('a late pending summary cannot open a completion dialog over a different view', async () => {
-  const app = ui(); const items = papers(1);
-  let resolveSummary;
+test('a late pending summary cannot open a rule completion dialog over a different view', async () => {
+  const app = ui();
+  let resolveSummary, summaryRequested;
   const pending = new Promise(resolve => { resolveSummary = resolve; });
-  let summaryRequested;
   const summary = new Promise(resolve => { summaryRequested = resolve; });
   app.setApi(async (url, payload) => {
     if (url === '/api/run') return idleNativeRun();
     if (url === '/api/pending-summary') { summaryRequested(); return pending; }
-    if (payload) return { revision: 1 };
-    return { items, total: items.length };
+    if (url === '/api/suggestions') return [{ id:'rule', status:'pending', rule_text:'可执行规则', risk_level:'low', can_apply:true }];
+    if (payload) return { status: 'rejected', application_status: 'applied' };
+    return { items: [], total: 0 };
   });
-  await app.paperReview(false, 'manual');
-  const save = byText(app.main, 'B 2').click();
+  await app.suggestions(false);
+  const reject = app.main.querySelector('[data-action="rejected"]') || app.main.querySelectorAll('button').find(node => /拒绝/.test(node.textContent));
+  const save = reject.click();
   await summary;
   await app.render();
   resolveSummary({ normal: 1 });
@@ -899,6 +941,7 @@ test('a late pending summary cannot open a completion dialog over a different vi
   assert.equal(app.body.querySelector('.completion-dialog'), null);
   assert.equal(app.main.inert, undefined);
 });
+
 test('delivery pages contain no demo entry points or bundled demo data', async () => {
   assert.doesNotMatch(script, /demoMode|demoPapers|demoRuleSuggestions|radar-demo|weekly-demo|体验示例|查看[^'\n]*示例|示例模式|演示内容/);
   const app = ui(); app.setApi(async (url) => {
@@ -919,7 +962,7 @@ test('Overview prioritizes actionable work and keeps run history separate from l
   let writes = 0;
   app.setApi(async (url, payload) => {
     if (url === '/api/run') { if (payload) writes++; return idleNativeRun(); }
-    if (url === '/api/status') return {pendingSuggestions:3,needsReview:2,lastRun:{status:'completed'},lastWeekly:'2026-10-01T07:00:00Z',integrity:{newlyConfirmedRetractions:1}};
+    if (url === '/api/status') return {pendingSuggestions:3,needsReview:2,needsRating:1,literatureCount:2,lastRun:{status:'completed'},lastWeekly:'2026-10-01T07:00:00Z',integrity:{newlyConfirmedRetractions:1}};
     if (url === '/api/schedule-status') return {status:'unsupported',runtimePath:'local',today:{},weekly:{}};
     return {runId:'overview-fixture',total:2,items:papers(2)};
   });
@@ -1226,28 +1269,29 @@ test('AI retains per-provider drafts and rejects simultaneous key and service sa
   assert.equal(settingsSaves, 1);
 });
 
-test('Feedback hides final D items and keeps A/B/C action positions and boundaries stable', async () => {
-  const app = ui(); const items = papers(4); const calls = [];
-  items[0].finalGrade = 'A'; items[1].finalGrade = 'C'; items[2].finalGrade = 'D'; items[3].finalGrade = 'B';
-  items.forEach((item) => { item.needsReview = false; });
-  app.setApi(async (url, payload) => { if (!payload) return { runId: 'fixture', total: items.length, items }; calls.push(payload); return { revision: calls.length }; });
+test('feedback list filters on the server and only current manual choices appear selected', async () => {
+  const app = ui(), requests = [];
+  app.setApi(async url => {
+    requests.push(url);
+    const item = { ...papers(1)[0], finalGrade: 'B' };
+    return { runId: 'fixture', total: 1, items: [url.includes('view=rated') ? { ...item, manualGrade: 'D', effectiveGrade: 'D' } : item] };
+  });
   await app.paperReview();
-  assert.ok(byText(app.main, '常规文献')); assert.match(app.main.textContent, /待处理 3/); assert.doesNotMatch(app.main.textContent, new RegExp(items[2].title));
-  assert.equal(byText(app.main, '升级 1').disabled, true); assert.equal(byText(app.main, '排除 4').disabled, false);
-  await key(work(app.main), '1'); assert.equal(calls.length, 0);
-  await byText(app.main, '下一篇 ↓').click();
-  for (const text of ['升级 1', '不变 2', '降级 3', '排除 4']) assert.equal(byText(app.main, text).disabled, false);
-  await key(work(app.main), '3'); assert.equal(calls[0].value, 'maybe');
-  await key(work(app.main), 'ArrowUp'); await key(work(app.main), '4'); assert.equal(calls[1].value, 'irrelevant');
-  assert.match(work(app.main).className, /document-column/);
+  assert.equal(byText(app.main, 'B').getAttribute('aria-pressed'), 'false');
+  const filter = work(app.main).querySelector('select');
+  filter.value = 'rated'; await filter.listeners.change();
+  assert.match(requests[1], /view=rated&offset=0/);
+  assert.equal(byText(app.main, 'D').getAttribute('aria-pressed'), 'true');
+  assert.equal(app.main.querySelectorAll('.review-badge').length, 1);
 });
+
 test('C downgrade and drop remain distinct canonical history revisions', async (t) => {
   const base = new URL('./runs/control-review/', import.meta.url); await fs.mkdir(base, { recursive: true });
   const root = await fs.mkdtemp(path.join(fileURLToPath(base), 'feedback-c-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const service = new FeedbackService({ reviewRoot: root }); const items = papers(2); items[0].finalGrade = 'C'; items[1].finalGrade = 'B'; items.forEach((item) => { item.needsReview = false; });
-  const app = ui(); app.setApi(async (url, payload) => !payload ? { runId: 'fixture-c', total: items.length, items } : service.submit({ kind: 'paper_feedback', paper: items.find((item) => item.id === payload.paperId), ...payload }));
-  await app.paperReview(); await byText(app.main, '降级 3').click(); await byText(app.main, '上一篇 ↑').click(); await byText(app.main, '排除 4').click();
+  await service.submit({ kind: 'paper_feedback', paper: items[0], value: 'maybe', requestId: 'legacy-c-down' });
+  await service.submit({ kind: 'paper_feedback', paper: items[0], value: 'irrelevant', requestId: 'legacy-c-drop' });
   const state = await readCanonicalFeedback(root);
   assert.deepEqual(state.history.map((entry) => entry.feedback), ['downgrade', 'drop']);
   assert.deepEqual(state.history.map((entry) => entry.revision), [1, 2]);
@@ -1339,12 +1383,19 @@ test('A configured but disabled QQ channel can send a test without enabling noti
   assert.equal(calls.some(([url]) => url === '/api/settings'), false);
   assert.equal(card.textContent.includes('typed-fixture-secret'), false);
 });
-test('zero results, missing identifier, completed queue and neutral selection stay usable', async () => {
-  const app = ui(); app.setApi(async () => ({ runId: null, total: 0, items: [] })); await app.paperReview(); assert.match(app.main.textContent, /此队列暂无文献/);
-  app.main.replaceChildren(); const items = papers(2); items[0].feedbackAllowed = false; items[1].needsReview = false; items[1].feedback = 'relevant';
-  app.setApi(async () => ({ runId: 'fixture', total: 2, items })); await app.paperReview(); assert.equal(byText(app.main, '升级 1').disabled, true);
-  await byText(app.main, '下一篇 ↓').click(); assert.equal(byText(app.main, '不变 2').getAttribute('aria-pressed'), 'true'); assert.equal(byText(app.main, '升级 1').disabled, false);
+test('zero results and legacy feedback remain understandable', async () => {
+  const app = ui();
+  app.setApi(async () => ({ runId: null, total: 0, items: [] }));
+  await app.paperReview();
+  assert.match(app.main.textContent, /没有符合当前筛选条件的文献/);
+  app.main.replaceChildren();
+  const item = { ...papers(1)[0], feedback: 'relevant', manualReviewPending: false };
+  app.setApi(async () => ({ runId: 'fixture', total: 1, items: [item] }));
+  await app.paperReview();
+  assert.equal(byText(app.main, 'B').getAttribute('aria-pressed'), 'false');
+  assert.equal(byText(app.main, '撤销人工评级').hidden, true);
 });
+
 const channelPanel = (app, id) => app.main.querySelector(`[data-channel="${id}"]`);
 const channelPicker = (app, id) => app.main.querySelectorAll('button').find(button => button.getAttribute('aria-controls') === `channel-editor-${id}`);
 const channelToggle = panel => panel.querySelector('.channel-enable').querySelector('input');

@@ -599,3 +599,11 @@ Web 的 API v3、读取 page size 100、写入 batch 50、timeout 30 秒、默�
 - `triage.strict_exclusions` 可用 `{ "id": "meeting-agenda", "enabled": true, "sources": ["crossref"], "publication_types": ["meeting agenda"], "except_terms": ["完整研究结果"] }`。按来源与结构化类型匹配，有例外但证据不足时进入核对。
 - `llm_review.uncertain_review_limit` 控制一次运行内普通 D 和未知的送评额度，默认 20，并受总送评上限约束。超出额度会记录未送评原因。
 - 期刊门禁保留已有过滤设置。显式设置 `triage.journal_quality_filter.mode: "advisory"` 可把影响因子、分区判断降为提示。已有预印本和文献通知类型过滤开关分别生效。
+
+### 文献反馈与生效等级
+
+文献评级页用同一列表处理普通文献和待人工复核。默认先显示普通文献，待复核置底，可以筛选并按页浏览。A/B/C/D 按钮保存目标等级，点选与系统相同的等级也会记录人工确认。撤销当前决定后恢复上一人工决定，或恢复可核验的自动等级和复核状态。遇到已有更新时，页面会先显示当前状态，再等待重新选择。
+
+工作台和后续运行优先采用有效人工决定，严格排除、撤稿与其他交付门禁继续生效。历史报告保留运行时证据。评级保存到本地反馈历史，原有 Zotero 准入与交付时机仍由工作流判定。
+
+`FeedbackService` 通过现有 `paper_feedback.json` 保存决定与撤销事件。`POST /api/feedback` 接受 `manualGrade` 或 `undo: true`。新版调用同时提交 `requestId` 和 `expectedRevision`，后者首次为 `null`，冲突返回 HTTP 409 及当前评级。当前读模型分开投影生效决定与旧相对反馈。仅存在可靠自动等级及规则指纹时记录 Delta（A=4 至 D=1）。旧相对反馈仍按原义读取，新评级和撤销不会发送到旧学习或 Zotero 纠正链路。

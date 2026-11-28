@@ -137,7 +137,7 @@ test('UI shell keeps five real routes, skip target, live status and collapsible 
 test('sidebar owns L1 and L2 navigation while workspace owns L3 tabs', () => {
   assert.match(html, /class="primary-nav"/); assert.match(html, /class="secondary-nav" aria-label="反馈导航"/); assert.match(html, /class="secondary-nav" aria-label="设置导航"/);
   for (const route of ['feedback/rating/normal', 'feedback/research', 'feedback/rules', 'settings/general/databases', 'settings/models/ai', 'settings/runtime/path', 'settings/automation/radar', 'settings/connections/notifications']) assert.match(html, new RegExp(`data-nav-route="${route}"`));
-  assert.match(app, /function tertiaryNav/); assert.match(app, /feedback\/rating\/\$\{key\}/); assert.match(app, /function parseRoute/);
+  assert.match(app, /function tertiaryNav/); assert.match(app, /筛选文献评级/); assert.match(app, /function parseRoute/);
   assert.match(app, /\['databases', '文献数据库'/); assert.match(app, /\['rss', 'RSS 订阅'/); assert.match(app, /\['period', '检索周期'/);
   assert.match(app, /source-enablement.*|启用检索来源/);
   assert.doesNotMatch(app, /className = 'settings-nav'/);
@@ -189,10 +189,10 @@ test('compact UI hierarchy removes D and redundant review details', () => {
   assert.doesNotMatch(css, /\.badge\.grade-D/); assert.match(css, /\.source-options label\{min-height:48px/);
   assert.match(css, /\.settings-subgroup\+\.settings-subgroup\{border-top:1px/); assert.match(css, /\.group-save\{justify-content:flex-start/);
 });
-test('normal and manual review expose distinct rating contracts', () => {
+test('normal and manual review share one direct rating contract', () => {
   assert.match(app, /grade-step-\$\{tone\}/); assert.match(css, /\.grade-step-final\{/);
   assert.match(app, /manualGrades = \['A', 'B', 'C', 'D'\]/);
-  assert.match(app, /mode === 'manual'/); assert.match(app, /manualGrade: value/);
+  assert.match(app, /expectedRevision: request.expectedRevision/); assert.match(app, /manualGrade: value/);
   assert.match(app, /人工评级/); assert.match(app, /item\.manualGrade/);
 });
 test('desktop workspace and shared content columns stay left aligned', () => {
@@ -230,7 +230,7 @@ test('UI renders untrusted content through text nodes and keeps credentials writ
   assert.match(app, /连接测试尚未开放/);
 });
 test('UI feedback and responsive contracts retain fail-closed messaging and accessible state', () => {
-  assert.match(app, /aria-label', '文献评级任务'/);
+  assert.match(app, /aria-label', '筛选文献评级'/);
   assert.match(app, /此前的接受意向未应用/);
   assert.match(app, /接受成功后立即写入正式规则/);
   assert.match(app, /humanApproval: true/);

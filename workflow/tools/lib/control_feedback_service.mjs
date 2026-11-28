@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { getLiteratureIdentityKeys } from './literature_identity.mjs';
+import { classifyLiterature, semanticEvidenceGrade } from '../stage1/semantic_grade_synthesis.mjs';
 import { writeAtomicJson, withAtomicJsonLock } from './atomic_json.mjs';
 
 export const PAPER_FEEDBACK = Object.freeze({
@@ -11,6 +12,11 @@ export const PAPER_FEEDBACK = Object.freeze({
 });
 export const FEEDBACK_REASONS = new Set(['topic_mismatch', 'exposure_mismatch', 'population_mismatch', 'model_mismatch', 'method_mismatch', 'publication_type_mismatch', 'too_broad', 'too_peripheral', 'other']);
 const GRADE_ORDER = ['A', 'B', 'C', 'D'];
+const RATING_BASIS_FIELDS = ['rule_grade', 'ruleGrade', 'semantic_grade', 'llm_review_grade', 'llm_review',
+  'semantic_stage_status', 'semantic_source', 'semantic_review', 'semantic_reason', 'review_consensus_required',
+  'review_required', 'reviewRequired', 'needs_human_review', 'manual_review_state',
+  'automatic_grade', 'automatic_rating_rules_fingerprint', 'rating_standard_version', 'rating_rules_fingerprint'];
+
 export function manualGradeFeedback(originalGrade, manualGrade) {
   const original = String(originalGrade || '').trim().toUpperCase();
   const manual = String(manualGrade || '').trim().toUpperCase();
@@ -41,13 +47,63 @@ export async function readCanonicalFeedback(reviewRoot) {
     throw error;
   }
 }
+function recordPaperFeedback(papers, entry) {
+  if (!papers.has(entry.identity)) papers.set(entry.identity, { keys: new Set(), decisions: [], latest: null, revision: null, direct: false });
+  const paper = papers.get(entry.identity);
+  for (const key of entry.keys) paper.keys.add(key);
+  paper.latest = entry;
+  if (entry.kind === 'manual_grade' || entry.kind === 'manual_grade_undo') {
+    paper.revision = entry.revision;
+    if (entry.kind === 'manual_grade_undo') paper.undone = paper.decisions.pop();
+    else paper.decisions.push(entry);
+    paper.direct ||= Boolean(entry.rating_action);
+  }
+}
+
+function indexPaperFeedback(state) {
+  const papers = new Map();
+  for (const entry of state.history) recordPaperFeedback(papers, entry);
+  return papers;
+}
+
 export function currentPaperFeedback(state) {
-  const current = new Map();
-  for (const entry of state.history) current.set(entry.identity, entry);
-  return [...current.values()];
+  return [...indexPaperFeedback(state).values()].map(paper => {
+    const decision = paper.decisions.at(-1);
+    const entry = decision || paper.latest;
+    return { ...entry, keys: [...paper.keys], decisionRevision: paper.revision,
+      directRating: paper.direct, manual_grade: decision?.manual_grade ?? null,
+      rating_basis: decision?.rating_basis ?? paper.undone?.rating_basis };
+  });
+}
+
+export function currentLegacyPaperFeedback(state) {
+  return [...indexPaperFeedback(state).values()]
+    .filter(paper => !paper.direct && paper.latest.feedback)
+    .map(paper => paper.latest);
+}
+
+export function projectPaperRating(item, entry) {
+  if (!entry?.decisionRevision) return item;
+  const paper = { ...item };
+  if (entry.manual_grade) {
+    paper.manual_confirmed_grade = entry.manual_grade;
+    paper.manual_rating_revision = entry.decisionRevision;
+  } else if (paper.manual_rating_revision) {
+    if (entry.rating_basis) {
+      const explicitReview = paper.review_required === true || paper.reviewRequired === true || paper.semantic_review?.review_required === true;
+      for (const key of RATING_BASIS_FIELDS) paper[key] = entry.rating_basis[key] ?? null;
+      if (explicitReview) paper.review_required = true;
+    }
+    paper.manual_confirmed_grade = null;
+    paper.manual_rating_revision = null;
+    if (['manual_abc', 'manual_d'].includes(paper.manual_review_state)) paper.manual_review_state = null;
+    paper.final_grade = paper.automatic_grade || '';
+    paper.grade = paper.final_grade;
+  }
+  return paper;
 }
 export function canonicalFeedbackActionRows(state, reviewRoot) {
-  return currentPaperFeedback(state).filter(entry => entry.feedback).map((entry) => {
+  return currentLegacyPaperFeedback(state).map((entry) => {
     const value = (kind) => entry.keys.find((key) => key.startsWith(`${kind}:`))?.slice(kind.length + 1) || '';
     return {
       feedback_source: canonicalFeedbackPath(reviewRoot), row_number: entry.revision,
@@ -81,46 +137,109 @@ export class FeedbackService {
     return withAtomicJsonLock(canonicalFeedbackPath(this.reviewRoot), async () => {
       const state = await readCanonicalFeedback(this.reviewRoot);
       const receipts = [];
+      const current = indexPaperFeedback(state);
+      const requests = new Map(state.history.map(entry => [entry.requestId, entry]));
       for (const input of inputs) {
-    if (!['paper_feedback', 'manual_grade'].includes(input.kind)) throw new Error('FEEDBACK_KIND_INVALID');
-    const keys = feedbackIdentity(input.paper);
-    const currentContract = input.paper?.rating_standard_version === RATING_STANDARD_VERSION;
-    const originalFinalGrade = String((currentContract ? input.paper.automatic_grade : input.paper?.final_grade || input.paper?.finalGrade || input.paper?.grade) || '').trim().charAt(0).toUpperCase();
-    const manual = input.kind === 'manual_grade';
-    const manualGrade = manual ? String(input.manualGrade || '').trim().toUpperCase() : '';
-    if (manual && !GRADE_ORDER.includes(manualGrade)) throw new Error('MANUAL_GRADE_INVALID');
-    const withoutBaseline = manual && currentContract && !originalFinalGrade;
-    const derivedFeedback = withoutBaseline ? null : manual ? manualGradeFeedback(originalFinalGrade, manualGrade) : PAPER_FEEDBACK[input.value];
-    const value = withoutBaseline ? null : manual ? feedbackValue(derivedFeedback) : input.value;
-    if (!withoutBaseline && !Object.hasOwn(PAPER_FEEDBACK, value)) throw new Error('FEEDBACK_VALUE_INVALID');
-    if (input.reason && !FEEDBACK_REASONS.has(input.reason)) throw new Error('FEEDBACK_REASON_INVALID');
-    if (typeof input.requestId !== 'string' || !/^[a-zA-Z0-9:_-]{1,160}$/.test(input.requestId)) throw new Error('FEEDBACK_REQUEST_ID_REQUIRED');
-    const payload = { keys, value, reason: input.reason || '', comment: String(input.comment || '').slice(0, 4000) };
-    if (manualGrade) Object.assign(payload, { manual_grade: manualGrade, original_final_grade: originalFinalGrade });
-    if (manualGrade && currentContract && originalFinalGrade
-      && /^[a-f0-9]{64}$/.test(input.paper.automatic_rating_rules_fingerprint || "")) {
-      payload.automatic_rating = { grade: originalFinalGrade, standard_version: RATING_STANDARD_VERSION,
-        rules_fingerprint: input.paper.automatic_rating_rules_fingerprint };
-    }
-    const digest = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
-      const duplicate = state.history.find((entry) => entry.requestId === input.requestId);
-      if (duplicate) {
-        if (duplicate.digest !== digest) throw new Error('FEEDBACK_REQUEST_CONFLICT');
-        receipts.push({ revision: duplicate.revision, duplicate: true });
-        continue;
-      }
-      const matches = new Set(state.history.filter((entry) => entry.keys.some((key) => keys.includes(key))).map((entry) => entry.identity));
-      if (matches.size > 1) throw new Error('FEEDBACK_IDENTITY_AMBIGUOUS');
-      const entry = {
-        ...payload, identity: [...matches][0] || keys[0], requestId: input.requestId, digest,
-        revision: state.history.length + 1, created_at: new Date().toISOString(),
-        kind: input.kind, feedback: derivedFeedback, title: String(input.paper.title || ''),
-        doi: String(input.paper.doi || input.paper.DOI || ''), pmid: String(input.paper.pmid || ''), pmcid: String(input.paper.pmcid || ''),
-        source: input.source === 'legacy_xlsx' ? 'legacy_xlsx' : 'control_center',
-        source_row: input.sourceRow || null,
-      };
-      state.history.push(entry);
-      receipts.push({ revision: entry.revision, duplicate: false });
+        const { kind, paper, requestId } = input;
+        if (!['paper_feedback', 'manual_grade', 'manual_grade_undo'].includes(kind)) throw new Error('FEEDBACK_KIND_INVALID');
+        const keys = feedbackIdentity(paper);
+        const undo = kind === 'manual_grade_undo';
+        const manual = kind === 'manual_grade';
+        const direct = undo || (manual && Object.hasOwn(input, 'expectedRevision'));
+        const manualGrade = manual ? String(input.manualGrade || '').trim().toUpperCase() : '';
+        if (manual && !GRADE_ORDER.includes(manualGrade)) throw new Error('MANUAL_GRADE_INVALID');
+        if (direct && input.expectedRevision !== null && !(Number.isSafeInteger(input.expectedRevision) && input.expectedRevision > 0)) throw new Error('RATING_REVISION_INVALID');
+        if (input.reason && !FEEDBACK_REASONS.has(input.reason)) throw new Error('FEEDBACK_REASON_INVALID');
+        if (typeof requestId !== 'string' || !/^[a-zA-Z0-9:_-]{1,160}$/.test(requestId)) throw new Error('FEEDBACK_REQUEST_ID_REQUIRED');
+
+        const classification = classifyLiterature(paper);
+        const versioned = paper.rating_standard_version === RATING_STANDARD_VERSION;
+        const originalFinalGrade = String((versioned ? paper.automatic_grade : paper.final_grade || paper.finalGrade || paper.grade) || '').trim().charAt(0).toUpperCase();
+        const withoutBaseline = manual && versioned && !originalFinalGrade;
+        const feedback = direct || withoutBaseline ? null : manual ? manualGradeFeedback(originalFinalGrade, manualGrade) : PAPER_FEEDBACK[input.value];
+        const value = direct || withoutBaseline ? null : manual ? feedbackValue(feedback) : input.value;
+        if (!direct && !withoutBaseline && !Object.hasOwn(PAPER_FEEDBACK, value)) throw new Error('FEEDBACK_VALUE_INVALID');
+        const payload = { keys, value, reason: input.reason || '', comment: String(input.comment || '').slice(0, 4000) };
+        if (manualGrade) Object.assign(payload, { manual_grade: manualGrade, original_final_grade: direct ? '' : originalFinalGrade });
+        const fingerprint = paper.automatic_rating_rules_fingerprint;
+        if (manual && versioned && GRADE_ORDER.includes(originalFinalGrade) && /^[a-f0-9]{64}$/.test(fingerprint || '')
+          && (!direct || (classification.automaticGrade === originalFinalGrade))) {
+          payload.automatic_rating = { grade: originalFinalGrade, standard_version: RATING_STANDARD_VERSION, rules_fingerprint: fingerprint };
+        }
+        if (direct) {
+          Object.assign(payload, {
+            rating_action: undo ? 'undo' : 'set', expected_revision: input.expectedRevision,
+            delta: payload.automatic_rating ? GRADE_ORDER.indexOf(payload.automatic_rating.grade) - GRADE_ORDER.indexOf(manualGrade) : null,
+            rating_evidence: {
+              rule_grade: paper.rule_grade || paper.ruleGrade || null,
+              semantic_grade: semanticEvidenceGrade(paper) || null,
+              provisional_grade: classification.provisionalGrade || null,
+              reason: classification.classificationReason,
+              standard_version: paper.rating_standard_version || null,
+              rules_fingerprint: paper.rating_rules_fingerprint || null,
+              automatic_completed: Boolean(classification.automaticGrade),
+            },
+          });
+        }
+        const digestPayload = direct ? { kind, manualGrade, expectedRevision: input.expectedRevision, reason: payload.reason, comment: payload.comment } : payload;
+        const digest = createHash('sha256').update(JSON.stringify(digestPayload)).digest('hex');
+        const duplicate = requests.get(requestId);
+        const keySet = new Set(keys);
+        const matches = [...current].filter(([, item]) => [...item.keys].some(key => keySet.has(key)));
+        if (matches.length > 1) throw new Error('FEEDBACK_IDENTITY_AMBIGUOUS');
+        const [identity, previous] = matches[0] || [keys[0], null];
+        const receipt = (revision, duplicate = false) => {
+          const latest = current.get(identity);
+          const decision = latest?.decisions.at(-1);
+          const projected = projectPaperRating(paper, { decisionRevision: latest?.revision, manual_grade: decision?.manual_grade,
+            rating_basis: latest?.undone?.rating_basis });
+          const rating = classifyLiterature(projected);
+          return { saved: true, revision, duplicate, decisionRevision: latest?.revision ?? null,
+            manualGrade: decision?.manual_grade ?? projected.manual_confirmed_grade ?? null, canUndoRating: Boolean(decision),
+            effectiveGrade: rating.needsHumanReview ? null : rating.finalGrade || null, manualReviewPending: rating.needsHumanReview,
+            reviewBucket: rating.reviewBucket };
+        };
+        if (duplicate) {
+          if (duplicate.digest !== digest || duplicate.identity !== identity) throw new Error('FEEDBACK_REQUEST_CONFLICT');
+          receipts.push(receipt(duplicate.revision, true));
+          continue;
+        }
+        if ((direct && input.expectedRevision !== (previous?.revision ?? null)) || (manual && !direct && previous?.direct)) {
+          const error = new Error('RATING_REVISION_CONFLICT');
+          error.rating = { ...receipt(null), saved: false };
+          throw error;
+        }
+        if (undo && !previous?.decisions.length) throw new Error('RATING_DECISION_NOT_FOUND');
+        if (manual && direct) {
+          const previousDecision = previous?.decisions.at(-1);
+          const basis = Object.fromEntries(RATING_BASIS_FIELDS.filter(key => paper[key] != null).map(key => [key, paper[key]]));
+          if (basis.llm_review) {
+            const { llm_review_grade, confidence, needs_human_review, review_reason } = basis.llm_review;
+            basis.llm_review = { llm_review_grade, confidence, needs_human_review, review_reason };
+          }
+          if (basis.semantic_review) {
+            const { grade, reason, review_required } = basis.semantic_review;
+            basis.semantic_review = { grade, reason, review_required };
+          }
+          payload.rating_basis = previousDecision?.rating_basis || basis;
+          if (previousDecision?.rating_action === 'set') {
+            payload.rating_evidence = previousDecision.rating_evidence;
+            payload.automatic_rating = previousDecision.automatic_rating;
+            payload.delta = payload.automatic_rating
+              ? GRADE_ORDER.indexOf(payload.automatic_rating.grade) - GRADE_ORDER.indexOf(manualGrade) : null;
+          }
+        }
+        const entry = {
+          ...payload, identity, requestId, digest, revision: state.history.length + 1,
+          created_at: new Date().toISOString(), kind, feedback, title: String(paper.title || ''),
+          doi: String(paper.doi || paper.DOI || ''), pmid: String(paper.pmid || ''), pmcid: String(paper.pmcid || ''),
+          source: input.source === 'legacy_xlsx' ? 'legacy_xlsx' : 'control_center',
+          source_row: input.sourceRow || null, ...(input.runId ? { run_id: input.runId } : {}),
+        };
+        state.history.push(entry);
+        recordPaperFeedback(current, entry);
+        requests.set(requestId, entry);
+        receipts.push(direct ? receipt(entry.revision) : { revision: entry.revision, duplicate: false });
       }
       if (receipts.some((receipt) => !receipt.duplicate)) await writeAtomicJson(canonicalFeedbackPath(this.reviewRoot), state, this.atomicOptions);
       return receipts;

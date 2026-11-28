@@ -108,7 +108,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
         if (decoded === '/api/setup') return send(200, await services.setup.status());
         if (decoded === '/api/schedule-status') return send(200, { ...await services.schedule.status(), registration: await services.automation?.status() || { state: 'unknown' } });
         if (decoded === '/api/status') return send(200, await services.review.status());
-        if (decoded === '/api/weekly') return send(200, await services.review.weekly({ offset: Number(url.searchParams.get('offset') || 0), limit: Number(url.searchParams.get('limit') || 50) }));
+        if (decoded === '/api/weekly') return send(200, await services.review.weekly({ offset: Number(url.searchParams.get('offset') || 0), limit: Number(url.searchParams.get('limit') || 50), view: url.searchParams.get('view') ?? 'weekly' }));
         if (decoded === '/api/pending-summary') return send(200, await services.review.pendingSummary());
         if (decoded === '/api/settings') return send(200, await services.config.list());
         if (decoded === '/api/credentials') return send(200, await services.secrets.list());
@@ -179,8 +179,11 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       }
       if (decoded === '/api/feedback') {
         const paper = await services.review.resolvePaper(input.runId, input.paperId);
-        const kind = input.manualGrade ? 'manual_grade' : 'paper_feedback';
-        return send(200, await services.feedback.submit({ kind, paper, requestId: input.requestId, value: input.value, manualGrade: input.manualGrade, reason: input.reason }));
+        const kind = input.undo === true ? 'manual_grade_undo' : Object.hasOwn(input, 'manualGrade') ? 'manual_grade' : 'paper_feedback';
+        if (kind === 'manual_grade_undo' && !Object.hasOwn(input, 'expectedRevision')) throw new Error('RATING_REVISION_INVALID');
+        return send(200, await services.feedback.submit({ kind, paper, runId: input.runId, requestId: input.requestId,
+          value: input.value, manualGrade: input.manualGrade, reason: input.reason,
+          ...(kind !== 'paper_feedback' && Object.hasOwn(input, 'expectedRevision') ? { expectedRevision: input.expectedRevision } : {}) }));
       }
       if (decoded === '/api/research') return send(200, await services.feedback.submit({ kind: 'research_evaluation', text: input.text, requestId: input.requestId }));
       if (decoded === '/api/decision') return send(200, await services.feedback.submit({ kind: 'rule_decision', id: input.id, decision: input.decision, revisedRule: input.revisedRule, humanApproval: input.humanApproval }));
@@ -189,6 +192,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
     } catch (error) {
       if (res.headersSent) { res.end(); return; }
       const code = /^[A-Z][A-Z_]{1,80}$/.test(error.message || '') ? error.message : 'REQUEST_FAILED';
+      if (code === 'RATING_REVISION_CONFLICT') return send(409, { error: code, rating: error.rating });
       send(code === 'BODY_TOO_LARGE' ? 413 : 400, { error: code });
     }
   });

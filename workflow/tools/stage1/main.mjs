@@ -18,7 +18,7 @@ import { writeStage1CompletedArtifacts } from "./artifact_writer.mjs";
 import { LABELS, TRIAGE_VERSION } from "../lib/grade_primitives.mjs";
 import { classifyItem } from "./rule_classifier.mjs";
 import { classifyLiterature, projectLiteratureClassification } from "./semantic_grade_synthesis.mjs";
-import { readCanonicalFeedback } from "../lib/control_feedback_service.mjs";
+import { readCanonicalFeedback, currentPaperFeedback, projectPaperRating } from "../lib/control_feedback_service.mjs";
 import { getLiteratureIdentityKeys } from "../lib/literature_identity.mjs";
 import { ensureZoteroBackendReady } from "../lib/ensure_zotero_backend_ready.mjs";
 import { checkPwshVersionGate } from "./pwsh_gate.mjs";
@@ -417,14 +417,9 @@ export async function runResearchOsPipeline({
   const ratingSnapshot = suppliedRatingSnapshot || await loadRatingRuleSnapshot({ root: ROOT, reviewRoot: REVIEW_ROOT });
   report.triage_standards = ratingSnapshot.audit;
   if (!ratingSnapshot.hasResearchIntent) report.failures.push({ stage: "triage_standards", reason: ratingSnapshot.configInvalid ? "rating_configuration_invalid" : "research_intent_missing" });
-  const humanDecisions = new Map();
-  if (!radarProfile) {
-    for (const entry of (await readCanonicalFeedback(REVIEW_ROOT)).history) {
-      if (entry.kind === 'manual_grade') humanDecisions.set(entry.identity, entry);
-    }
-  }
+  const humanDecisions = radarProfile ? [] : currentPaperFeedback(await readCanonicalFeedback(REVIEW_ROOT));
   const confirmedByKey = new Map();
-  for (const entry of humanDecisions.values()) {
+  for (const entry of humanDecisions.filter(entry => entry.decisionRevision)) {
     for (const key of entry.keys) {
       if (key.startsWith('title:')) continue;
       const previous = confirmedByKey.get(key);
@@ -433,16 +428,20 @@ export async function runResearchOsPipeline({
   }
   emitRunProgress('rule_based_triage', 'running');
   const triageStarted = Date.now();
+  const ratingMatches = (item) => {
+    const keys = getLiteratureIdentityKeys(item);
+    if (item.pending_review_id) keys.push(`review:${item.pending_review_id}`);
+    return new Set(keys.map(key => confirmedByKey.get(key)).filter(entry => entry !== undefined));
+  };
   let triagedAll = merged.map((it) => {
     const scored = classifyItem(it, ratingSnapshot);
-    const keys = getLiteratureIdentityKeys(it);
-    if (it.pending_review_id) keys.push(`review:${it.pending_review_id}`);
-    const matches = new Set(keys.map(key => confirmedByKey.get(key)).filter(entry => entry !== undefined));
+    const matches = ratingMatches(it);
     const priorDecision = matches.size === 1 ? [...matches][0] : null;
-    const confirmed = priorDecision ? manualDecisionForRecord({ id: it.pending_review_id || '', keys }, [priorDecision]) : '';
+    it = projectPaperRating(it, priorDecision);
+    const confirmed = priorDecision ? manualDecisionForRecord({ id: it.pending_review_id || '', keys: getLiteratureIdentityKeys(it) }, [priorDecision]) : '';
     const automatic = confirmed && priorDecision?.automatic_rating?.standard_version === ratingSnapshot.standardVersion
       ? priorDecision.automatic_rating : null;
-    return {
+    const triaged = {
       ...it,
       rating_standard_version: ratingSnapshot.standardVersion,
       rating_rules_fingerprint: ratingSnapshot.fingerprint,
@@ -462,7 +461,9 @@ export async function runResearchOsPipeline({
       rule_status: scored.rule_status,
       strict_exclusion_rule: scored.strict_exclusion_rule,
       review_required: Boolean(it.review_required || scored.review_required || matches.has(null) || matches.size > 1),
-      ...(confirmed ? { manual_confirmed_grade: confirmed } : {}),
+      ...(confirmed ? { manual_confirmed_grade: confirmed, manual_rating_revision: priorDecision.decisionRevision }
+        : priorDecision?.decisionRevision ? { manual_confirmed_grade: it.manual_confirmed_grade ?? null, manual_rating_revision: null,
+          manual_review_state: it.manual_review_state ?? null } : {}),
       grade: scored.grade,
       grade_label: scored.grade_label,
       grade_reason: scored.grade_reason,
@@ -481,6 +482,7 @@ export async function runResearchOsPipeline({
       推荐理由: scored.grade_reason,
       评分明细: scored,
     };
+    return triaged;
   });
   recordTiming("rule_based_triage", triageStarted, {
     input_count: merged.length,
@@ -615,6 +617,14 @@ export async function runResearchOsPipeline({
     ratingSnapshot,
   });
   for (const item of triagedAll) {
+    const matches = ratingMatches(item);
+    const previous = matches.size === 1 ? [...matches][0] : null;
+    // Reuse original evidence when this run skipped rating, including duplicate
+    // papers. Fresh results and current admission gates remain authoritative.
+    if (previous?.rating_basis && !previous.manual_grade && !item.manual_confirmed_grade
+      && ['', 'skipped', 'existing_duplicate'].includes(item.semantic_stage_status || '')) {
+      Object.assign(item, projectPaperRating({ ...item, manual_rating_revision: previous.decisionRevision }, previous));
+    }
     if (item.pre_llm_zotero_existing_duplicate && !item.semantic_stage_status) item.semantic_stage_status = 'existing_duplicate';
     Object.assign(item, projectLiteratureClassification(item));
   }

@@ -219,14 +219,15 @@ test('real isolated Local Stage 1 and XLSX agree on rule-only delivery and unkno
   const {readXlsxSheets}=await import('../../workflow/tools/lib/review_workbook_reader.mjs');
   const outputRoot=path.join(f.root,'local');
   const blocked=()=>assert.fail('Local must not call Zotero');
-  const result=await runLocalPipeline({input:path.join(f.root,'input.json'),outputRoot,llmMode:'disabled',runId:'stage2-local-rating'},{
+  const run = runId => runLocalPipeline({input:path.join(f.root,'input.json'),outputRoot,llmMode:'disabled',runId},{
     env:{PAPERECHO_EMAIL_ENABLED:'false'},
     sharedIndexPath:path.join(f.root,'shared','index.json'),
     translationCachePath:path.join(outputRoot,'translation_cache.json'),
     translateTitlesBatch:async()=>({results:[],failures:[]}),
-    runStage1:async options=>(await import('../../workflow/tools/stage1/main.mjs?stage2-local')).runResearchOsPipeline({...options,ratingSnapshot:snapshot}),
+    runStage1:async options=>(await import(`../../workflow/tools/stage1/main.mjs?fixture=${runId}`)).runResearchOsPipeline({...options,ratingSnapshot:snapshot}),
     zoteroBoundaries:{ensureBackendReady:blocked,backendFactory:blocked,desktopLauncher:blocked,stage2:blocked,stage3:blocked},
   });
+  const result = await run('initial-local-rating');
   assert.equal(result.ok,true);
   const {papers}=JSON.parse(await fs.readFile(path.join(outputRoot,'state','papers.json'),'utf8'));
   assert.equal(papers.length,2);
@@ -239,6 +240,35 @@ test('real isolated Local Stage 1 and XLSX agree on rule-only delivery and unkno
   const sheets=readXlsxSheets(result.export_path);
   assert.match(JSON.stringify(sheets.get('每日反馈')),/大学写作中反馈时机改变论证质量/);
   assert.doesNotMatch(JSON.stringify([...sheets.values()]),/一个待补充摘要的研究/);
+  const reviewRoot = path.join(outputRoot, 'review_results', '文献评价');
+  const feedback = new FeedbackService({ reviewRoot });
+  const receipt = await feedback.submit({ kind:'manual_grade', paper:ready, manualGrade:'D', requestId:'local-rate-d', expectedRevision:null });
+  assert.equal(receipt.effectiveGrade, 'D');
+  const readPaper = async () => JSON.parse(await fs.readFile(path.join(outputRoot,'state','papers.json'), 'utf8'))
+    .papers.find(row => row.doi === ready.doi);
+  await run('human-local-rating');
+  const manual = await readPaper();
+  assert.equal(manual.manual_confirmed_grade, 'D');
+  assert.equal(manual.automatic_grade, 'A');
+  assert.equal(manual.automatic_rating_rules_fingerprint, ready.automatic_rating_rules_fingerprint);
+  const { ReviewQueryService } = await import('../../workflow/tools/lib/control_review_query_service.mjs');
+  const { buildRuntimeConfig } = await import('../../workflow/tools/lib/runtime_config.mjs');
+  const { LocalRepository } = await import('../../workflow/tools/local/local_repository.mjs');
+  const localRepository = new LocalRepository(outputRoot);
+  const context = buildRuntimeConfig({ cwd:f.root, env:{review_results_OUTPUT_ROOT:outputRoot}, argv:[] });
+  const query = new ReviewQueryService({ root:f.root, context:{ ...context, localRepository, runRoot:localRepository.runsDir }, feedback });
+  const page = await query.weekly({ view:'rated' });
+  assert.equal(page.total, 1);
+  assert.equal(page.items[0].effectiveGrade, 'D');
+  assert.equal(page.items[0].zotero, 'not_used_local');
+  const target = await query.resolvePaper(page.runId, page.items[0].id);
+  await feedback.submit({ kind:'manual_grade_undo', paper:target, requestId:'local-undo-d', expectedRevision:receipt.decisionRevision });
+  assert.equal((await query.weekly({ view:'all' })).items[0].effectiveGrade, 'A');
+  await run('restored-local-rating');
+  const restored = await readPaper();
+  assert.equal(restored.final_grade, 'A');
+  assert.equal(restored.manual_confirmed_grade, null);
+  assert.deepEqual(readXlsxSheets(result.export_path), sheets);
 });
 
 test('stable D/unknown sampling and ambiguous IDs stay separate from classification', async t => {

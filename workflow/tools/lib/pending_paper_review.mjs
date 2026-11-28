@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { getLiteratureIdentityKeys } from './literature_identity.mjs';
-import { readCanonicalFeedback, currentPaperFeedback } from './control_feedback_service.mjs';
+import { readCanonicalFeedback, currentPaperFeedback, projectPaperRating } from './control_feedback_service.mjs';
 import { withAtomicJsonLock, writeAtomicJson } from './atomic_json.mjs';
 import { classifyLiterature, projectLiteratureClassification } from '../stage1/semantic_grade_synthesis.mjs';
 
@@ -116,7 +116,19 @@ export function attachPendingPaperReview(items, { state, current }) {
 export async function finalizePendingPaperReview({ reviewRoot, items, now = new Date() }) {
   const current = currentPaperFeedback(await readCanonicalFeedback(reviewRoot));
   const candidates = [];
+  const decisions = new Map();
+  for (const entry of current) {
+    if (!entry.decisionRevision) continue;
+    for (const key of entry.keys) {
+      decisions.set(key, decisions.has(key) && decisions.get(key) !== entry ? null : entry);
+    }
+  }
   for (const item of items) {
+    const keys = getLiteratureIdentityKeys(item);
+    if (item.pending_review_id) keys.push(`review:${item.pending_review_id}`);
+    const matching = new Set(keys.map(key => decisions.get(key)).filter(entry => entry !== undefined));
+    if (matching.has(null) || matching.size > 1) throw new Error('PENDING_PAPER_REVIEW_DECISION_AMBIGUOUS');
+    Object.assign(item, projectPaperRating(item, [...matching][0]));
     const prior = classifyLiterature(item);
     const confirmed = manualDecisionForRecord({ id: item.pending_review_id || '', keys: getLiteratureIdentityKeys(item) }, current)
       || (prior.classificationReason === 'canonical_manual' ? prior.finalGrade : '');

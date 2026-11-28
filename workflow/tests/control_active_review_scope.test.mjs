@@ -375,3 +375,34 @@ test('identifiable untitled Manual saves by stable identity and replays without 
   await finalizePendingPaperReview({reviewRoot:app.reviewRoot,items:replay.input});
   assert.equal(replay.input[0].manual_confirmed_grade,'B');assert.equal(replay.input[0].url,item.url);assert.equal(replay.input[0].title,'');
 });
+
+test('direct grading uses one stable paged scope and keeps run artifacts unchanged', async (t) => {
+  const app = await fixture(t);
+  const normal = Array.from({ length: 259 }, (_, index) => paper(index, false));
+  const held = Array.from({ length: 41 }, (_, index) => paper(`held-${index}`));
+  const run = { runId: 'rating-page', pipelineMode: 'desktop', status: 'completed' };
+  app.query.latestWeeklyData = async () => ({ run, items: [...normal, normal[0]] });
+  app.query.currentReviewScope = async () => ({ run, items: held });
+  const original = JSON.stringify({ normal, held });
+  const first = await app.query.weekly({ view: 'all', offset: 0, limit: 25 });
+  assert.equal(first.total, 300);
+  assert.equal(first.items.length, 25);
+  const edge = await app.query.weekly({ view: 'all', offset: 250, limit: 25 });
+  assert.deepEqual(edge.items.map(item => item.manualReviewPending), [...Array(9).fill(false), ...Array(16).fill(true)]);
+  const heldEntry = edge.items[9];
+  const heldPaper = await app.query.resolvePaper(first.runId, heldEntry.id);
+  const decision = await app.feedback.submit({ kind:'manual_grade', paper:heldPaper, expectedRevision:null, requestId:'direct-held', manualGrade:'A' });
+  assert.equal(decision.manualReviewPending, false);
+  assert.equal(decision.effectiveGrade, 'A');
+  assert.equal((await app.query.weekly({ view:'pending' })).total, 40);
+  const rated = await app.query.weekly({ view:'rated' });
+  assert.equal(rated.total, 1);
+  assert.equal(rated.items[0].id, heldEntry.id);
+  assert.equal(rated.items[0].zotero, 'not_written');
+  assert.equal((await app.query.status()).needsReview, 40);
+  const rollback = await app.feedback.submit({ kind:'manual_grade_undo', paper:heldPaper, expectedRevision:decision.decisionRevision, requestId:'undo-held' });
+  assert.equal(rollback.manualReviewPending, true);
+  assert.equal(rollback.effectiveGrade, null);
+  assert.equal((await app.query.weekly({ view:'pending' })).total, 41);
+  assert.equal(JSON.stringify({ normal, held }), original);
+});

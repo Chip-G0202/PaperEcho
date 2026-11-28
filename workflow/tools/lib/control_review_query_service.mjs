@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { buildStage4StandaloneExportSource, buildProspectiveStage4ExportSource, buildFinalExportPayload, buildFinalReviewMembership, isManualReviewReachable, buildReviewProjectionContext } from '../stage4/finalize_exports_support.mjs';
 import { buildRunSummary } from './run_summary.mjs';
-import { feedbackIdentity } from './control_feedback_service.mjs';
+import { feedbackIdentity, projectPaperRating } from './control_feedback_service.mjs';
 import { loadSourceSelectionConfig } from './literature_config.mjs';
 import { buildRuntimeConfig } from './runtime_config.mjs';
 import { buildLocalStage4ExportSource } from '../stage4/export_source_step.mjs';
@@ -32,16 +32,25 @@ export function isActiveManualReview(item, current = []) {
 // progress immediately; they never remove an item from that selected scope.
 export function getCurrentReviewLifecycle(item, current = []) {
   const keys = identityKeys(item);
-  const decision = current.find(entry => entry.keys.some(key => keys.includes(key)));
+  const decision = keys.map(key => current instanceof Map ? current.get(key)
+    : current.find(entry => entry.keys.includes(key))).find(Boolean);
+  const base = item._activeManualItem || item;
+  const projected = projectPaperRating(base, decision);
+  const evidence = getWeeklyReviewEvidence(projected);
   const manualVisible = Boolean(item._activeManualItem && isActiveManualReview(item._activeManualItem));
   const reviewScopeBucket = manualVisible ? 'manual' : getWeeklyReviewEvidence(item).reviewBucket === 'feedback' ? 'feedback' : null;
-  const manualReviewPending = manualVisible && isActiveManualReview(item._activeManualItem, current);
+  const manualReviewPending = (manualVisible || Boolean(decision?.decisionRevision)) && evidence.needsReview;
   return {
+    ...evidence,
+    effectiveGrade: manualReviewPending ? null : evidence.finalGrade || null,
     reviewScopeBucket,
-    reviewPending: keys.length > 0 && (manualVisible ? manualReviewPending : reviewScopeBucket === 'feedback' && !decision?.value),
+    reviewPending: keys.length > 0 && (manualVisible ? manualReviewPending : reviewScopeBucket === 'feedback' && !decision?.manual_grade && !decision?.value),
     manualReviewPending,
     feedback: decision?.value || null,
-    manualGrade: decision?.manual_grade || null,
+    manualGrade: decision?.manual_grade || projected.manual_confirmed_grade ||
+      (evidence.classificationReason === 'canonical_manual' ? evidence.finalGrade : null),
+    decisionRevision: decision?.decisionRevision ?? null,
+    canUndoRating: Boolean(decision?.manual_grade),
   };
 }
 export class ReviewQueryService {
@@ -125,7 +134,21 @@ export class ReviewQueryService {
         if (snapshot.schema_version !== 1 || !Array.isArray(snapshot.papers)) throw new Error('LOCAL_PAPERS_SCHEMA_UNSUPPORTED');
         const pipeline = this.pipeline(run);
         const report = pipeline ? await this.read(path.join(pipeline, 'run_report.json')) : null;
-        const source = buildLocalStage4ExportSource({ papers: snapshot.papers, runReport: report || {}, runId: run.runId });
+        // A Local snapshot can already contain a decision replayed by Runner.
+      // Recover the original queue scope from its evidence, then apply the live event.
+      const decisions = new Map();
+      for (const entry of await this.feedback?.current() || []) {
+        for (const key of entry.keys) decisions.set(key, entry);
+      }
+      const papers = snapshot.papers.map(paper => {
+        if (!paper.manual_rating_revision) return paper;
+        const decision = identityKeys(paper).map(key => decisions.get(key)).find(Boolean);
+        if (!decision?.rating_basis) return paper;
+        return { ...projectPaperRating(paper, { ...decision, manual_grade: null }),
+          _runGrade: getWeeklyReviewEvidence(paper).finalGrade,
+          manual_rating_revision: paper.manual_rating_revision };
+      });
+      const source = buildLocalStage4ExportSource({ papers, runReport: report || {}, runId: run.runId });
         return { run, report: report || {}, writeback: null, items: source.finalPayload.triaged };
       }
       const pipeline = this.pipeline(run);
@@ -198,9 +221,15 @@ export class ReviewQueryService {
     }
     const admittedKeys = new Set((weekly?.items || []).flatMap(identityKeys));
     const admittedReviews = new Set();
+    const uniqueWeekly = new Set();
     const weeklyMembership = buildFinalReviewMembership(weekly?.items || []);
     const admittedMembership = new Set([...weeklyMembership.feedback, ...weeklyMembership.manual]);
-    const weeklyItems = (weekly?.items || []).filter(item => admittedMembership.has(item)).map((item) => {
+    const weeklyItems = (weekly?.items || []).filter(item => {
+      const keys = identityKeys(item);
+      if (!admittedMembership.has(item) || keys.some(key => uniqueWeekly.has(key))) return false;
+      keys.forEach(key => uniqueWeekly.add(key));
+      return true;
+    }).map((item) => {
       const keys = identityKeys(item);
       const matches = new Set(keys.map((key) => activeByIdentity.get(key)).filter(Boolean));
       if (matches.size > 1) throw new Error('FEEDBACK_IDENTITY_AMBIGUOUS');
@@ -215,36 +244,48 @@ export class ReviewQueryService {
       reviewScope: scope, scopeItems, items: [...weeklyItems, ...held],
     };
   }
-  async weekly({ offset = 0, limit = 50 } = {}) {
+  async reviewRows(data) {
+    const current = new Map();
+    for (const entry of await this.feedback.current()) {
+      for (const key of entry.keys) current.set(key, entry);
+    }
+    return data.items.map((item, index) => {
+      const lifecycle = getCurrentReviewLifecycle(item, current);
+      return { item, id: paperId(data.run.runId, item, index, identityKeys(item)),
+        lifecycle, feedbackAllowed: identityKeys(item).length > 0 && Boolean(lifecycle.reviewScopeBucket) };
+    });
+  }
+  async weekly({ offset = 0, limit = 50, view = 'weekly' } = {}) {
     if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('PAGINATION_INVALID');
+    if (!['weekly', 'all', 'pending', 'rated'].includes(view)) throw new Error('REVIEW_FILTER_INVALID');
     const data = await this.reviewData();
     if (!data) return { runId: null, total: 0, items: [] };
-    const current = await this.feedback.current();
+    const rows = await this.reviewRows(data);
+    const selected = view === 'weekly' ? rows : rows
+      .filter(({ feedbackAllowed, lifecycle }) => feedbackAllowed &&
+        (view === 'all' || (view === 'pending' ? lifecycle.manualReviewPending : lifecycle.manualGrade)))
+      .sort((a, b) => Number(a.lifecycle.manualReviewPending) - Number(b.lifecycle.manualReviewPending));
     const rawCache = await this.read(path.join(this.researchRoot,'translation_cache.json'));
     const translationCache = new Map(Object.entries(rawCache || {}).filter(([,entry]) => entry?.ok === true).map(([title,entry]) => [normalizeTitleCacheKey(title),entry]));
     let rss;
     try { rss = await this.config.readOwner('rss_sources.json'); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     const rssPublicationLookup = buildRssPublicationLookup(Array.isArray(rss) ? rss : rss?.sources || []);
-    const items = data.items.slice(offset, offset + limit).map((item, index) => {
-      let keys = [];
-      try { keys = feedbackIdentity(item); } catch {}
-      const id = paperId(data.run.runId, item, offset + index, keys);
-      const evidence = getWeeklyReviewEvidence(item);
+    const items = selected.slice(offset, offset + limit).map(({ item, id, lifecycle, feedbackAllowed }) => {
       const pendingReview = item._heldReview === true;
       return {
-        id, feedbackAllowed: keys.length > 0 && ['feedback', 'manual'].includes(evidence.reviewBucket),
+        id, feedbackAllowed,
         ...getReviewDisplayMetadata(item._activeManualItem ? {...item,...item._activeManualItem} : item,{translationCache,rssPublicationLookup}),
         authors: (Array.isArray(item.authors) ? item.authors : [item.authors || '']).map((author) => typeof author === 'string' ? author : [author?.firstName, author?.lastName].filter(Boolean).join(' ')),
         doi: String(item.doi || item.DOI || ''), pmid: String(item.pmid || ''), url: String(item.url || item.URL || ''),
-        ...evidence,
-        grade: evidence.finalGrade, zotero: pendingReview ? 'not_written' : this.localRepository ? 'not_used_local' : 'admitted',
-        pendingReview, ...getCurrentReviewLifecycle(item, current),
+        runGrade: item._runGrade ?? (getWeeklyReviewEvidence(item).finalGrade || null),
+        grade: lifecycle.effectiveGrade, zotero: pendingReview ? 'not_written' : this.localRepository ? 'not_used_local' : 'admitted',
+        pendingReview, ...lifecycle,
         abstract: typeof item.abstract === 'string' ? item.abstract : '',
         integrity: item.integrity_status || null,
       };
     });
-    return { runId: data.run.runId, total: data.items.length, items };
+    return { runId: data.run.runId, total: selected.length, items };
   }
   async resolvePaper(runId, id) {
     const data = await this.reviewData();
@@ -257,18 +298,16 @@ export class ReviewQueryService {
     if (!matches.length) matches.push(...data.scopeItems.filter((item) => isActiveManualReview(item) && paperId(runId, item, 0, identityKeys(item)) === id));
     if (matches.length !== 1) throw new Error('PAPER_NOT_FOUND');
     feedbackIdentity(matches[0]);
-    return matches[0];
+    return matches[0]._activeManualItem || matches[0];
   }
-  async pendingSummary() {
-    let offset = 0; let total = 0; const items = [];
-    do {
-      const page = await this.weekly({ offset, limit: 200 });
-      total = page.total; items.push(...page.items); offset += page.items.length;
-      if (!page.items.length) break;
-    } while (offset < total);
+  async pendingSummary({ includeLiterature = false } = {}) {
+    const data = await this.reviewData();
+    const rows = data ? await this.reviewRows(data) : [];
+    const items = rows.filter(row => row.feedbackAllowed).map(row => row.lifecycle);
     return {
-      normal: items.filter((item) => item.reviewScopeBucket === 'feedback' && !item.pendingReview && item.feedbackAllowed && item.reviewPending).length,
-      manual: items.filter((item) => item.reviewScopeBucket === 'manual' && item.feedbackAllowed && item.reviewPending).length,
+      normal: items.filter((item) => item.reviewScopeBucket === 'feedback' && item.reviewPending).length,
+      manual: items.filter((item) => item.manualReviewPending).length,
+      ...(includeLiterature ? { literature: rows.filter(({ item, lifecycle }) => !item._heldReview && !['excluded', 'blocked'].includes(lifecycle.reviewBucket) && ['A', 'B', 'C'].includes(lifecycle.effectiveGrade)).length } : {}),
       rules: (await this.rules.list()).filter(isActiveRuleSuggestion).length,
     };
   }
@@ -283,13 +322,14 @@ export class ReviewQueryService {
       const report = await this.read(path.join(pipeline, 'run_report.json'));
       if (report?.profile === 'radar' || report?.runtime_profile === 'radar') { radar = run; break; }
     }
+    const pending = await this.pendingSummary({ includeLiterature: true });
     return { lastWeekly: weekly?.run.startedAt || null, lastRadar: radar?.startedAt || null,
       lastRun: runs[0] ? { at: runs[0].startedAt, status: runs[0].status } : null,
       nextScheduledRun: null, zotero: weekly ? 'last_writeback_available_not_live_probe' : 'unknown',
       sources: loadSourceSelectionConfig({ root: this.root }).enabled_sources,
       counts: summary?.counts || null, integrity: summary?.integrity || null,
-      needsReview: (await this.pendingSummary()).manual,
-      pendingSuggestions: (await this.rules.list()).filter(isActiveRuleSuggestion).length,
+      needsReview: pending.manual, needsRating: pending.normal, literatureCount: pending.literature,
+      pendingSuggestions: pending.rules,
     };
   }
 }

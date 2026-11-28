@@ -255,6 +255,10 @@ export function classifyLiterature(item = {}, { semanticStageStatus } = {}) {
   const semantic = semanticEvidenceGrade(item);
   const confirmed = decisionGrade(item.manual_confirmed_grade || (['manual_abc','manual_d'].includes(item.manual_review_state) ? item.final_grade || item.grade : ''));
   const result = (finalGrade, reviewBucket, classificationReason, disagreementType = '') => ({ finalGrade, reviewBucket, classificationReason, needsHumanReview: reviewBucket === 'manual', disagreementType });
+  if (item.manual_rating_revision && item.strict_exclusion_rule) return result(confirmed, 'excluded', 'strict_exclusion');
+  if (item.manual_rating_revision && (item.rating_config_invalid || item.journal_quality_excluded || item.integrity_status === 'retraction')) {
+    return result(confirmed, 'blocked', 'independent_delivery_hold');
+  }
   if (confirmed) return result(confirmed, confirmed === 'D' ? 'excluded' : 'feedback', 'canonical_manual');
   const stageStatus = item.semantic_stage_status || semanticStageStatus;
   if (stageStatus === 'failed' || item.semantic_source === 'llm_title_review_failed') return result(rule, null, 'semantic_stage_failure');
