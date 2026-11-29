@@ -1,3 +1,6 @@
+import { recoverRatingBindings, withZoteroRatingMutation } from '../lib/zotero_rating_sync.mjs';
+import { currentPaperFeedback, feedbackIdentity, projectPaperRating, readCanonicalFeedback } from '../lib/control_feedback_service.mjs';
+import { projectLiteratureClassification } from '../stage1/semantic_grade_synthesis.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -122,8 +125,15 @@ export async function migrateRatedItems({ rootKey, worthyKey, now, zoteroBackend
     recovery,
   });
 }
-export async function runZoteroWriteback({ argv = process.argv, recovery = null, launchDesktop } = {}) {
+export async function runZoteroWriteback(options = {}) {
   assertProfileCapability(runtimeProfile(), "zoteroWrite");
+  const argv = options.argv || process.argv;
+  const runtime = buildRuntimeConfig({ argv });
+  if (buildRuntimeSafetyConfig({ argv, runtime }).dry_run) return runLockedZoteroWriteback(options);
+  return withZoteroRatingMutation(runtime.reviewRoot, () => runLockedZoteroWriteback(options), 30000);
+}
+
+async function runLockedZoteroWriteback({ argv = process.argv, recovery = null, launchDesktop } = {}) {
   // Rebuild runtime config to pick up any env var changes (e.g., ZOTERO_PROJECT_ROOT)
   const RUNTIME = buildRuntimeConfig({ argv });
   const ROOT = RUNTIME.projectRoot;
@@ -166,7 +176,22 @@ export async function runZoteroWriteback({ argv = process.argv, recovery = null,
     stage1RunReport = JSON.parse(await fs.readFile(runReportPath, "utf8"));
   } catch {}
   const itemsAll = (limit ? triaged.slice(offset, offset + limit) : triaged.slice(offset));
-  const items = itemsAll.filter((x) => x.grade !== "D");
+  const latest = new Map();
+  for (const entry of currentPaperFeedback(await readCanonicalFeedback(RUNTIME.reviewRoot))) {
+    if (entry.directRating) for (const key of entry.keys) latest.set(key, entry);
+  }
+  const items = itemsAll.flatMap(item => {
+    let keys;
+    try { keys = feedbackIdentity(item); } catch { return item.grade === 'D' ? [] : [item]; }
+    const matches = new Set(keys.map(key => latest.get(key)).filter(Boolean));
+    if (matches.size > 1) return [];
+    const [entry] = matches;
+    if (!entry) return item.grade === 'D' ? [] : [item];
+    const projected = projectLiteratureClassification(projectPaperRating(item, entry));
+    return ['A','B','C'].includes(projected.final_grade) && !projected.needs_human_review
+      && !projected.strict_exclusion_rule && !projected.rating_config_invalid
+      && !projected.journal_quality_excluded && projected.integrity_status !== 'retraction' ? [projected] : [];
+  });
   console.log("[Stage2] Items to writeback:", items.length);
   if (items.length === 0 && integrityPlan.length === 0) {
     console.log("[Stage2] No ABC items to writeback, skipping writeback");
@@ -228,6 +253,8 @@ export async function runZoteroWriteback({ argv = process.argv, recovery = null,
     : null;
   await ensureZoteroBackendReadyForWriteback({ launchDesktop });
   const zoteroBackend = (await getZoteroBackendClient()).callTool.adapter;
+  const boundRunId = process.env.PAPERECHO_RUN_ID;
+  const syncLibrary = boundRunId && await Promise.resolve().then(() => zoteroBackend.ratingSyncLibrary()).catch(() => null);
 
   const managedCollections = await prepareManagedCollections({ zoteroBackendCall: zoteroBackendToolCall, collectionScopeBlocks });
   const {
@@ -512,6 +539,18 @@ export async function runZoteroWriteback({ argv = process.argv, recovery = null,
     summary.verified_write_identity_set_match = true;
     summary.radar_queue_results = verified.queueResults;
     await writeAtomicJson(summaryPath, summary);
+  }
+  if (syncLibrary && summary.verified_write_items?.length && !stopForHighRisk) {
+    const currentLibrary = await Promise.resolve().then(() => zoteroBackend.ratingSyncLibrary()).catch(() => null);
+    if (currentLibrary?.id === syncLibrary.id && currentLibrary.backend === syncLibrary.backend) {
+      const verifiedKeys = new Set(summary.verified_write_items.map(item => item.itemKey));
+      summary.rating_sync_run_id = boundRunId;
+      summary.rating_sync_library = { backend:syncLibrary.backend, id:syncLibrary.id };
+      summary.rating_sync_unverified_items = writebackItems.filter(item =>
+        dailyAttachFailureKeys.has(item.itemKey) || !verifiedKeys.has(item.itemKey)).map(item => item.itemKey);
+      await writeAtomicJson(summaryPath, summary);
+      await recoverRatingBindings(RUNTIME.reviewRoot, summary);
+    }
   }
   console.log(JSON.stringify(summary, null, 2));
   return summary;

@@ -229,6 +229,11 @@ export class ZoteroAdapter {
     return this.backend.moveItemsBetweenCollections(itemKeys, fromCollectionKey, toCollectionKey, options);
   }
 
+  async ratingSyncLibrary() {
+    this._ensureInitialized();
+    return this.backend.ratingSyncLibrary();
+  }
+
   async getItemDetails(itemKey, mode = "preview") {
     this._ensureInitialized();
     return this.backend.getItemDetails(itemKey, mode);

@@ -1,9 +1,10 @@
+import { ratingBinding } from './zotero_rating_binding.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { buildStage4StandaloneExportSource, buildProspectiveStage4ExportSource, buildFinalExportPayload, buildFinalReviewMembership, isManualReviewReachable, buildReviewProjectionContext } from '../stage4/finalize_exports_support.mjs';
 import { buildRunSummary } from './run_summary.mjs';
-import { feedbackIdentity, projectPaperRating } from './control_feedback_service.mjs';
+import { feedbackIdentity, projectPaperRating, publicZoteroSync } from './control_feedback_service.mjs';
 import { loadSourceSelectionConfig } from './literature_config.mjs';
 import { buildRuntimeConfig } from './runtime_config.mjs';
 import { buildLocalStage4ExportSource } from '../stage4/export_source_step.mjs';
@@ -51,6 +52,7 @@ export function getCurrentReviewLifecycle(item, current = []) {
     reviewPending: keys.length > 0 && (manualVisible ? manualReviewPending : reviewScopeBucket === 'feedback' && !decision?.manual_grade && !decision?.value),
     manualReviewPending,
     feedback: decision?.value || null,
+    ...(decision?.zotero_sync && { zoteroSync:publicZoteroSync(decision.zotero_sync) }),
     manualGrade: decision?.manual_grade || projected.manual_confirmed_grade ||
       (evidence.classificationReason === 'canonical_manual' ? evidence.finalGrade : null),
     decisionRevision: decision?.decisionRevision ?? null,
@@ -58,11 +60,13 @@ export function getCurrentReviewLifecycle(item, current = []) {
   };
 }
 export class ReviewQueryService {
-  constructor({ root, context = buildRuntimeConfig({ cwd: root, env: {}, argv: [] }), reviewRoot = context.reviewRoot, feedback, rules, config }) {
+  constructor({ root, context = buildRuntimeConfig({ cwd: root, env: {}, argv: [] }), reviewRoot = context.reviewRoot, feedback, rules, config, zoteroRatingApplicable = ['desktop','web'].includes(context.mode) }) {
     Object.assign(this, { root: path.resolve(root), reviewRoot, feedback, rules });
     this.config = config || new ConfigService({root:this.root, env:context.env || {}, configPath:context.configPath});
     this.researchRoot = path.resolve(context.researchRoot);
     this.localRepository = context.localRepository;
+    this.mode = context.mode;
+    this.zoteroRatingApplicable = zoteroRatingApplicable;
     this.runRoot = context.runRoot || path.join(reviewRoot, 'runs');
     this.allowedRoots = [reviewRoot, this.researchRoot, this.localRepository?.root].filter(Boolean).map((entry) => path.resolve(entry));
   }
@@ -255,6 +259,7 @@ export class ReviewQueryService {
     }
     return data.items.map((item, index) => {
       const lifecycle = getCurrentReviewLifecycle(item, current);
+      if (!this.zoteroRatingApplicable) delete lifecycle.zoteroSync;
       return { item, id: paperId(data.run.runId, item, index, identityKeys(item)),
         lifecycle, feedbackAllowed: identityKeys(item).length > 0 && Boolean(lifecycle.reviewScopeBucket) };
     });
@@ -291,7 +296,7 @@ export class ReviewQueryService {
     });
     return { runId: data.run.runId, total: selected.length, items };
   }
-  async resolvePaper(runId, id) {
+  async resolvePaper(runId, id, { forRating = false } = {}) {
     const data = await this.reviewData();
     if (!data || data.run.runId !== runId) throw new Error('WEEKLY_CHANGED_RELOAD');
     const matches = (data?.items || []).filter((item, index) => {
@@ -302,7 +307,13 @@ export class ReviewQueryService {
     if (!matches.length) matches.push(...data.scopeItems.filter((item) => isActiveManualReview(item) && paperId(runId, item, 0, identityKeys(item)) === id));
     if (matches.length !== 1) throw new Error('PAPER_NOT_FOUND');
     feedbackIdentity(matches[0]);
-    return matches[0]._activeManualItem || matches[0];
+    const row = matches[0];
+    const paper = row._activeManualItem || row;
+    if (!forRating) return paper;
+    const backend = { desktop:'cli', web:'web_api' }[this.mode];
+    if (!backend) return { paper };
+    const binding = data.writeback?.rating_sync_run_id === runId ? ratingBinding(data.writeback, row, backend) : null;
+    return { paper, zoteroSync:binding ? { binding } : { reason:row._heldReview ? 'not_written' : 'identity' } };
   }
   async pendingSummary({ includeLiterature = false } = {}) {
     const data = await this.reviewData();

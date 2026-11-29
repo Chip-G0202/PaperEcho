@@ -1,3 +1,4 @@
+import { ZoteroRatingSync, createRatingBackend } from './zotero_rating_sync.mjs';
 import { ControlRunService } from './control_run_service.mjs';
 import { ControlAutomationService } from './control_automation_service.mjs';
 import path from 'node:path';
@@ -28,7 +29,18 @@ export function createControlServices({ root, reviewRoot, env = process.env, llm
     ruleDecision: (input) => rules.decideWithReceipt(input),
     researchEvaluation: input => research.submit(input),
   });
-  const review = new ReviewQueryService({ root, reviewRoot, feedback, rules, context, config });
+  const zoteroSync = ['desktop','web'].includes(context.mode) && !['radar', 'daily_radar'].includes(env.PAPERECHO_RUN_PROFILE)
+    ? new ZoteroRatingSync({ reviewRoot, backendFactory: async kind => {
+      if (kind !== { desktop:'cli', web:'web_api' }[context.mode]) throw new Error('ZOTERO_LIBRARY_UNVERIFIED');
+      const owner = await config.readOwnerOrTemplate('paperecho.config.json');
+      const active = ['desktop','web','local'].filter(mode => owner.value?.[mode]?.enabled === true);
+      if (!owner.present || active.length && (active.length !== 1 || !active.includes(context.mode))) throw new Error('ZOTERO_LIBRARY_UNVERIFIED');
+      if (kind === 'cli') return createRatingBackend(context.mode, env);
+      const userId = owner.value?.web?.userId;
+      if (!userId || String(userId) !== String(env.ZOTERO_USER_ID)) throw new Error('ZOTERO_LIBRARY_UNVERIFIED');
+      return secrets.withCredential('ZOTERO_API_KEY', key => createRatingBackend(context.mode, env, key));
+    } }) : null;
+  const review = new ReviewQueryService({ root, reviewRoot, feedback, rules, context, config, zoteroRatingApplicable:Boolean(zoteroSync) });
   const automation = new ControlAutomationService({ config, context, env });
   config.afterSave = updates => automation.changed(updates);
   const schedule = new ControlScheduleStatusService({ context: { ...context, reviewRoot }, config });
@@ -37,5 +49,5 @@ export function createControlServices({ root, reviewRoot, env = process.env, llm
   const doctor = new DoctorService({ config, secrets, research, review, context, env });
   const supportBundle = new SupportBundleService({ doctor, secrets, context, env });
   const manualRun = new ControlRunService({ config, doctor, review, context, env });
-  return { manualRun, feedback, config, rules, secrets, review, schedule, automation, notifications, research, setup, doctor, supportBundle };
+  return { manualRun, feedback, zoteroSync, config, rules, secrets, review, schedule, automation, notifications, research, setup, doctor, supportBundle };
 }

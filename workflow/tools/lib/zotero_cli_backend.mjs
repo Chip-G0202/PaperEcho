@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 /**
  * Zotero CLI Backend
  *
@@ -591,10 +592,47 @@ export class ZoteroCliBackend extends ZoteroBackendBase {
     };
   }
 
+  async ratingSyncLibrary() {
+    const response = await this._exec(["js", `return { id: Zotero.Libraries.userLibraryID, directory: Zotero.DataDirectory.dir };`],
+      { retries:1, timeoutMs:7000 });
+    const { id, directory } = extractData(response, {}) || {};
+    if (!Number.isSafeInteger(id) || id <= 0 || typeof directory !== "string" || !directory) throw new Error("ZOTERO_LIBRARY_UNVERIFIED");
+    return { backend:"cli", id:createHash("sha256").update(JSON.stringify([id,directory])).digest("hex"), bridge:{ id, directory } };
+  }
+
+  async writeRatingCollections({ library, itemKey, expected, expectedData, next, checks }) {
+    const identity = { DOI:expectedData.DOI || "", url:expectedData.url || "", extra:expectedData.extra || "" };
+    const input = JSON.stringify({ library:library.bridge, itemKey, expected, identity, next, checks, deadline:Date.now() + 8000 });
+    const response = await this._exec(["js", `return await Zotero.DB.executeTransaction(async () => {
+      const plan = ${input};
+      const id = Zotero.Libraries.userLibraryID;
+      if (!plan.library || id !== plan.library.id || Zotero.DataDirectory.dir !== plan.library.directory) return { state:"identity" };
+      const item = Zotero.Items.getByLibraryAndKey(id, plan.itemKey);
+      if (!item || item.deleted || !item.isRegularItem()) return { state:"identity" };
+      for (const [field, value] of Object.entries(plan.identity)) {
+        if ((item.getField(field) || "") !== value) return { state:"conflict" };
+      }
+      const current = item.getCollections().map(key => Zotero.Collections.get(key)?.key);
+      if (current.length !== plan.expected.length || current.some(key => !plan.expected.includes(key))) return { state:"conflict" };
+      for (const check of plan.checks) {
+        const c = Zotero.Collections.getByLibraryAndKey(id, check.key);
+        const parent = c?.parentID ? Zotero.Collections.get(c.parentID)?.key : "";
+        if (!c || c.deleted || c.name !== check.name || parent !== check.parent) return { state:"conflict" };
+      }
+      const collections = plan.next.map(key => Zotero.Collections.getByLibraryAndKey(id, key)?.id);
+      if (collections.some(value => !value)) return { state:"conflict" };
+      if (Date.now() > plan.deadline) return { state:"expired" };
+      item.setCollections(collections);
+      await item.save();
+      return { state:"written" };
+    });`], { retries:1, timeoutMs:10000 });
+    return extractData(response, {})?.state;
+  }
+
   // ─── 集合读取 ───
 
   async getCollections(options = {}) {
-    const result = await this._exec(["collection", "tree", "--json"]);
+    const result = await this._exec(["collection", "tree", "--json"], options);
     const data = extractData(result, []);
     return Array.isArray(data) ? flattenCollectionsTree(data) : [];
   }

@@ -994,6 +994,65 @@ async function paperReview(showIntro = true) {
     receipt.setAttribute('role', 'status');
     const grades = new Map();
     let request;
+    let syncTimer;
+    let syncEpoch = 0;
+    let showZoteroSuccess = false;
+    const syncStatus = el('p', '', 'meta');
+    syncStatus.setAttribute('role', 'status');
+    const retrySync = button('重试 Zotero 同步', () => refreshZotero('retry'));
+    function renderZotero() {
+      const { status, reason, retryable } = item.zoteroSync || {};
+      const messages = {
+        pending:'Zotero 待同步', syncing:'正在同步至 Zotero…', failed:'Zotero 同步失败',
+        synced:showZoteroSuccess ? '已同步至 Zotero' : '', unchanged:'',
+        blocked:({ not_written:'尚未交付 Zotero。', no_grade:'当前没有生效等级，Zotero 分类待确认。',
+          collection:'找不到可安全使用的 Zotero 分类。', library:'无法确认当前 Zotero 文库。',
+          delivery_hold:'文献交付受限，Zotero 分类保持原状。' })[reason] || '无法确认这篇文献的 Zotero 对应记录。',
+      };
+      const failure = ({ auth:'请检查连接凭据。', busy:'服务繁忙，请稍后重试。', conflict:'文献分类同时发生变化。',
+        timeout:'Zotero 响应超时。', unverified:'未能核验分类结果。', identity:'对应文献已无法确认。' })[reason];
+      syncStatus.textContent = [messages[status], status === 'failed' && failure].filter(Boolean).join(' · ');
+      syncStatus.hidden = !syncStatus.textContent;
+      retrySync.hidden = !['failed','pending'].includes(status) && !retryable;
+    }
+    function watchZotero(remaining = 7, delay = 500) {
+      if (syncTimer) clearTimeout(syncTimer);
+      if (!remaining || !['pending','syncing'].includes(item.zoteroSync?.status)) return;
+      syncTimer = setTimeout(() => refreshZotero('status', remaining - 1, delay), delay);
+    }
+    async function refreshZotero(action, remaining = 7, delay = 500) {
+      if (!card.isConnected) return;
+      const epoch = syncEpoch;
+      const revision = item.decisionRevision;
+      retrySync.disabled = true;
+      try {
+        const result = await api('/api/feedback/zotero', { action, runId, paperId:item.id });
+        if (syncEpoch !== epoch || item.decisionRevision !== revision) return;
+        if (result.decisionRevision !== revision) {
+          syncStatus.textContent = '评级已在其他页面更新，请刷新查看同步结果。';
+          syncStatus.hidden = false;
+          retrySync.hidden = true;
+          return;
+        }
+        item.zoteroSync = result.zoteroSync;
+        showZoteroSuccess = result.zoteroSync?.status === 'synced';
+        if (showZoteroSuccess) setTimeout(() => {
+          if (epoch !== syncEpoch || !card.isConnected) return;
+          showZoteroSuccess = false;
+          renderZotero();
+        }, 5000);
+        renderZotero();
+        watchZotero(remaining, Math.min(delay * 2, 4000));
+      } catch {
+        if (syncEpoch === epoch) {
+          syncStatus.textContent = '暂时无法读取 Zotero 同步状态。';
+          syncStatus.hidden = false;
+          retrySync.hidden = false;
+        }
+      } finally {
+        retrySync.disabled = false;
+      }
+    }
     const undo = controlButton('撤销人工评级');
     const undoControls = el('div', undefined, 'actions');
     undoControls.append(undo);
@@ -1021,6 +1080,7 @@ async function paperReview(showIntro = true) {
       details.hidden = !evidence.children.length;
       for (const [grade, choice] of grades) choice.setAttribute('aria-pressed', String(item.manualGrade === grade));
       undo.hidden = undoControls.hidden = !item.canUndoRating;
+      renderZotero();
     }
     async function save(value) {
       if (state.busy || value === 'undo' && !item.canUndoRating) return;
@@ -1034,12 +1094,18 @@ async function paperReview(showIntro = true) {
         const result = await api('/api/feedback', { runId, paperId: item.id, expectedRevision: request.expectedRevision,
           requestId: request.id, ...(value === 'undo' ? { undo: true } : { manualGrade: value }) });
         if (!result.saved) throw new Error('未确认保存，请重试。');
-        Object.assign(item, result);
+        ++syncEpoch;
+        showZoteroSuccess = false;
+        Object.assign(item, { zoteroSync:undefined }, result);
+        watchZotero();
         request = null;
         receipt.textContent = value === 'undo' ? '已撤销本次人工评级。' : '人工评级已保存。';
       } catch (error) {
         if (error.rating) {
-          Object.assign(item, error.rating);
+          ++syncEpoch;
+          showZoteroSuccess = false;
+          Object.assign(item, { zoteroSync:undefined }, error.rating);
+          watchZotero();
           request = null;
           receipt.textContent = '评级已在其他页面更新。已显示最新状态，请重新选择。';
         } else receipt.textContent = error.message;
@@ -1058,8 +1124,9 @@ async function paperReview(showIntro = true) {
       event.preventDefault();
       save(grade);
     });
-    card.append(badges, chain, details, el('h4', '人工评级'), actions, undoControls, receipt);
+    card.append(badges, chain, details, el('h4', '人工评级'), actions, undoControls, receipt, syncStatus, retrySync);
     sync();
+    watchZotero();
     return card;
   }
 

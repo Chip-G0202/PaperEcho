@@ -177,13 +177,25 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
         }
         return send(400, { error: 'CREDENTIAL_ACTION_NOT_SUPPORTED' });
       }
-      if (decoded === '/api/feedback') {
+      if (decoded === '/api/feedback/zotero') {
+        if (!services.zoteroSync) return send(200, {});
+        if (!['status', 'retry'].includes(input.action)) return send(400, { error:'ZOTERO_SYNC_ACTION_INVALID' });
         const paper = await services.review.resolvePaper(input.runId, input.paperId);
+        return send(200, await services.zoteroSync.status(paper, input.action === 'retry'));
+      }
+      if (decoded === '/api/feedback') {
         const kind = input.undo === true ? 'manual_grade_undo' : Object.hasOwn(input, 'manualGrade') ? 'manual_grade' : 'paper_feedback';
         if (kind === 'manual_grade_undo' && !Object.hasOwn(input, 'expectedRevision')) throw new Error('RATING_REVISION_INVALID');
-        return send(200, await services.feedback.submit({ kind, paper, runId: input.runId, requestId: input.requestId,
-          value: input.value, manualGrade: input.manualGrade, reason: input.reason,
-          ...(kind !== 'paper_feedback' && Object.hasOwn(input, 'expectedRevision') ? { expectedRevision: input.expectedRevision } : {}) }));
+        const direct = kind !== 'paper_feedback' && Object.hasOwn(input, 'expectedRevision');
+        const resolution = direct && services.zoteroSync
+          ? await services.review.resolvePaper(input.runId, input.paperId, { forRating:true })
+          : { paper:await services.review.resolvePaper(input.runId, input.paperId) };
+        const result = await services.feedback.submit({ kind, ...resolution, runId:input.runId, requestId:input.requestId,
+          value:input.value, manualGrade:input.manualGrade, reason:input.reason,
+          ...(direct ? { expectedRevision:input.expectedRevision } : {}) });
+        if (services.zoteroSync && result.zoteroSync?.status === 'pending') services.zoteroSync.request();
+        if (!services.zoteroSync) delete result.zoteroSync;
+        return send(200, result);
       }
       if (decoded === '/api/research') return send(200, await services.feedback.submit({ kind: 'research_evaluation', text: input.text, requestId: input.requestId }));
       if (decoded === '/api/decision') return send(200, await services.feedback.submit({ kind: 'rule_decision', id: input.id, decision: input.decision, revisedRule: input.revisedRule, humanApproval: input.humanApproval }));
@@ -192,7 +204,10 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
     } catch (error) {
       if (res.headersSent) { res.end(); return; }
       const code = /^[A-Z][A-Z_]{1,80}$/.test(error.message || '') ? error.message : 'REQUEST_FAILED';
-      if (code === 'RATING_REVISION_CONFLICT') return send(409, { error: code, rating: error.rating });
+      if (code === 'RATING_REVISION_CONFLICT') {
+        if (!services.zoteroSync && error.rating) delete error.rating.zoteroSync;
+        return send(409, { error:code, rating:error.rating });
+      }
       send(code === 'BODY_TOO_LARGE' ? 413 : 400, { error: code });
     }
   });
@@ -202,6 +217,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
   // Called once per owned local backend, not on GET, tab navigation or Headless runs.
   await services.automation?.reconcile();
+  services.zoteroSync?.request();
   return { server, url: `http://${host === '::1' ? '[::1]' : host}:${server.address().port}` };
 }
 

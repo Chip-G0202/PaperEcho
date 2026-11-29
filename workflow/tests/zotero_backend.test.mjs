@@ -117,18 +117,10 @@ describe("zotero_cli_executor", () => {
 
   it("executeCli handles truly invalid JSON gracefully", async () => {
     const { executeCli } = await import("../tools/lib/zotero_cli_executor.mjs");
-    // Write a temp file with non-JSON content and read it
-    const fs = await import("node:fs");
-    const tmpFile = "workflow/tests/_tmp_test_output.txt";
-    fs.writeFileSync(tmpFile, "not json at all");
-    try {
-      const result = await executeCli("node", ["-e", `console.log(require('fs').readFileSync('${tmpFile}','utf8'))`], { json: true, timeoutMs: 5000 });
-      assert.equal(result.exitCode, 0);
-      assert.equal(result.data, null); // JSON parse failed
-      assert.equal(result.stdout, "not json at all");
-    } finally {
-      fs.unlinkSync(tmpFile);
-    }
+    const result = await executeCli("node", ["-e", "console.log('not json at all')"], { json: true, timeoutMs: 5000 });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.data, null);
+    assert.equal(result.stdout, "not json at all");
   });
 
   it("checkCliAvailable returns true for node", async () => {

@@ -45,6 +45,28 @@ async function setup(t, count = 0, options = {}) {
   return { ...running, root, reviewRoot, pipeline, request, auth, get, post, write, services, llmCalls: () => llmCalls };
 }
 
+test('Zotero sync status and retry require current paper scope, same origin and CSRF', async t => {
+  const app = await setup(t, 2);
+  const page = (await app.get('/api/weekly')).json;
+  const paperId = page.items[0].id;
+  const calls = [];
+  app.services.zoteroSync = { status:async (paper, retry) => {
+    calls.push({ paper, retry });
+    return { zoteroSync:{ status:'pending' }, decisionRevision:1 };
+  } };
+  const route = '/api/feedback/zotero';
+  const payload = { action:'retry', runId:page.runId, paperId, itemKey:'FORGED01', libraryId:'untrusted' };
+  assert.equal((await app.post(route, payload, {origin:'http://wrong.invalid'})).status, 403);
+  assert.equal((await app.post(route, payload, {'x-csrf-token':'wrong'})).status, 403);
+  assert.equal((await app.post(route, {...payload,paperId:'forged'})).status, 400);
+  assert.equal(calls.length, 0);
+  assert.equal((await app.post(route, payload)).json.zoteroSync.status, 'pending');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].retry, true);
+  assert.notEqual(calls[0].paper.itemKey, 'FORGED01');
+  assert.equal(calls[0].paper.libraryId, undefined);
+});
+
 test('System application version reads packaged code metadata, never workspace or compatibility versions', async (t) => {
   const app = await setup(t);
   const metadata = path.join(app.root, 'package.json');

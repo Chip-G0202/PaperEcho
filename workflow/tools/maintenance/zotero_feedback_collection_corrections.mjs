@@ -1,3 +1,4 @@
+import { protectsDirectRating, withZoteroRatingMutation } from '../lib/zotero_rating_sync.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -221,6 +222,10 @@ function baseAction(entry) {
     match_method: entry.match_method || "",
     match_key: entry.match_key || "",
     source_path: entry.source_path || "",
+    doi: entry.record?.doi || entry.record?.DOI || entry.feedback?.doi || "",
+    pmid: entry.record?.pmid || entry.feedback?.pmid || "",
+    pmcid: entry.record?.pmcid || entry.feedback?.pmcid || "",
+    canonical_identity: entry.feedback?.canonical_identity || "",
   };
 }
 
@@ -615,12 +620,19 @@ export async function applyCorrectionPlan(plan, {
   applyDropQuarantine = false,
   collectionGuard = null,
   collectionScopeBlocks = null,
+  mayMove = async () => true,
 } = {}) {
+  const allowed = async action => {
+    if (await mayMove(action)) return true;
+    action.status = "superseded_by_direct_rating";
+    return false;
+  };
   const locallyCreatedAllowedCollectionKeys = new Set();
   if (applyMovesAndCleanup) {
     for (const action of plan.actions || []) {
       if (action.status !== "planned" || action.action !== "move_between_grade_collections") continue;
       try {
+        if (!await allowed(action)) continue;
         if (collectionGuard) {
           const target = collectionGuard.checkCollectionKey(action.target_collection_key, { action: "add_items_to_collection", role: "target_grade" });
           if (!target.ok) {
@@ -666,6 +678,9 @@ export async function applyCorrectionPlan(plan, {
     }
   }
   if (applyDropQuarantine) {
+    const drops = (plan.actions || []).filter(action => action.status === "planned" && action.action === "move_drop_to_delete_review_collection");
+    for (const action of drops) await allowed(action);
+    if (!drops.some(action => action.status === "planned")) return plan;
     let deleteReviewCollectionKey = "";
     for (const action of plan.actions || []) {
       if (action.status === "planned" && action.action === "move_drop_to_delete_review_collection" && action.target_collection_key) {
@@ -713,6 +728,7 @@ export async function applyCorrectionPlan(plan, {
     for (const action of plan.actions || []) {
       if (action.status !== "planned" || action.action !== "move_drop_to_delete_review_collection") continue;
       try {
+        if (!await allowed(action)) continue;
         if (collectionGuard) {
           if (!locallyCreatedAllowedCollectionKeys.has(action.target_collection_key)) {
             const target = collectionGuard.checkCollectionKey(action.target_collection_key, { action: "add_items_to_collection", role: "delete_review_target" });
@@ -869,13 +885,14 @@ export async function runZoteroFeedbackCollectionCorrections({
   Object.assign(plan, collectionGuard.audit, summarizeCollectionScopeBlocks(collectionScopeBlocks));
   if (quarantineDropItems && !plan.root_collection_key) throw new Error("root collection 文献池 not found");
   if (apply || argv.includes("--apply-quarantine-drops")) {
-    await applyCorrectionPlan(plan, {
+    await withZoteroRatingMutation(runtime.reviewRoot, () => applyCorrectionPlan(plan, {
+      mayMove: async action => !await protectsDirectRating(runtime.reviewRoot, action),
       mcpToolCall,
       applyMovesAndCleanup: apply,
       applyDropQuarantine: argv.includes("--apply-quarantine-drops"),
       collectionGuard,
       collectionScopeBlocks,
-    });
+    }), 30000);
     Object.assign(plan, summarizeCollectionScopeBlocks(collectionScopeBlocks));
   }
   const summary = summarize(plan, argv.includes("--apply-quarantine-drops") ? "apply-quarantine-drops" : quarantineDropItems ? "dry-run-quarantine-drops" : apply ? "apply" : "dry-run");

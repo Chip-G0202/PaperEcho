@@ -926,6 +926,24 @@ export class ZoteroWebApiBackend extends ZoteroBackendBase {
 
   // ─── 项目读取 ───
 
+  ratingSyncLibrary() {
+    if (this.apiBase !== ZOTERO_WEB_API_BASE || !/^\d+$/.test(this.userId) || !this.apiKey) throw new Error("ZOTERO_LIBRARY_UNVERIFIED");
+    return { backend:"web_api", id:`user:${this.userId}` };
+  }
+
+  async writeRatingCollections({ library, itemKey, version, next }) {
+    if (this.ratingSyncLibrary().id !== library.id) return "identity";
+    try {
+      await this._request("PATCH", `/items/${itemKey}`, { collections:next }, {
+        ifUnmodifiedSinceVersion:this._requireVersion(version, "rating_sync"), retries:1,
+      });
+      return "written";
+    } catch (error) {
+      if ([409, 412].includes(error.status)) return "conflict";
+      throw error;
+    }
+  }
+
   async getItemDetails(itemKey, mode = "preview") {
     const result = await this._request("GET", `/items/${itemKey}`);
     return normalizeItem(result.data);

@@ -26,6 +26,12 @@ export function manualGradeFeedback(originalGrade, manualGrade) {
   return GRADE_ORDER.indexOf(manual) < GRADE_ORDER.indexOf(original) ? 'upgrade' : 'downgrade';
 }
 const feedbackValue = (feedback) => ({ upgrade: 'highly_relevant', keep: 'relevant', downgrade: 'maybe', drop: 'irrelevant' }[feedback]);
+export function publicZoteroSync(intent) {
+  if (!intent) return undefined;
+  const { status, reason } = intent;
+  return { status, ...(reason && { reason }),
+    ...(status === 'blocked' && intent.binding && { retryable:true }) };
+}
 export const canonicalFeedbackPath = (reviewRoot) => path.join(reviewRoot, 'paper_feedback.json');
 export function feedbackIdentity(item) {
   const keys = getLiteratureIdentityKeys(item).filter((key) => !key.startsWith('title:'));
@@ -54,6 +60,7 @@ function recordPaperFeedback(papers, entry) {
   paper.latest = entry;
   if (entry.kind === 'manual_grade' || entry.kind === 'manual_grade_undo') {
     paper.revision = entry.revision;
+    paper.latestDecision = entry;
     if (entry.kind === 'manual_grade_undo') paper.undone = paper.decisions.pop();
     else paper.decisions.push(entry);
     paper.direct ||= Boolean(entry.rating_action);
@@ -71,6 +78,7 @@ export function currentPaperFeedback(state) {
     const decision = paper.decisions.at(-1);
     const entry = decision || paper.latest;
     return { ...entry, keys: [...paper.keys], decisionRevision: paper.revision,
+      zotero_sync: paper.latestDecision?.zotero_sync,
       directRating: paper.direct, manual_grade: decision?.manual_grade ?? null,
       rating_basis: decision?.rating_basis ?? paper.undone?.rating_basis };
   });
@@ -197,7 +205,8 @@ export class FeedbackService {
           return { saved: true, revision, duplicate, decisionRevision: latest?.revision ?? null,
             manualGrade: decision?.manual_grade ?? projected.manual_confirmed_grade ?? null, canUndoRating: Boolean(decision),
             effectiveGrade: rating.needsHumanReview ? null : rating.finalGrade || null, manualReviewPending: rating.needsHumanReview,
-            reviewBucket: rating.reviewBucket };
+            reviewBucket: rating.reviewBucket,
+            ...(latest?.latestDecision?.zotero_sync && { zoteroSync:publicZoteroSync(latest.latestDecision.zotero_sync) }) };
         };
         if (duplicate) {
           if (duplicate.digest !== digest || duplicate.identity !== identity) throw new Error('FEEDBACK_REQUEST_CONFLICT');
@@ -238,6 +247,19 @@ export class FeedbackService {
           source: input.source === 'legacy_xlsx' ? 'legacy_xlsx' : 'control_center',
           source_row: input.sourceRow || null, ...(input.runId ? { run_id: input.runId } : {}),
         };
+        if (direct && input.zoteroSync) {
+          const older = previous?.latestDecision?.zotero_sync;
+          if (['pending','syncing'].includes(older?.status)) older.status = 'superseded';
+          const projected = projectPaperRating(paper, { decisionRevision:entry.revision,
+            manual_grade:undo ? previous?.decisions.at(-2)?.manual_grade : manualGrade,
+            rating_basis:previous?.decisions.at(-1)?.rating_basis });
+          const result = classifyLiterature(projected);
+          const grade = result.needsHumanReview ? null : result.finalGrade || null;
+          const blocked = result.reviewBucket === 'blocked' || result.classificationReason === 'strict_exclusion';
+          const { binding, reason } = input.zoteroSync;
+          const stop = blocked ? 'delivery_hold' : !grade ? 'no_grade' : !binding ? reason : null;
+          entry.zotero_sync = stop ? { status:'blocked', reason:stop, ...(stop === 'not_written' && { grade }) } : { status:'pending', binding, grade };
+        }
         state.history.push(entry);
         recordPaperFeedback(current, entry);
         requests.set(requestId, entry);

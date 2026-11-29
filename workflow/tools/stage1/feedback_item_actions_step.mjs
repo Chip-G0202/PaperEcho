@@ -1,3 +1,4 @@
+import { protectsDirectRating, withZoteroRatingMutation } from '../lib/zotero_rating_sync.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { writeAtomicJson } from "../lib/atomic_json.mjs";
@@ -255,13 +256,14 @@ export async function runFeedbackItemActionsStep({
           feedbackItemActionsReport.status = "skipped_collection_guard_not_ready";
           feedbackItemActionsReport.failed_actions_count = feedbackItemActionsReport.planned_correction_actions;
         } else if (applyItemActions) {
-          await applyCorrectionPlan(correctionPlan, {
+          await withZoteroRatingMutation(reviewRoot, () => applyCorrectionPlan(correctionPlan, {
+            mayMove: async action => !await protectsDirectRating(reviewRoot, action),
             mcpToolCall: trackedZoteroBackendCall,
             applyMovesAndCleanup: true,
             applyDropQuarantine: true,
             collectionGuard,
             collectionScopeBlocks,
-          });
+          }), 30000);
           Object.assign(feedbackItemActionsReport, summarizeCollectionScopeBlocks(collectionScopeBlocks));
           feedbackItemActionsReport.executed_actions_count = [
             ...correctionPlan.actions,
