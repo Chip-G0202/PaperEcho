@@ -387,6 +387,7 @@ test('direct grading uses one stable paged scope and keeps run artifacts unchang
   const first = await app.query.weekly({ view: 'all', offset: 0, limit: 25 });
   assert.equal(first.total, 300);
   assert.equal(first.items.length, 25);
+  assert.equal(first.items[0].automaticGrade, 'C');
   const edge = await app.query.weekly({ view: 'all', offset: 250, limit: 25 });
   assert.deepEqual(edge.items.map(item => item.manualReviewPending), [...Array(9).fill(false), ...Array(16).fill(true)]);
   const heldEntry = edge.items[9];
@@ -398,11 +399,17 @@ test('direct grading uses one stable paged scope and keeps run artifacts unchang
   const rated = await app.query.weekly({ view:'rated' });
   assert.equal(rated.total, 1);
   assert.equal(rated.items[0].id, heldEntry.id);
+  assert.equal(rated.items[0].automaticGrade, '');
   assert.equal(rated.items[0].zotero, 'not_written');
   assert.equal((await app.query.status()).needsReview, 40);
   const rollback = await app.feedback.submit({ kind:'manual_grade_undo', paper:heldPaper, expectedRevision:decision.decisionRevision, requestId:'undo-held' });
   assert.equal(rollback.manualReviewPending, true);
   assert.equal(rollback.effectiveGrade, null);
   assert.equal((await app.query.weekly({ view:'pending' })).total, 41);
+  const ordinaryPaper = await app.query.resolvePaper(first.runId, first.items[0].id);
+  await app.feedback.submit({ kind:'manual_grade', paper:ordinaryPaper, expectedRevision:null, requestId:'direct-legacy', manualGrade:'A' });
+  const legacy = (await app.query.weekly({ view:'rated' })).items[0];
+  assert.equal(legacy.automaticGrade, 'C');
+  assert.equal(legacy.effectiveGrade, 'A');
   assert.equal(JSON.stringify({ normal, held }), original);
 });

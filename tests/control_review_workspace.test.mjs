@@ -596,7 +596,8 @@ test('Weekly pagination fetches beyond 200; a changed run fails closed', async (
 test('unified list requests one page, revises direct grades in place and preserves evidence', async () => {
   const app = ui();
   const items = papers(100);
-  items[0].finalGrade = 'C';
+  Object.assign(items[0], { finalGrade: 'C', automaticGrade:'C', manualReviewPending:false, reviewReason:'合成判定理由' });
+  Object.assign(items[1], { ruleGrade:'', semanticGrade:'B', automaticGrade:'B', effectiveGrade:'B' });
   const calls = [], pages = [];
   app.setApi(async (url, payload) => {
     if (payload) {
@@ -613,6 +614,15 @@ test('unified list requests one page, revises direct grades in place and preserv
   assert.deepEqual(pages, ['/api/weekly?view=all&offset=0&limit=25']);
   assert.equal(work(app.main).querySelectorAll('article').length, 25);
   const card = work(app.main).querySelector('article'), details = card.querySelector('details');
+  const automatic = () => card.querySelector('.grade-step-final').textContent;
+  const titleBadge = () => card.querySelector('.rated-paper-title').children[0];
+  assert.equal(card.querySelector('.grade-chain').parentElement, card);
+  assert.match(automatic(), /自动评级.*C/);
+  assert.equal(titleBadge().textContent, 'C级');
+  const independent = work(app.main).querySelectorAll('article')[1];
+  assert.match(independent.querySelector('.grade-step-rule').textContent, /规则评级.*未知/);
+  assert.match(independent.querySelector('.grade-step-semantic').textContent, /语义评级.*B/);
+  assert.match(independent.querySelector('.grade-step-final').textContent, /自动评级.*B/);
   details.open = true;
   const options = card.querySelector('.feedback-actions');
   assert.equal(options.className, 'actions feedback-actions');
@@ -629,6 +639,9 @@ test('unified list requests one page, revises direct grades in place and preserv
   assert.equal(app.document.activeElement, first);
   assert.equal(details.open, true);
   assert.equal(first.getAttribute('aria-pressed'), 'true');
+  assert.equal(titleBadge().textContent, 'A级');
+  assert.match(automatic(), /自动评级.*C/);
+  assert.match(card.querySelector('.grade-step-manual').textContent, /人工评级.*A/);
   await byText(card, 'D').click();
   assert.equal(calls[1].expectedRevision, 1);
   assert.match(card.textContent, /D级/);
@@ -687,7 +700,7 @@ test('keyboard 1/2/3/4 applies the direct grade on the focused card and ignores 
 
 test('review badges and effective grade use server receipts and undo restores pending', async () => {
   const app = ui(), calls = [];
-  const items = [{ ...papers(1)[0], manualReviewPending: true, effectiveGrade: null, provisionalGrade: 'B' }];
+  const items = [{ ...papers(1)[0], manualReviewPending: true, effectiveGrade: null, provisionalGrade: 'A', ruleGrade: 'A', semanticGrade: 'C' }];
   app.setApi(async (url, payload) => {
     if (!payload) return { runId: 'fixture', total: 1, items };
     calls.push(payload);
@@ -696,15 +709,24 @@ test('review badges and effective grade use server receipts and undo restores pe
   });
   await app.paperReview();
   const card = work(app.main).querySelector('article');
-  assert.match(card.querySelector('.grade-step-provisional').textContent, /系统暂定.*B/);
+  const badge = () => card.querySelector('.rated-paper-title').children[0].textContent;
+  assert.match(card.querySelector('.grade-step-rule').textContent, /规则评级.*A/);
+  assert.match(card.querySelector('.grade-step-semantic').textContent, /语义评级.*C/);
+  assert.match(card.querySelector('.grade-step-final').textContent, /自动评级.*待定/);
+  assert.match(card.querySelector('details').textContent, /系统暂定：A/);
+  assert.equal(badge(), '待定');
   assert.ok(card.querySelector('.review-badge'));
   await byText(card, 'D').click();
   assert.equal(card.querySelector('.review-badge'), null);
-  assert.match(card.querySelector('.grade-step-final').textContent, /最终评级.*D/);
+  assert.match(card.querySelector('.grade-step-final').textContent, /自动评级.*未核实/);
+  assert.match(card.querySelector('.grade-step-manual').textContent, /人工评级.*D/);
+  assert.equal(badge(), 'D级');
   await byText(card, '撤销人工评级').click();
   assert.equal(calls[1].undo, true);
   assert.equal(calls[1].expectedRevision, 1);
   assert.ok(card.querySelector('.review-badge'));
+  assert.equal(badge(), '待定');
+  assert.equal(card.querySelector('.grade-step-manual'), null);
 });
 
 test('revision conflict refreshes only the affected card and requires a fresh explicit choice', async () => {

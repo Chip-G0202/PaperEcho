@@ -474,12 +474,13 @@ function displayablePapers(items) { return items.filter((item) => !item.pendingR
 function gradeCounts(items) { return items.reduce((counts, item) => { const grade = displayGrade(item); if (Object.hasOwn(counts, grade)) counts[grade] += 1; return counts; }, { A: 0, B: 0, C: 0 }); }
 function gradeBadge(value, compact = false) {
   const text = { A: 'A级 · 核心相关', B: 'B级 · 明确相关', C: 'C级 · 潜在相关', D: 'D级 · 低相关' }[value] || '最终等级 · 未提供';
-  const badge = el('span', compact ? `${value}级` : text, `badge grade-${['A', 'B', 'C'].includes(value) ? value : 'unknown'}`);
+  const badge = el('span', compact ? (value ? `${value}级` : '待定') : text, `badge grade-${['A', 'B', 'C'].includes(value) ? value : 'unknown'}`);
   if (compact) badge.title = text;
   return badge;
 }
 function paperHeading(card, item, { showGrade = true, compactGrade = false } = {}) {
-  card.append(el('h3', item.title || '原始标题未提供', 'paper-title'));
+  const heading = el('h3', item.title || '原始标题未提供', 'paper-title');
+  card.append(heading);
   if (item.translatedTitle && item.translatedTitle !== item.title) card.append(el('p', item.translatedTitle, 'translated-title'));
   const identity = item.doi ? `DOI：${item.doi}` : !String(item.title || '').trim() && (item.pmid ? `PMID：${item.pmid}` : item.url && `来源链接：${item.url}`);
   const byline = [item.journal || item.feedDisplayName, item.year, item.source].filter(Boolean);
@@ -491,17 +492,21 @@ function paperHeading(card, item, { showGrade = true, compactGrade = false } = {
   }
   if (showGrade) { const badges = el('div', undefined, 'badge-row'); badges.append(gradeBadge(displayGrade(item), compactGrade)); card.append(badges); }
   if (item.recommendationReason) card.append(el('p', `推荐理由：${item.recommendationReason}`, 'recommendation-reason'));
+  return heading;
 }
-function gradeEvidence(item, manual) {
-  const grades = el('dl', undefined, 'grade-evidence grade-chain');
-  const outcome = manual && !item.manualGrade ? '系统暂定' : '最终评级';
-  const finalGrade = manual ? item.provisionalGrade || item.ruleGrade : displayGrade(item);
+function updateGradeEvidence(chain, item) {
   const semantic = item.semanticGrade || { skipped: '未执行', disabled: '已关闭', model_unconfigured: '模型未配置', budget_exhausted: '未送评（预算不足）', insufficient: '文献证据不足', failed: '评级失败', missing: '未返回有效评级' }[item.semanticStatus];
-  for (const [name, grade, tone] of [['规则评级', item.ruleGrade, 'rule'], ['语义评级', semantic, 'semantic'], [outcome, finalGrade, manual && !item.manualGrade ? 'provisional' : 'final']]) {
+  const steps = [
+    ['规则评级', item.ruleGrade || '未知', 'rule'],
+    ['语义评级', semantic, 'semantic'],
+    ['自动评级', item.automaticGrade || (item.manualReviewPending ? '待定' : '未核实'), 'final'],
+  ];
+  if (item.manualGrade) steps.push(['人工评级', item.manualGrade, 'manual']);
+  chain.replaceChildren(...steps.map(([name, grade, tone]) => {
     const group = el('div', undefined, `grade-step grade-step-${tone}`);
-    group.append(el('dt', name), el('dd', grade || '未提供', `grade-value grade-value-${tone}`)); grades.append(group);
-  }
-  return grades;
+    group.append(el('dt', name), el('dd', grade || '未提供', `grade-value grade-value-${tone}`));
+    return group;
+  }));
 }
 async function home() {
   const [statusResult, scheduleResult] = await Promise.allSettled([api('/api/status'), api('/api/schedule-status')]);
@@ -986,10 +991,13 @@ async function paperReview(showIntro = true, section = reviewSection) {
 
   function cardFor(item, runId) {
     const card = el('article', undefined, 'focused-card paper-card');
-    paperHeading(card, item, { showGrade: false });
+    const heading = paperHeading(card, item, { showGrade: false });
+    const titleRow = el('div', undefined, 'rated-paper-title');
+    card.prepend(titleRow);
     const badges = el('div', undefined, 'badge-row');
     const details = el('details');
     details.append(el('summary', '评级依据'));
+    const chain = el('dl', undefined, 'grade-evidence grade-chain');
     const evidence = el('div');
     details.append(evidence);
     const actions = el('div', undefined, 'actions feedback-actions');
@@ -1013,17 +1021,18 @@ async function paperReview(showIntro = true, section = reviewSection) {
       actions.append(choice);
     }
     function sync() {
+      titleRow.replaceChildren(gradeBadge(displayGrade(item), true), heading);
       badges.replaceChildren();
       if (item.manualReviewPending) badges.append(el('span', '待人工复核', 'badge warning review-badge'));
       if (item.reviewBucket === 'blocked') badges.append(el('span', '交付受限', 'badge'));
-      if (displayGrade(item)) badges.append(gradeBadge(displayGrade(item), true));
-      else if (!item.manualReviewPending) badges.append(el('span', '评级未完成', 'meta'));
-      if (item.manualGrade) badges.append(el('span', `人工评级 ${item.manualGrade}`, 'feedback-state selected'));
-      evidence.replaceChildren(gradeEvidence(item, item.manualReviewPending));
-      if (item.automaticGrade) evidence.append(el('p', `系统自动评级：${item.automaticGrade}`, 'meta'));
-      if (item.runGrade && item.runGrade !== displayGrade(item)) evidence.append(el('p', `运行时等级：${item.runGrade}`, 'meta'));
+      badges.hidden = !badges.children.length;
+      updateGradeEvidence(chain, item);
+      evidence.replaceChildren();
+      if (item.manualReviewPending && item.provisionalGrade) evidence.append(el('p', `系统暂定：${item.provisionalGrade}`, 'meta'));
+      if (item.runGrade && item.runGrade !== displayGrade(item) && item.runGrade !== item.automaticGrade && !item.manualReviewPending) evidence.append(el('p', `运行时等级：${item.runGrade}`, 'meta'));
       if (item.pendingReview) evidence.append(el('p', '尚未交付 Zotero。', 'meta'));
       if (item.reviewReason) evidence.append(el('p', item.reviewReason, 'meta'));
+      details.hidden = !evidence.children.length;
       for (const [grade, choice] of grades) choice.setAttribute('aria-pressed', String(item.manualGrade === grade));
       undo.hidden = undoControls.hidden = !item.canUndoRating;
     }
@@ -1073,7 +1082,7 @@ async function paperReview(showIntro = true, section = reviewSection) {
       event.preventDefault();
       save(grade);
     });
-    card.append(badges, details, el('h4', '人工评级'), actions, undoControls, receipt);
+    card.append(badges, chain, details, el('h4', '人工评级'), actions, undoControls, receipt);
     sync();
     return card;
   }

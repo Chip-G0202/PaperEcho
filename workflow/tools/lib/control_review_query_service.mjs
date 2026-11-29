@@ -37,11 +37,15 @@ export function getCurrentReviewLifecycle(item, current = []) {
   const base = item._activeManualItem || item;
   const projected = projectPaperRating(base, decision);
   const evidence = getWeeklyReviewEvidence(projected);
+  // Legacy artifacts have no automatic_grade. A run-time consensus on the
+  // original record can supply display evidence independently of a later decision.
+  const original = evidence.ratingStandardVersion ? null : getWeeklyReviewEvidence(base);
+  const automaticGrade = evidence.automaticGrade || (original?.classificationReason === 'consensus' ? original.finalGrade : '');
   const manualVisible = Boolean(item._activeManualItem && isActiveManualReview(item._activeManualItem));
   const reviewScopeBucket = manualVisible ? 'manual' : getWeeklyReviewEvidence(item).reviewBucket === 'feedback' ? 'feedback' : null;
   const manualReviewPending = (manualVisible || Boolean(decision?.decisionRevision)) && evidence.needsReview;
   return {
-    ...evidence,
+    ...evidence, automaticGrade,
     effectiveGrade: manualReviewPending ? null : evidence.finalGrade || null,
     reviewScopeBucket,
     reviewPending: keys.length > 0 && (manualVisible ? manualReviewPending : reviewScopeBucket === 'feedback' && !decision?.manual_grade && !decision?.value),
