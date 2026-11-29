@@ -614,6 +614,11 @@ test('unified list requests one page, revises direct grades in place and preserv
   assert.equal(work(app.main).querySelectorAll('article').length, 25);
   const card = work(app.main).querySelector('article'), details = card.querySelector('details');
   details.open = true;
+  const options = card.querySelector('.feedback-actions');
+  assert.equal(options.className, 'actions feedback-actions');
+  assert.equal(card.children[card.children.indexOf(options) - 1].textContent, '人工评级');
+  assert.deepEqual(options.children.map(choice => choice.textContent), ['A', 'B', 'C', 'D']);
+  assert.equal(options.children.at(-1).className, 'danger');
   const first = byText(card, 'A');
   assert.equal(first.getAttribute('aria-pressed'), 'false');
   first.focus();

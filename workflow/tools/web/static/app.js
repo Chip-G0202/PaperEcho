@@ -992,7 +992,7 @@ async function paperReview(showIntro = true, section = reviewSection) {
     details.append(el('summary', '评级依据'));
     const evidence = el('div');
     details.append(evidence);
-    const actions = el('div', undefined, 'feedback-actions paper-rating-options');
+    const actions = el('div', undefined, 'actions feedback-actions');
     actions.setAttribute('role', 'group');
     actions.setAttribute('aria-label', '人工评级');
     const receipt = el('p', '', 'receipt');
@@ -1000,9 +1000,13 @@ async function paperReview(showIntro = true, section = reviewSection) {
     const grades = new Map();
     let request;
     const undo = controlButton('撤销人工评级');
+    const undoControls = el('div', undefined, 'actions');
+    undoControls.append(undo);
     undo.addEventListener('click', () => save('undo'));
     for (const grade of manualGrades) {
       const choice = controlButton(grade);
+      choice.dataset.action = grade;
+      if (grade === 'D') choice.className = 'danger';
       choice.addEventListener('click', () => save(grade));
       choice.setAttribute('aria-label', `人工评级 ${grade}`);
       grades.set(grade, choice);
@@ -1021,7 +1025,7 @@ async function paperReview(showIntro = true, section = reviewSection) {
       if (item.pendingReview) evidence.append(el('p', '尚未交付 Zotero。', 'meta'));
       if (item.reviewReason) evidence.append(el('p', item.reviewReason, 'meta'));
       for (const [grade, choice] of grades) choice.setAttribute('aria-pressed', String(item.manualGrade === grade));
-      undo.hidden = !item.canUndoRating;
+      undo.hidden = undoControls.hidden = !item.canUndoRating;
     }
     async function save(value) {
       if (state.busy || value === 'undo' && !item.canUndoRating) return;
@@ -1069,9 +1073,7 @@ async function paperReview(showIntro = true, section = reviewSection) {
       event.preventDefault();
       save(grade);
     });
-    const undoControls = el('div', undefined, 'actions');
-    undoControls.append(undo);
-    card.append(badges, actions, undoControls, receipt, details);
+    card.append(badges, details, el('h4', '人工评级'), actions, undoControls, receipt);
     sync();
     return card;
   }
