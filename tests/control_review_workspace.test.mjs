@@ -770,6 +770,36 @@ test('rule focused queue retries an old unapplied receipt; successful accept app
   await key(work(app.main), 'ArrowUp'); assert.equal(rows[0].status, 'accepted');
 });
 
+test('rule suggestions show rating evidence and caveats in user language, including additional feedback', async () => {
+  const app = ui();
+  const evidence = (title, automatic_grade, human_grade, delta) => ({
+    title, automatic_grade, human_grade, delta, rule_grade: 'A', semantic_grade: 'C', decision_revision: 'event-123',
+  });
+  app.setApi(async () => [{
+    id: 'internal-123', status: 'pending', can_apply: true, target: 'screening_standards.md', risk_level: 'medium',
+    change_type: 'add_rule', rule_text: '关注独立复现证据。', rationale: '正向 Delta 聚合',
+    application_boundary: '比较验证设计', risk: '避免推广到所有研究。',
+    rating_learning: {
+      support: [evidence('材料学研究', 'C', 'A', 2), evidence('社科研究', null, 'A', null),
+        evidence('第三篇支持文献', 'B', 'B', 0), evidence('第四篇支持文献', 'B', 'A', 1)],
+      counterexamples: [evidence('方法反例', 'A', 'B', -1), evidence('另一篇反例', 'unknown', 'C', null)],
+      rules_fingerprint: 'internal-fingerprint', exceptions: '仅有演示性结果时维持原优先级。',
+    },
+  }]);
+  await app.suggestions();
+  const text = app.main.textContent;
+  assert.match(text, /建议理由（系统推断）：4 篇文献的评级反馈支持核对这项规则/);
+  assert.match(text, /材料学研究 · 自动 C → 人工 A/);
+  assert.match(text, /社科研究 · 人工 A/);
+  assert.match(text, /反向证据：方法反例 · 自动 A → 人工 B/);
+  assert.match(text, /适用范围：比较验证设计/);
+  assert.match(text, /潜在风险：避免推广到所有研究/);
+  assert.match(text, /例外：仅有演示性结果/);
+  assert.match(text, /更多文献反馈.*第四篇支持文献.*反向证据：另一篇反例 · 人工 C/);
+  assert.doesNotMatch(text, /Delta|差值|[+-][12]|unknown|未知|无可靠自动评级|规则指纹|internal-|event-123|add_rule|技术详情/);
+  assert.equal(byText(app.main, '修改后接受 3').disabled, false);
+});
+
 test('Rules queue loads active items, retains only session results, and reload excludes processed history', async (t) => {
   const base = new URL('./runs/control-review/', import.meta.url); await fs.mkdir(base, { recursive: true });
   const root = await fs.mkdtemp(path.join(fileURLToPath(base), 'rules-'));

@@ -372,7 +372,7 @@ describe("LLM workflow", () => {
     await assert.rejects(() => fs.readFile(suggestionsLogPath, "utf8"), /ENOENT/);
   });
 
-  it("writes LLM review grade to semantic_grade alias and synthesizes final grade deterministically", async () => {
+  it("writes the semantic grade and keeps a legacy grade disagreement in manual review", async () => {
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "llm_grade_"));
     const outputPath = path.join(tmpRoot, "llm_grade_review.json");
     const items = [
@@ -400,10 +400,11 @@ describe("LLM workflow", () => {
     assert.equal(result.ok, true);
     assert.equal(items[0].llm_review_grade, "B");
     assert.equal(items[0].semantic_grade, "B");
-    assert.equal(items[0].final_grade, "B");
+    assert.equal(items[0].final_grade, "C");
     assert.equal(items[0].semantic_source, "llm_title_review");
     assert.equal(result.semantic_grade_source, "llm_title_review_grade");
-    assert.equal(items[0].needs_human_review, false);
+    assert.equal(items[0].needs_human_review, true);
+    assert.equal(items[0].disagreement_type, "semantic_upgrade_review");
     const written = JSON.parse(await fs.readFile(outputPath, "utf8"));
     assert.equal(Array.isArray(written.items[0].recognized_concepts), true);
     assert.equal(written.items[0].recognized_concepts.length, 0);
@@ -450,7 +451,7 @@ describe("LLM workflow", () => {
     assert.equal(written.llm_review_eligible_count, 3);
   });
 
-  it("records LLM grade review progress without changing final grade synthesis", async () => {
+  it("records LLM grade review progress while keeping disagreements and consensus distinct", async () => {
     const progressEvents = [];
     const items = [
       { id: "a-1", title: "Synthetic A-grade review fixture", grade: "A", rule_grade: "A" },
@@ -467,7 +468,7 @@ describe("LLM workflow", () => {
           id: item.id,
           title: item.title,
           rule_grade: item.rule_grade,
-          llm_review_grade: item.rule_grade === "A" ? "B" : "B",
+          llm_review_grade: "B",
           confidence: "high",
           reason: "test review",
           needs_human_review: false,
@@ -486,7 +487,12 @@ describe("LLM workflow", () => {
     assert.ok(progressEvents.some((event) => event.stage === "llm_grade_review" && event.status === "started"));
     assert.equal(progressEvents.filter((event) => event.stage === "llm_grade_review_batch" && event.status === "completed").length, 2);
     assert.equal(items[0].llm_review_grade, "B");
-    assert.equal(items[0].final_grade, "B");
+    assert.equal(items[0].final_grade, "A");
+    assert.equal(items[0].needs_human_review, true);
+    assert.equal(items[0].disagreement_type, "semantic_downgrade_review");
+    assert.equal(items[1].semantic_grade, "B");
+    assert.equal(items[1].final_grade, "B");
+    assert.equal(items[1].needs_human_review, false);
   });
 
   it("runs LLM grade review batches with bounded concurrency and stable item application", async () => {
