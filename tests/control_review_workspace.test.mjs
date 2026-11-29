@@ -410,7 +410,7 @@ test('Feedback and Manual cards render shared translated venue metadata and esca
     assert.match(app.main.textContent,/统一中文副标题/);assert.match(app.main.textContent,/Science Advances · RSS/);
     assert.doesNotMatch(app.main.textContent,/AAAS:|Table of Contents|Latest Results/);
     assert.equal(app.main.querySelector('h3').textContent,item.title);
-    assert.equal(work(app.main).querySelector('select').value, section === 'manual' ? 'pending' : 'all');
+    assert.equal(work(app.main).querySelector('select'), null);
     assert.equal(work(app.main).querySelectorAll('summary')[1].textContent, '评级依据');
     assert.equal(work(app.main).querySelectorAll('[aria-pressed="false"]').length, 4);
     assert.equal(app.main.querySelectorAll('img').length,0);
@@ -477,21 +477,30 @@ test('manual queue scopes history to current items and retains completed results
   assert.equal(before.items.filter((item) => item.manualReviewPending).length, 2);
   assert.equal((await query.pendingSummary()).manual, 2);
   assert.equal((await app.loadPendingSummary()).manual, 2);
-  await app.paperReview(true, 'manual');
+  await app.paperReview();
+  const next = byText(app.main, '下一页');
+  for (let page = 0; page < Math.ceil(before.total / 25) - 1; page++) await next.click();
+  const cards = work(app.main).querySelectorAll('article');
+  const heldCard = title => cards.find(card => card.querySelector('h3').textContent === title);
+  const first = heldCard(held[0].title);
+  const second = heldCard(held[1].title);
+  assert.deepEqual(cards.slice(-2), [first, second]);
   assert.equal(work(app.main).querySelectorAll('.review-badge').length, 2);
-  await byText(app.main, 'A').click();
+  await byText(first, 'A').click();
   assert.equal(work(app.main).querySelectorAll('.review-badge').length, 1);
   assert.equal((await query.pendingSummary()).manual, 1);
   const remaining = await query.weekly({ limit: 200 });
   assert.equal(remaining.items.find((item) => item.manualReviewPending).id, before.items.at(-1).id);
-  await byText(app.main, 'D').click();
+  await byText(second, 'D').click();
+  assert.deepEqual(work(app.main).querySelectorAll('article'), cards);
   assert.equal((await query.pendingSummary()).manual, 0);
   const rated = await query.weekly({ view: 'rated', limit: 200 });
   assert.ok(rated.items.some(item => item.doi === held[0].doi && item.manualGrade === 'A'));
   assert.ok(rated.items.some(item => item.doi === held[1].doi && item.manualGrade === 'D'));
   app.main.replaceChildren();
-  await app.paperReview(true, 'manual');
-  assert.match(app.main.textContent, /没有符合当前筛选条件的文献/);
+  await app.paperReview();
+  assert.equal(work(app.main).querySelectorAll('article').length, 25);
+  assert.equal(work(app.main).querySelectorAll('.review-badge').length, 0);
   const completedSummary = await app.loadPendingSummary();
   assert.equal(completedSummary.manual, 0);
   assert.equal(app.completionPlan('normal', completedSummary).actions.some(action => action.route === 'feedback/rating/manual'), false);
@@ -615,10 +624,10 @@ test('unified list requests one page, revises direct grades in place and preserv
   assert.equal(work(app.main).querySelectorAll('article').length, 25);
   const card = work(app.main).querySelector('article'), details = card.querySelector('details');
   const automatic = () => card.querySelector('.grade-step-final').textContent;
-  const titleBadge = () => card.querySelector('.rated-paper-title').children[0];
   assert.equal(card.querySelector('.grade-chain').parentElement, card);
   assert.match(automatic(), /自动评级.*C/);
-  assert.equal(titleBadge().textContent, 'C级');
+  assert.equal(card.children[0].tagName, 'H3');
+  assert.equal(card.querySelector('.badge'), null);
   const independent = work(app.main).querySelectorAll('article')[1];
   assert.match(independent.querySelector('.grade-step-rule').textContent, /规则评级.*未知/);
   assert.match(independent.querySelector('.grade-step-semantic').textContent, /语义评级.*B/);
@@ -639,12 +648,12 @@ test('unified list requests one page, revises direct grades in place and preserv
   assert.equal(app.document.activeElement, first);
   assert.equal(details.open, true);
   assert.equal(first.getAttribute('aria-pressed'), 'true');
-  assert.equal(titleBadge().textContent, 'A级');
+  assert.equal(card.querySelector('.badge'), null);
   assert.match(automatic(), /自动评级.*C/);
   assert.match(card.querySelector('.grade-step-manual').textContent, /人工评级.*A/);
   await byText(card, 'D').click();
   assert.equal(calls[1].expectedRevision, 1);
-  assert.match(card.textContent, /D级/);
+  assert.match(card.querySelector('.grade-step-manual').textContent, /人工评级.*D/);
   assert.equal(items[0].finalGrade, 'C');
   assert.equal(pages.length, 1);
   await byText(app.main, '下一页').click();
@@ -709,23 +718,22 @@ test('review badges and effective grade use server receipts and undo restores pe
   });
   await app.paperReview();
   const card = work(app.main).querySelector('article');
-  const badge = () => card.querySelector('.rated-paper-title').children[0].textContent;
   assert.match(card.querySelector('.grade-step-rule').textContent, /规则评级.*A/);
   assert.match(card.querySelector('.grade-step-semantic').textContent, /语义评级.*C/);
   assert.match(card.querySelector('.grade-step-final').textContent, /自动评级.*待定/);
   assert.match(card.querySelector('details').textContent, /系统暂定：A/);
-  assert.equal(badge(), '待定');
+  assert.equal(card.querySelector('.badge').textContent, '待人工复核');
   assert.ok(card.querySelector('.review-badge'));
   await byText(card, 'D').click();
   assert.equal(card.querySelector('.review-badge'), null);
   assert.match(card.querySelector('.grade-step-final').textContent, /自动评级.*未核实/);
   assert.match(card.querySelector('.grade-step-manual').textContent, /人工评级.*D/);
-  assert.equal(badge(), 'D级');
+  assert.equal(card.querySelector('.badge'), null);
   await byText(card, '撤销人工评级').click();
   assert.equal(calls[1].undo, true);
   assert.equal(calls[1].expectedRevision, 1);
   assert.ok(card.querySelector('.review-badge'));
-  assert.equal(badge(), '待定');
+  assert.equal(card.querySelector('.badge').textContent, '待人工复核');
   assert.equal(card.querySelector('.grade-step-manual'), null);
 });
 
@@ -851,7 +859,7 @@ test('unapplied rule responses never count a click as terminal and remain visibl
 });
 test('route parser restores L1/L2/L3 state and Settings keeps credentials write-only', async () => {
   const app = ui(); app.setApi(async (url) => url === '/api/credentials' ? [{ id: 'SMTP_PASS', configured: true, writable: true, storageClass: 'local-managed' }] : [{ category: 'General', available: true, id: 'mode', description: '运行模式', type: 'enum', value: 'local', validation: { values: ['local', 'desktop'] } }, { category: 'Sources', available: true, id: 'source', description: '启用来源', type: 'boolean', value: true, validation: {} }]);
-  assert.deepEqual({ ...app.parseRoute('#feedback/rating/manual') }, { page: 'feedback', feedbackView: 'rating', reviewSection: 'manual', settingsGroup: 'common', settingsView: 'databases', systemView: 'health' });
+  assert.deepEqual({ ...app.parseRoute('#feedback/rating/manual') }, { page: 'feedback', feedbackView: 'rating', settingsGroup: 'common', settingsView: 'databases', systemView: 'health' });
   assert.equal(app.parseRoute('#system/update').systemView, 'update');
   assert.equal(app.parseRoute('#system/support').systemView, 'support');
   assert.equal(app.parseRoute('#system').systemView, 'health');
@@ -1296,20 +1304,22 @@ test('AI retains per-provider drafts and rejects simultaneous key and service sa
   assert.equal(settingsSaves, 1);
 });
 
-test('feedback list filters on the server and only current manual choices appear selected', async () => {
+test('feedback has one unfiltered server view and only manual choices appear selected', async () => {
   const app = ui(), requests = [];
+  const [ordinary, manuallyRated, held] = papers(3);
+  manuallyRated.manualGrade = 'D';
+  manuallyRated.effectiveGrade = 'D';
   app.setApi(async url => {
     requests.push(url);
-    const item = { ...papers(1)[0], finalGrade: 'B' };
-    return { runId: 'fixture', total: 1, items: [url.includes('view=rated') ? { ...item, manualGrade: 'D', effectiveGrade: 'D' } : item] };
+    return { runId: 'fixture', total: 3, items: [ordinary, manuallyRated, held] };
   });
   await app.paperReview();
-  assert.equal(byText(app.main, 'B').getAttribute('aria-pressed'), 'false');
-  const filter = work(app.main).querySelector('select');
-  filter.value = 'rated'; await filter.listeners.change();
-  assert.match(requests[1], /view=rated&offset=0/);
-  assert.equal(byText(app.main, 'D').getAttribute('aria-pressed'), 'true');
-  assert.equal(app.main.querySelectorAll('.review-badge').length, 1);
+  assert.deepEqual(requests, ['/api/weekly?view=all&offset=0&limit=25']);
+  assert.equal(work(app.main).querySelector('select'), null);
+  const cards = work(app.main).querySelectorAll('article');
+  assert.equal(byText(cards[0], 'B').getAttribute('aria-pressed'), 'false');
+  assert.equal(byText(cards[1], 'D').getAttribute('aria-pressed'), 'true');
+  assert.ok(cards[2].querySelector('.review-badge'));
 });
 
 test('C downgrade and drop remain distinct canonical history revisions', async (t) => {
@@ -1414,7 +1424,7 @@ test('zero results and legacy feedback remain understandable', async () => {
   const app = ui();
   app.setApi(async () => ({ runId: null, total: 0, items: [] }));
   await app.paperReview();
-  assert.match(app.main.textContent, /没有符合当前筛选条件的文献/);
+  assert.match(app.main.textContent, /暂无可评级文献/);
   app.main.replaceChildren();
   const item = { ...papers(1)[0], feedback: 'relevant', manualReviewPending: false };
   app.setApi(async () => ({ runId: 'fixture', total: 1, items: [item] }));

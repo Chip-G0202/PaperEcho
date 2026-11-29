@@ -10,7 +10,6 @@ let researchRequestId = crypto.randomUUID();
 let settingsGroup = 'common';
 let settingsView = 'sources';
 let systemView = 'health';
-let reviewSection = 'normal';
 let activeReview = null;
 let currentRender = null;
 let navigationRevision = 0;
@@ -474,13 +473,12 @@ function displayablePapers(items) { return items.filter((item) => !item.pendingR
 function gradeCounts(items) { return items.reduce((counts, item) => { const grade = displayGrade(item); if (Object.hasOwn(counts, grade)) counts[grade] += 1; return counts; }, { A: 0, B: 0, C: 0 }); }
 function gradeBadge(value, compact = false) {
   const text = { A: 'A级 · 核心相关', B: 'B级 · 明确相关', C: 'C级 · 潜在相关', D: 'D级 · 低相关' }[value] || '最终等级 · 未提供';
-  const badge = el('span', compact ? (value ? `${value}级` : '待定') : text, `badge grade-${['A', 'B', 'C'].includes(value) ? value : 'unknown'}`);
+  const badge = el('span', compact ? `${value}级` : text, `badge grade-${['A', 'B', 'C'].includes(value) ? value : 'unknown'}`);
   if (compact) badge.title = text;
   return badge;
 }
 function paperHeading(card, item, { showGrade = true, compactGrade = false } = {}) {
-  const heading = el('h3', item.title || '原始标题未提供', 'paper-title');
-  card.append(heading);
+  card.append(el('h3', item.title || '原始标题未提供', 'paper-title'));
   if (item.translatedTitle && item.translatedTitle !== item.title) card.append(el('p', item.translatedTitle, 'translated-title'));
   const identity = item.doi ? `DOI：${item.doi}` : !String(item.title || '').trim() && (item.pmid ? `PMID：${item.pmid}` : item.url && `来源链接：${item.url}`);
   const byline = [item.journal || item.feedDisplayName, item.year, item.source].filter(Boolean);
@@ -492,7 +490,6 @@ function paperHeading(card, item, { showGrade = true, compactGrade = false } = {
   }
   if (showGrade) { const badges = el('div', undefined, 'badge-row'); badges.append(gradeBadge(displayGrade(item), compactGrade)); card.append(badges); }
   if (item.recommendationReason) card.append(el('p', `推荐理由：${item.recommendationReason}`, 'recommendation-reason'));
-  return heading;
 }
 function updateGradeEvidence(chain, item) {
   const semantic = item.semanticGrade || { skipped: '未执行', disabled: '已关闭', model_unconfigured: '模型未配置', budget_exhausted: '未送评（预算不足）', insufficient: '文献证据不足', failed: '评级失败', missing: '未返回有效评级' }[item.semanticStatus];
@@ -951,20 +948,12 @@ function reviewToolbar(workspace, shortcuts, note) {
   main.append(toolbar, workspace);
   return progress;
 }
-async function paperReview(showIntro = true, section = reviewSection) {
+async function paperReview(showIntro = true) {
   if (showIntro) main.append(pageIntro('文献评级'));
   const workspace = el('section', undefined, 'review-workspace page-content document-column');
   workspace.tabIndex = -1;
   workspace.setAttribute('aria-label', '文献审阅工作区');
   const toolbar = el('div', undefined, 'page-toolbar actions');
-  const filter = el('select');
-  filter.setAttribute('aria-label', '筛选文献评级');
-  for (const [value, text] of [['all', '全部文献'], ['pending', '待人工复核'], ['rated', '已人工评级']]) {
-    const option = el('option', text);
-    option.value = value;
-    filter.append(option);
-  }
-  filter.value = section === 'manual' ? 'pending' : 'all';
   const status = el('p', '', 'receipt queue-receipt');
   status.setAttribute('role', 'status');
   const list = el('div', undefined, 'document-list');
@@ -985,15 +974,13 @@ async function paperReview(showIntro = true, section = reviewSection) {
     next.disabled = offset + shown >= total;
   };
   pagination.append(previous, range, next);
-  toolbar.append(filter, keyboardHelp('快捷键', manualGrades.map((grade, i) => [String(i + 1), `评为 ${grade} 级`]), '焦点在文献卡片内时，可使用主键盘或小键盘数字键。'));
+  toolbar.append(keyboardHelp('快捷键', manualGrades.map((grade, i) => [String(i + 1), `评为 ${grade} 级`]), '焦点在文献卡片内时，可使用主键盘或小键盘数字键。'));
   workspace.append(toolbar, status, list, pagination);
   main.append(workspace);
 
   function cardFor(item, runId) {
     const card = el('article', undefined, 'focused-card paper-card');
-    const heading = paperHeading(card, item, { showGrade: false });
-    const titleRow = el('div', undefined, 'rated-paper-title');
-    card.prepend(titleRow);
+    paperHeading(card, item, { showGrade: false });
     const badges = el('div', undefined, 'badge-row');
     const details = el('details');
     details.append(el('summary', '评级依据'));
@@ -1021,7 +1008,6 @@ async function paperReview(showIntro = true, section = reviewSection) {
       actions.append(choice);
     }
     function sync() {
-      titleRow.replaceChildren(gradeBadge(displayGrade(item), true), heading);
       badges.replaceChildren();
       if (item.manualReviewPending) badges.append(el('span', '待人工复核', 'badge warning review-badge'));
       if (item.reviewBucket === 'blocked') badges.append(el('span', '交付受限', 'badge'));
@@ -1044,7 +1030,6 @@ async function paperReview(showIntro = true, section = reviewSection) {
       const same = request?.value === value && request.expectedRevision === (item.decisionRevision ?? null);
       if (!same) request = { value, expectedRevision: item.decisionRevision ?? null, id: crypto.randomUUID() };
       receipt.textContent = '正在保存…';
-      let remove = false;
       try {
         const result = await api('/api/feedback', { runId, paperId: item.id, expectedRevision: request.expectedRevision,
           requestId: request.id, ...(value === 'undo' ? { undo: true } : { manualGrade: value }) });
@@ -1052,7 +1037,6 @@ async function paperReview(showIntro = true, section = reviewSection) {
         Object.assign(item, result);
         request = null;
         receipt.textContent = value === 'undo' ? '已撤销本次人工评级。' : '人工评级已保存。';
-        remove = filter.value === 'pending' && !item.manualReviewPending || filter.value === 'rated' && !item.manualGrade;
       } catch (error) {
         if (error.rating) {
           Object.assign(item, error.rating);
@@ -1066,14 +1050,6 @@ async function paperReview(showIntro = true, section = reviewSection) {
         const hadUndoFocus = document.activeElement === undo;
         sync();
         if (hadUndoFocus && undo.hidden) grades.get(item.manualGrade || 'A').focus({ preventScroll: true });
-      }
-      if (remove) {
-        const target = card.nextElementSibling || card.previousElementSibling;
-        status.textContent = receipt.textContent;
-        card.remove();
-        shown -= 1; total -= 1; syncPage();
-        if (target) target.querySelector('button')?.focus({ preventScroll: true });
-        else await load(offset);
       }
     }
     card.addEventListener('keydown', (event) => {
@@ -1090,11 +1066,11 @@ async function paperReview(showIntro = true, section = reviewSection) {
   async function load(start) {
     if (state.busy) return;
     state.busy = true;
-    filter.disabled = previous.disabled = next.disabled = true;
+    previous.disabled = next.disabled = true;
     list.setAttribute('aria-busy', 'true');
     status.textContent = '正在读取文献…';
     try {
-      const query = (position) => api(`/api/weekly?view=${filter.value}&offset=${position}&limit=${limit}`);
+      const query = (position) => api(`/api/weekly?view=all&offset=${position}&limit=${limit}`);
       let page = await query(start);
       if (start && start >= page.total) {
         start = Math.max(0, Math.floor((page.total - 1) / limit) * limit);
@@ -1102,7 +1078,7 @@ async function paperReview(showIntro = true, section = reviewSection) {
       }
       offset = start;
       list.replaceChildren(...(page.items.length ? page.items.map(item => cardFor(item, page.runId))
-        : [el('p', '没有符合当前筛选条件的文献。', 'empty-state')]));
+        : [el('p', '暂无可评级文献。', 'empty-state')]));
       total = page.total; shown = page.items.length; syncPage();
       status.textContent = '';
     } catch (error) {
@@ -1110,11 +1086,9 @@ async function paperReview(showIntro = true, section = reviewSection) {
       status.textContent = error.message;
     } finally {
       list.setAttribute('aria-busy', 'false');
-      filter.disabled = false;
       state.busy = false;
     }
   }
-  filter.addEventListener('change', () => load(0));
   await load(0);
 }
 async function research(showIntro = true) {
@@ -2262,12 +2236,11 @@ function render() {
 function navigate(route) { if (main.getAttribute('aria-busy') === 'true' || activeReview?.queue.busy) return; location.hash = route; }
 function parseRoute(hash) {
   const [next, section, task] = String(hash || '').replace(/^#/, '').split('/');
-  const state = { page: Object.hasOwn(pageNames, next) ? next : 'home', feedbackView: 'rating', reviewSection: 'normal', settingsGroup: 'common', settingsView: 'databases', systemView: 'health' };
+  const state = { page: Object.hasOwn(pageNames, next) ? next : 'home', feedbackView: 'rating', settingsGroup: 'common', settingsView: 'databases', systemView: 'health' };
   if (state.page === 'system' && ['update', 'support'].includes(section)) state.systemView = section;
   if (state.page === 'feedback') {
     if (section === 'research') state.feedbackView = 'research';
     else if (['rules', 'suggestions'].includes(section)) state.feedbackView = 'rules';
-    else { state.feedbackView = 'rating'; state.reviewSection = section === 'rating' && task === 'manual' ? 'manual' : 'normal'; }
   }
   if (state.page === 'settings') {
     if (section === 'automation' && task === 'plan') { state.page = 'home'; return state; }
@@ -2289,7 +2262,7 @@ async function activateRoute(hash, revision) {
   // Wait for the current render before applying only the most recent navigation.
   if (currentRender) await currentRender;
   if (revision !== navigationRevision) return;
-  ({ page, feedbackView, reviewSection, settingsGroup, settingsView, systemView } = parseRoute(hash));
+  ({ page, feedbackView, settingsGroup, settingsView, systemView } = parseRoute(hash));
   notice.textContent = ''; setNavigationOpen(false);
   await render();
   if (revision !== navigationRevision) return;
