@@ -1151,13 +1151,32 @@ async function suggestions(showIntro = true) {
     if (message) { const state = el('p', message, `queue-receipt ${messageKind}`); state.setAttribute('role', 'status'); workspace.append(state); }
     const card = el('article', undefined, 'focused-card rule-card');
     const badges = el('div', undefined, 'badge-row'); badges.append(el('span', statusLabels[item.status] || '状态未提供', 'badge'), el('span', `风险：${riskLabels[item.risk_level] || '待核对'}`, item.risk_level === 'high' ? 'badge warning' : 'badge'));
-    card.append(badges, el('h3', ruleTitle(item)), el('p', `目标：${({ 'screening_standards.md': '长期筛选标准', 'pubmed_pmc_search.json': 'PubMed 检索条件', 'openalex_search.json': 'OpenAlex 检索条件' })[item.target] || '待核对配置'}`), el('p', `建议理由：${rationaleText(item)}`));
+    card.append(badges, el('h3', (item.status !== 'revised' && item.rating_learning?.rule_intro) || ruleTitle(item)), el('p', `目标：${({ 'screening_standards.md': '长期筛选标准', 'pubmed_pmc_search.json': 'PubMed 检索条件', 'openalex_search.json': 'OpenAlex 检索条件' })[item.target] || '待核对配置'}`), el('p', `${item.rating_learning ? '模型归因' : '建议理由'}：${rationaleText(item)}`));
+    const labelEvidence = evidence => evidence.automatic_grade
+        ? `${evidence.title || '未提供标题'} · 自动 ${evidence.automatic_grade} → 人工 ${evidence.human_grade}（差值 ${evidence.delta > 0 ? '+' : ''}${evidence.delta}）`
+        : `${evidence.title || '未提供标题'} · 规则 ${evidence.rule_grade || '未知'} / 语义 ${evidence.semantic_grade || '未知'} → 人工 ${evidence.human_grade}（无可靠自动评级）`;
+    if (item.rating_learning) {
+      const { support = [], counterexamples = [], exceptions } = item.rating_learning;
+      const evidence = el('ul');
+      for (const entry of support.slice(0, 3)) evidence.append(el('li', labelEvidence(entry)));
+      card.append(evidence, el('p', `适用范围：${item.application_boundary}`));
+      if (exceptions) card.append(el('p', `例外：${exceptions}`));
+      if (counterexamples.length) card.append(el('p', `反向证据：${labelEvidence(counterexamples[0])}`));
+      if (item.risk) card.append(el('p', `潜在风险：${item.risk}`));
+    }
+    if (item.stale_reason) card.append(el('p', '建议依据已变化，需要重新分析。', 'warning'));
     if (item.feedback_event_ids?.length) card.append(el('p', `关联研究反馈 ${item.feedback_event_ids.length} 条${item.search_change ? ` · ${item.search_change.data_source} / ${item.search_change.strategy_id}` : ''}`, 'meta'));
     if (pending(item) && item.content_issue && !revisionIssueText(item)) card.append(el('p', '旧建议原文需要核对。请修改为清晰中文，或拒绝。', 'meta'));
-    const details = el('details'); details.append(el('summary', '查看依据与技术详情'), el('p', item.evidence_text_excerpt || (item.evidence_titles || []).join('；') || '没有附加证据。'), el('p', `编号：${id} · 目标：${item.target || 'screening_standards.md'} · 变更类型：${item.change_type || 'add_rule'}`, 'meta')); card.append(details);
+    const details = el('details'); details.append(el('summary', '查看依据与技术详情'), ...(!item.rating_learning ? [el('p', item.evidence_text_excerpt || (item.evidence_titles || []).join('；') || '没有附加证据。')] : []), el('p', `编号：${id} · 目标：${item.target || 'screening_standards.md'} · 变更类型：${item.change_type || 'add_rule'}`, 'meta')); card.append(details);
+    if (item.rating_learning) {
+      const { support = [], counterexamples = [], rules_fingerprint } = item.rating_learning;
+      const extra = [...support.slice(3).map(labelEvidence), ...counterexamples.slice(1).map(entry => `反向证据：${labelEvidence(entry)}`)];
+      if (extra.length) details.append(el('p', extra.join('；')));
+      if (rules_fingerprint) details.append(el('p', `规则指纹：${rules_fingerprint}`, 'meta'));
+    }
     if (receipt?.application_status === 'requires_manual_action' && pending(item)) card.append(el('p', '此前的接受意向未应用。可再次接受以尝试写入，或拒绝。', 'meta'));
     else if (!pending(item) || item.can_apply) card.append(el('p', pending(item) ? '接受成功后立即写入正式规则。' : '已处理。', 'meta'));
-    if (pending(item) && !item.can_apply) card.append(el('p', revisionIssueText(item) ? '请核对原始反馈。可拒绝此建议。' : '此建议没有可验证的自动写入位置，无法接受；可拒绝。', 'meta'));
+    if (pending(item) && !item.can_apply && !item.stale_reason) card.append(el('p', revisionIssueText(item) ? '请核对原始反馈。可拒绝此建议。' : '此建议没有可验证的自动写入位置，无法接受；可拒绝。', 'meta'));
     const actions = el('div', undefined, 'actions feedback-actions');
     for (const [action, text] of [['accepted', '接受 1'], ['rejected', '拒绝 2'], ['edit', '修改后接受 3']]) {
       const control = button(text, () => choose(action)); control.disabled = queue.busy || !pending(item) || editing || (action !== 'rejected' && (!item.can_apply || (action === 'accepted' && Boolean(item.content_issue)))); control.setAttribute('aria-pressed', String(item.status === (action === 'edit' ? 'revised' : action))); actions.append(control);
@@ -1193,8 +1212,9 @@ async function suggestions(showIntro = true) {
       saved = await work;
       if (saved) {
         editing = false;
-        messageKind = pending(saved.item) ? 'error' : 'success';
-        message = pending(saved.item) ? '处理尚未完成，建议仍在待处理队列，请核对后重试。' : action === 'rejected' ? '已记录：拒绝。' : '已写入正式规则，下一次运行会读取。';
+        const superseded = saved.item.status === 'superseded';
+        messageKind = pending(saved.item) || superseded ? 'error' : 'success';
+        message = superseded ? '建议依据已变化，未写入正式规则。' : pending(saved.item) ? '处理尚未完成，建议仍在待处理队列，请核对后重试。' : action === 'rejected' ? '已记录：拒绝。' : '已写入正式规则，下一次运行会读取。';
       }
     } catch (error) {
       const explanations = {

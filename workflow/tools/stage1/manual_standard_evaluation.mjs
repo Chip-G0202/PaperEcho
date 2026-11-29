@@ -5,7 +5,6 @@ import {
   buildPubMedQueryFromKeywordGroups,
   loadPubMedKeywordGroupsFromConfig,
   normalizePubMedKeywordGroups,
-  updatePubMedPmcKeywordGroups,
 } from "../lib/literature_config.mjs";
 import {
   getPreferenceLearningConfig,
@@ -18,14 +17,10 @@ import {
   writeUnifiedPendingRuleSuggestions,
 } from "../lib/unified_pending_rule_suggestions.mjs";
 import {
-  generateRuleSuggestionsFromFeedback,
   loadRuleSuggestionsLog,
-  syncSuggestionsToScreeningStandardsMd,
 } from "../lib/screening_standards_rule_suggestions.mjs";
 import {
   SCREENING_STANDARDS_SOURCE_NAME,
-  cleanScreeningStandardsMarkdown,
-  collapseBlankLines,
   readScreeningStandardsFile,
   ruleSuggestionsLogPath,
   screeningStandardsDocxPath,
@@ -37,29 +32,6 @@ import {
   readJsonIfExists,
   syncScreeningStandardsDocx,
 } from "./screening_standards_docx.mjs";
-
-function applyRuleModifications(content, output = {}) {
-  let next = cleanScreeningStandardsMarkdown(content);
-  for (const deletion of output.rules_deleted || []) {
-    const line = String(deletion || "").trim();
-    if (line) next = next.replace(line, "");
-  }
-  for (const change of output.rules_changed || []) {
-    const from = String(change?.from || "").trim();
-    const to = String(change?.to || "").trim();
-    if (from && to && next.includes(from)) next = next.replace(from, to);
-  }
-  const additions = (output.rules_added || []).map((line) => String(line || "").trim()).filter((line) => line && !next.includes(line));
-  if (additions.length) {
-    const marker = "\n## 相对降权";
-    if (next.includes(marker)) {
-      next = next.replace(marker, `\n${additions.join("\n")}\n${marker}`);
-    } else {
-      next = `${next.trimEnd()}\n\n${additions.join("\n")}\n`;
-    }
-  }
-  return collapseBlankLines(next);
-}
 
 function emptyAudit({ auditPath, llmConfig = null, pubmedQueryBefore = "", pubmedQueryAfter = "" } = {}) {
   return {
@@ -160,7 +132,6 @@ function resolveManualStandardEvaluationConfig(config = {}) {
     mode: ["propose", "apply_if_explicit", "direct_apply"].includes(mode) ? mode : "propose",
     allow_direct_apply: Boolean(config.allow_direct_apply),
     clear_evaluation_after_success: Boolean(config.clear_evaluation_after_success),
-    require_explicit_apply_marker: config.require_explicit_apply_marker !== false,
     no_formal_rule_apply: Boolean(config.no_formal_rule_apply),
     direct_apply_markers: Array.isArray(config.direct_apply_markers)
       ? config.direct_apply_markers.map(String)
@@ -281,13 +252,6 @@ function buildManualEvaluationSuggestionCandidates(output = {}, { evaluationText
   return { candidates, revisionIssues };
 }
 
-async function backupFormalFile(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return "";
-  const backupPath = `${filePath}.backup`;
-  await fs.promises.copyFile(filePath, backupPath);
-  return backupPath;
-}
-
 async function writeAudit(filePath, audit) {
   if (!filePath) return;
   await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
@@ -334,14 +298,14 @@ async function processResearchEvaluationInput({
   const modeConfig = resolveManualStandardEvaluationConfig(manualStandardEvaluationConfig);
   audit.mode = modeConfig.mode;
   audit.no_formal_rule_apply = modeConfig.no_formal_rule_apply;
-  audit.formal_writes_allowed = !modeConfig.no_formal_rule_apply;
+  audit.formal_writes_allowed = false;
 
   let parsed;
   try {
     if (evaluationText !== null) {
       parsed = {
         evaluation_text: evaluationText,
-        rules_text: prepareOnly ? await fs.promises.readFile(mdPath, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; }) : (await readScreeningStandardsFile(reviewRoot)).content,
+        rules_text: prepareOnly ? await fs.promises.readFile(mdPath, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; }) : (await readScreeningStandardsFile(reviewRoot, { normalize:false })).content,
         keyword_state: loadPubMedKeywordGroupsFromConfig(pubmedConfig),
         suggestions_table: [],
       };
@@ -362,13 +326,7 @@ async function processResearchEvaluationInput({
   audit.explicit_marker_found = explicitMarkerFound;
   const directApplyRequested = modeConfig.mode === "direct_apply"
     || (modeConfig.mode === "apply_if_explicit" && explicitMarkerFound);
-  const directApplyAllowed = directApplyRequested
-    && modeConfig.allow_direct_apply
-    && !modeConfig.no_formal_rule_apply
-    && (modeConfig.mode === "direct_apply" || !modeConfig.require_explicit_apply_marker || explicitMarkerFound);
-  const keywordTableSync = syncPubMedConfigFromDocxKeywordTable(pubmedConfigPath, parsed.keyword_state, pubmedConfig, {
-    write: directApplyAllowed,
-  });
+  const keywordTableSync = syncPubMedConfigFromDocxKeywordTable(pubmedConfigPath, parsed.keyword_state, pubmedConfig, { write:false });
   pubmedConfig = {
     ...pubmedConfig,
     keyword_groups: keywordTableSync.keyword_groups_after,
@@ -376,11 +334,11 @@ async function processResearchEvaluationInput({
   };
   Object.assign(audit, {
     keyword_table_synced: true,
-    keyword_table_changed: directApplyAllowed && keywordTableSync.changed,
+    keyword_table_changed: false,
     keyword_groups_before: keywordTableSync.keyword_groups_before,
     keyword_groups_after: keywordTableSync.keyword_groups_after,
-    pubmed_query_after: directApplyAllowed ? keywordTableSync.query_after : pubmedQueryBefore,
-    pubmed_config_modified: directApplyAllowed && keywordTableSync.changed,
+    pubmed_query_after: pubmedQueryBefore,
+    pubmed_config_modified: false,
   });
 
   // Process user suggestion decisions from docx
@@ -389,23 +347,6 @@ async function processResearchEvaluationInput({
   try {
     userDecisionResult = await processUserSuggestionDecisions(parsed, { reviewRoot, logPath: resolvedSuggestionsLogPath, pubmedConfigPath, noFormalRuleApply: modeConfig.no_formal_rule_apply });
     audit.suggestion_decision_receipts = userDecisionResult.receipts || [];
-    if (userDecisionResult.decisions.length) {
-      const decisionSync = syncSuggestionsToScreeningStandardsMd(
-        await fs.promises.readFile(mdPath, "utf8"),
-        userDecisionResult.decisions,
-      );
-      if (decisionSync.added > 0 && !modeConfig.no_formal_rule_apply) {
-        await fs.promises.writeFile(mdPath, decisionSync.content, "utf8");
-      }
-      audit.suggestions_decisions_applied = userDecisionResult.decisions.length;
-      audit.suggestions_added_to_md = modeConfig.no_formal_rule_apply ? 0 : decisionSync.added;
-      audit.suggestions_planned_but_not_applied = modeConfig.no_formal_rule_apply ? decisionSync.added : 0;
-      if (modeConfig.no_formal_rule_apply && decisionSync.added > 0) {
-        audit.planned_but_not_applied = true;
-        audit.formal_writes_blocked_count = Number(audit.formal_writes_blocked_count || 0) + 1;
-      }
-      audit.suggestions_skipped_duplicate = decisionSync.skippedDuplicate;
-    }
   } catch (err) {
     audit.suggestions_decision_error = String(err?.message || err);
   }
@@ -415,13 +356,6 @@ async function processResearchEvaluationInput({
   audit.evaluation_text_excerpt = textExcerpt(parsed.evaluation_text);
   if (!parsed.evaluation_text) {
     audit.blockers.push("no_evaluation_input");
-    const current = await readScreeningStandardsFile(reviewRoot);
-    const cleaned = cleanScreeningStandardsMarkdown(current.content);
-    if (cleaned !== current.content && !modeConfig.no_formal_rule_apply) await fs.promises.writeFile(mdPath, cleaned, "utf8");
-    if (cleaned !== current.content && modeConfig.no_formal_rule_apply) {
-      audit.planned_but_not_applied = true;
-      audit.formal_writes_blocked_count = Number(audit.formal_writes_blocked_count || 0) + 1;
-    }
     await writeAudit(auditPath, audit);
     return audit;
   }
@@ -432,20 +366,9 @@ async function processResearchEvaluationInput({
     return audit;
   }
 
-  if (directApplyRequested && !directApplyAllowed && !modeConfig.no_formal_rule_apply) {
-    audit.skipped_direct_apply_reason = modeConfig.no_formal_rule_apply
-      ? "no_formal_rule_apply"
-      : !modeConfig.allow_direct_apply
-      ? "allow_direct_apply_false"
-      : "explicit_marker_missing";
-    if (modeConfig.no_formal_rule_apply) {
-      audit.planned_but_not_applied = true;
-      audit.formal_writes_blocked_count = Number(audit.formal_writes_blocked_count || 0) + 1;
-    }
-    await writeAudit(auditPath, audit);
-    return audit;
+  if (directApplyRequested && !modeConfig.no_formal_rule_apply) {
+    audit.skipped_direct_apply_reason = modeConfig.allow_direct_apply ? "suggestion_approval_required" : "allow_direct_apply_false";
   }
-
   const llm = await understandPreferenceEvaluation({
     evaluation_text: parsed.evaluation_text,
     current_rules: parsed.rules_text,
@@ -492,158 +415,64 @@ async function processResearchEvaluationInput({
     negative_keywords_added: output.negative_keywords_added || [],
   };
 
-  if (!directApplyAllowed) {
-    const existingLog = await loadRuleSuggestionsLog(resolvedSuggestionsLogPath);
-    const unified = generateUnifiedPendingRuleSuggestions({
-      manualEvaluationCandidates: proposedChanges,
-      existingSuggestionsLog: existingLog,
-      generatedAt,
-    });
-    await writeUnifiedPendingRuleSuggestions(resolvedSuggestionsLogPath, unified.log);
-    if (evaluationText === null) await syncScreeningStandardsDocx(reviewRoot, {
-      pubmedConfigPath,
-      evaluationText: clearEvaluation ? "" : parsed.evaluation_text,
-      suggestionsLogPath: resolvedSuggestionsLogPath,
-    });
-    Object.assign(audit, {
-      evaluation_processed: true,
-      evaluation_cleared: clearEvaluation,
-      applied: false,
-      formal_rules_modified: false,
-      pubmed_config_modified: false,
-      skipped_direct_apply_reason: modeConfig.no_formal_rule_apply && directApplyRequested ? "no_formal_rule_apply" : "mode_propose",
-      no_formal_rule_apply: modeConfig.no_formal_rule_apply,
-      planned_but_not_applied: Boolean(modeConfig.no_formal_rule_apply && directApplyRequested),
-      formal_writes_blocked_count: modeConfig.no_formal_rule_apply && directApplyRequested ? 1 : 0,
-      suggestions_log_path: resolvedSuggestionsLogPath,
-      suggestions_appended: unified.added_count,
-      suggestions_merged_duplicate: unified.merged_duplicate_count,
-      suggestions_rejected_duplicate_skipped: unified.rejected_duplicate_skipped_count,
-      rules_added: output.rules_added,
-      rules_deleted: output.rules_deleted,
-      rules_changed: output.rules_changed,
-      keywords_added: output.keywords_added,
-      keywords_removed: output.keywords_removed,
-      negative_keywords_added: output.negative_keywords_added,
-      unmapped_feedback: output.unmapped_feedback,
-    });
-    await writeAudit(auditPath, audit);
-    return audit;
-  }
-
-  const beforeMd = await fs.promises.readFile(mdPath, "utf8");
-  let queryUpdate = { query_after: keywordTableSync.query_after };
-  try {
-    audit.md_backup_path = await backupFormalFile(mdPath);
-    audit.pubmed_config_backup_path = await backupFormalFile(pubmedConfigPath);
-    await writeAudit(auditPath, audit);
-    const afterMd = applyRuleModifications(beforeMd, output);
-    await fs.promises.writeFile(mdPath, afterMd, "utf8");
-    audit.formal_rules_modified = afterMd !== beforeMd;
-    queryUpdate = await updatePubMedPmcKeywordGroups(pubmedConfigPath, output);
-    audit.pubmed_config_modified = true;
-    await syncScreeningStandardsDocx(reviewRoot, {
-      pubmedConfigPath,
-      evaluationText: clearEvaluation ? "" : parsed.evaluation_text,
-      previousText: beforeMd,
-      suggestionsLogPath: resolvedSuggestionsLogPath,
-    });
-  } catch (err) {
-    audit.partial_failure = true;
-    audit.error = String(err?.message || err);
-    await writeAudit(auditPath, audit);
-    return audit;
-  }
-
+  const existingLog = await loadRuleSuggestionsLog(resolvedSuggestionsLogPath);
+  const unified = generateUnifiedPendingRuleSuggestions({
+    manualEvaluationCandidates: proposedChanges,
+    existingSuggestionsLog: existingLog,
+    generatedAt,
+  });
+  await writeUnifiedPendingRuleSuggestions(resolvedSuggestionsLogPath, unified.log);
+  if (evaluationText === null) await syncScreeningStandardsDocx(reviewRoot, {
+    pubmedConfigPath,
+    evaluationText: clearEvaluation ? "" : parsed.evaluation_text,
+    suggestionsLogPath: resolvedSuggestionsLogPath,
+  });
   Object.assign(audit, {
     evaluation_processed: true,
     evaluation_cleared: clearEvaluation,
-    applied: true,
+    applied: false,
+    formal_rules_modified: false,
+    pubmed_config_modified: false,
+    skipped_direct_apply_reason: modeConfig.no_formal_rule_apply && directApplyRequested ? "no_formal_rule_apply" : audit.skipped_direct_apply_reason || "mode_propose",
+    no_formal_rule_apply: modeConfig.no_formal_rule_apply,
+    planned_but_not_applied: Boolean(modeConfig.no_formal_rule_apply && directApplyRequested),
+    formal_writes_blocked_count: modeConfig.no_formal_rule_apply && directApplyRequested ? 1 : 0,
+    suggestions_log_path: resolvedSuggestionsLogPath,
+    suggestions_appended: unified.added_count,
+    suggestions_merged_duplicate: unified.merged_duplicate_count,
+    suggestions_rejected_duplicate_skipped: unified.rejected_duplicate_skipped_count,
     rules_added: output.rules_added,
     rules_deleted: output.rules_deleted,
     rules_changed: output.rules_changed,
     keywords_added: output.keywords_added,
     keywords_removed: output.keywords_removed,
     negative_keywords_added: output.negative_keywords_added,
-    pubmed_query_after: queryUpdate.query_after,
     unmapped_feedback: output.unmapped_feedback,
-    actual_rule_changes: {
-      rules_added: output.rules_added,
-      rules_deleted: output.rules_deleted,
-      rules_changed: output.rules_changed,
-    },
-    actual_keyword_changes: {
-      keywords_added: output.keywords_added,
-      keywords_removed: output.keywords_removed,
-      negative_keywords_added: output.negative_keywords_added,
-    },
   });
   await writeAudit(auditPath, audit);
   return audit;
 }
 
-export async function applyScreeningStandardsLearningUpdate(reviewRoot, audit = {}, { generatedAt = new Date().toISOString(), suggestionsLogPath = null, mode = "legacy_apply", noFormalRuleApply = false } = {}) {
-  if (mode === "feedback_learning_disabled" || mode === "disabled" || noFormalRuleApply) {
-    return {
-      path: screeningStandardsPath(reviewRoot),
-      loaded: false,
-      created: false,
-      cleaned: false,
-      used_as_primary_rationale_source: true,
-      change_markup_applied: false,
-      additions_count: 0,
-      deletions_count: 0,
-      docx_path: screeningStandardsDocxPath(reviewRoot),
-      docx_snapshot_path: "",
-      docx_synced: false,
-      source_name: SCREENING_STANDARDS_SOURCE_NAME,
-      feedback_learning_can_modify_formal_rules: false,
-      apply_screening_standards_learning_update_called: false,
-      apply_screening_standards_learning_update_mode: mode,
-      no_formal_rule_apply: Boolean(noFormalRuleApply),
-      planned_but_not_applied: Boolean(noFormalRuleApply),
-      formal_files_modified: false,
-      skipped_reason: noFormalRuleApply ? "no_formal_rule_apply" : "feedback_learning_cannot_modify_formal_rules",
-    };
-  }
-  const current = await readScreeningStandardsFile(reviewRoot);
-  let content = cleanScreeningStandardsMarkdown(current.content);
-  const deletions = [];
-  for (const change of Array.isArray(audit.summary_change_log) ? audit.summary_change_log : []) {
-    if (String(change?.change_type || "") === "retired") {
-      const statement = String(change?.statement || change?.rationale || "").trim();
-      if (statement && content.includes(statement)) deletions.push(statement);
-    }
-  }
-  if (deletions.length) {
-    for (const deletion of deletions) content = content.replace(deletion, "");
-  }
-  if (deletions.length || content !== current.content) {
-    content = collapseBlankLines(content);
-  }
-  if (content !== current.content) {
-    await fs.promises.writeFile(current.path, content, "utf8");
-  }
-  let evaluationText = null;
-  const docxPath = screeningStandardsDocxPath(reviewRoot);
-  try {
-    if (fs.existsSync(docxPath)) {
-      evaluationText = (await parseScreeningStandardsDocx(docxPath)).evaluation_text || null;
-    }
-  } catch {}
-  const docxSync = await syncScreeningStandardsDocx(reviewRoot, { evaluationText, suggestionsLogPath });
+export async function applyScreeningStandardsLearningUpdate(reviewRoot, _audit = {}, { mode = "feedback_learning_disabled", noFormalRuleApply = false } = {}) {
   return {
-    path: current.path,
-    loaded: current.loaded,
-    created: current.created,
-    cleaned: current.cleaned,
+    path: screeningStandardsPath(reviewRoot),
+    loaded: false,
+    created: false,
+    cleaned: false,
     used_as_primary_rationale_source: true,
-    change_markup_applied: deletions.length > 0,
+    change_markup_applied: false,
     additions_count: 0,
-    deletions_count: deletions.length,
-    docx_path: docxSync.docx_path,
-    docx_snapshot_path: docxSync.snapshot_path,
-    docx_synced: true,
-    source_name: current.source_name,
+    deletions_count: 0,
+    docx_path: screeningStandardsDocxPath(reviewRoot),
+    docx_snapshot_path: "",
+    docx_synced: false,
+    source_name: SCREENING_STANDARDS_SOURCE_NAME,
+    feedback_learning_can_modify_formal_rules: false,
+    apply_screening_standards_learning_update_called: false,
+    apply_screening_standards_learning_update_mode: mode,
+    no_formal_rule_apply: Boolean(noFormalRuleApply),
+    planned_but_not_applied: Boolean(noFormalRuleApply),
+    formal_files_modified: false,
+    skipped_reason: noFormalRuleApply ? "no_formal_rule_apply" : "feedback_learning_cannot_modify_formal_rules",
   };
 }

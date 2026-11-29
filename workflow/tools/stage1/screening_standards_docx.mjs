@@ -120,7 +120,7 @@ export function buildDocxParts({ previousText, currentText, keywordGroups, evalu
 }
 
 export async function syncScreeningStandardsDocx(reviewRoot, { pubmedConfigPath = "", evaluationText = null, previousText = null, suggestions = [], suggestionsLogPath = null } = {}) {
-  const current = await readScreeningStandardsFile(reviewRoot);
+  const current = await readScreeningStandardsFile(reviewRoot, { normalize:false });
   const snapshotPath = screeningStandardsLastSyncedPath(reviewRoot);
   const docxPath = screeningStandardsDocxPath(reviewRoot);
   let previous = previousText ?? current.content;

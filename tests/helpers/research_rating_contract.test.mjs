@@ -219,12 +219,21 @@ test('real isolated Local Stage 1 and XLSX agree on rule-only delivery and unkno
   const {readXlsxSheets}=await import('../../workflow/tools/lib/review_workbook_reader.mjs');
   const outputRoot=path.join(f.root,'local');
   const blocked=()=>assert.fail('Local must not call Zotero');
-  const run = runId => runLocalPipeline({input:path.join(f.root,'input.json'),outputRoot,llmMode:'disabled',runId},{
+  let learningCalls = 0;
+  const run = runId => runLocalPipeline({input:path.join(f.root,'input.json'),outputRoot,llmMode:runId === 'human-local-rating' ? 'real' : 'disabled',runId},{
     env:{PAPERECHO_EMAIL_ENABLED:'false'},
     sharedIndexPath:path.join(f.root,'shared','index.json'),
     translationCachePath:path.join(outputRoot,'translation_cache.json'),
     translateTitlesBatch:async()=>({results:[],failures:[]}),
-    runStage1:async options=>(await import(`../../workflow/tools/stage1/main.mjs?fixture=${runId}`)).runResearchOsPipeline({...options,ratingSnapshot:snapshot}),
+    learningLlmClient:async ({input}) => {
+      learningCalls++;
+      assert.deepEqual(input.feedback_rows.map(row => [row.automatic_grade,row.human_grade,row.delta]), [['A','D',-3]]);
+      return { attributions:input.focus_ids.map(id => ({ id, cause:'paper_specific', reason:'仅针对这篇合成文献。' })), suggestion_candidates:[] };
+    },
+    runStage1:async options=>{
+      process.env.ZOTERO_PROJECT_ROOT = f.root;
+      return (await import(`../../workflow/tools/stage1/main.mjs?fixture=${runId}`)).runResearchOsPipeline({...options,ratingSnapshot:snapshot});
+    },
     zoteroBoundaries:{ensureBackendReady:blocked,backendFactory:blocked,desktopLauncher:blocked,stage2:blocked,stage3:blocked},
   });
   const result = await run('initial-local-rating');
@@ -242,11 +251,16 @@ test('real isolated Local Stage 1 and XLSX agree on rule-only delivery and unkno
   assert.doesNotMatch(JSON.stringify([...sheets.values()]),/一个待补充摘要的研究/);
   const reviewRoot = path.join(outputRoot, 'review_results', '文献评价');
   const feedback = new FeedbackService({ reviewRoot });
+  await fs.writeFile(path.join(reviewRoot,'screening_standards.md'), intent);
+  assert.equal(learningCalls, 0);
   const receipt = await feedback.submit({ kind:'manual_grade', paper:ready, manualGrade:'D', requestId:'local-rate-d', expectedRevision:null });
   assert.equal(receipt.effectiveGrade, 'D');
   const readPaper = async () => JSON.parse(await fs.readFile(path.join(outputRoot,'state','papers.json'), 'utf8'))
     .papers.find(row => row.doi === ready.doi);
   await run('human-local-rating');
+  assert.equal(learningCalls, 1);
+  const log = JSON.parse(await fs.readFile(path.join(reviewRoot,'standards_rule_suggestions_log.json'), 'utf8'));
+  assert.equal(Object.keys(log.rating_learning.completed).length, 1);
   const manual = await readPaper();
   assert.equal(manual.manual_confirmed_grade, 'D');
   assert.equal(manual.automatic_grade, 'A');
@@ -265,6 +279,7 @@ test('real isolated Local Stage 1 and XLSX agree on rule-only delivery and unkno
   await feedback.submit({ kind:'manual_grade_undo', paper:target, requestId:'local-undo-d', expectedRevision:receipt.decisionRevision });
   assert.equal((await query.weekly({ view:'all' })).items[0].effectiveGrade, 'A');
   await run('restored-local-rating');
+  assert.equal(learningCalls, 1);
   const restored = await readPaper();
   assert.equal(restored.final_grade, 'A');
   assert.equal(restored.manual_confirmed_grade, null);

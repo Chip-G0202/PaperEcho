@@ -336,10 +336,12 @@ export async function callJsonLlm({
   let lastRawResponseHash = "";
   let requestWouldHaveBeenSent = false;
   let realRequestSent = false;
+  let attempts = 0;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     let raw = "";
     try {
       requestWouldHaveBeenSent = true;
+      attempts++;
       if (!llmClient) realRequestSent = true;
       raw = llmClient ? await llmClient(input, runtime) : await fetchJsonCompletion(runtime, prompt, taskType);
       const responseMetadata = describeRawResponse(raw);
@@ -361,6 +363,7 @@ export async function callJsonLlm({
         api_key_source: runtime.apiKeyEnvName || "",
         request_would_have_been_sent: true,
         real_request_sent: !llmClient,
+        attempts,
       };
       if (cacheEnabled && cachePath && (!cacheableOutput || cacheableOutput(result.output))) {
         const cache = await readCache(cachePath);
@@ -405,5 +408,6 @@ export async function callJsonLlm({
     cache_key: cacheKey,
     request_would_have_been_sent: requestWouldHaveBeenSent,
     real_request_sent: realRequestSent,
+    attempts,
   };
 }

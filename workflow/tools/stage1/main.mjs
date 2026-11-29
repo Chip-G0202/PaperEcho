@@ -92,6 +92,7 @@ export async function runResearchOsPipeline({
   feedbackSource = "",
   skipZotero = null,
   zoteroBoundaries = {},
+  learningLlmClient,
   ratingSnapshot: suppliedRatingSnapshot = null,
 } = {}) {
   const totalStarted = Date.now();
@@ -214,6 +215,7 @@ export async function runResearchOsPipeline({
     workflowRules: learningRules,
     normalizedFeedbackRows,
     feedbackSource,
+    learningLlmClient,
   });
 
   // Update report with preference learning results
@@ -673,10 +675,8 @@ export async function runResearchOsPipeline({
     root: ROOT,
     pipeDir,
     startedAt: report.started_at,
-    feedbackLearning: report.steps.feedback_learning,
     manualStandardEvaluation: report.steps.manual_standard_evaluation,
-    generateLegacyDomainSuggestions: false,
-    llmPreferenceCandidates: preferenceLearning.llmPreferenceReport?.suggestion_candidates || [],
+    ratingLearning: preferenceLearning.llmPreferenceReport,
   });
   report.steps.standards_rule_suggestions = ruleSuggestionsReport;
 

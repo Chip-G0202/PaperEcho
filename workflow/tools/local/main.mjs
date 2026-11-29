@@ -181,6 +181,7 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
       existingItemLookup: async (item) => repository.findExisting(item),
       normalizedFeedbackRows,
       feedbackSource: repository.feedbackPath,
+      learningLlmClient: dependencies.learningLlmClient,
       feedbackActionSink: async (rows) => ({
         feedback_used_for_item_actions: rows.length > 0,
         feedback_item_actions_default_enabled: true,

@@ -5,8 +5,8 @@
  */
 import { processManualStandardEvaluation, applyScreeningStandardsLearningUpdate, ruleSuggestionsLogPath } from "./screening_standards_file.mjs";
 import { buildPreferenceLearningAudit } from "./preference_refinement.mjs";
-import { buildPreferenceLearningInputs, runLlmPreferenceLearning } from "./llm_preference_learning.mjs";
-import { resolveLlmRuntime } from "../lib/llm_json_support.mjs";
+import { buildPreferenceLearningInputs } from "./llm_preference_learning.mjs";
+import { analyzeRatingFeedback } from "./rating_feedback_learning.mjs";
 import { buildPreferenceLearningExecutionSummary } from "./preference_learning_execution_summary.mjs";
 import { runFeedbackLearningDiagnostic } from "../lib/feedback_learning_support.mjs";
 import fs from "node:fs/promises";
@@ -98,7 +98,7 @@ export function buildNormalizedFeedbackLearning(normalizedFeedbackRows = [], fee
  * @param {Object} options.workflowRules - Workflow rules
  * @returns {Promise<Object>} Preference learning results
  */
-export async function runPreferenceLearningPhase({ reviewRoot, desktopRoot, researchRoot, root, pipeDir, now, workflowRules, normalizedFeedbackRows = null, feedbackSource = "" }) {
+export async function runPreferenceLearningPhase({ reviewRoot, desktopRoot, researchRoot, root, pipeDir, now, workflowRules, normalizedFeedbackRows = null, feedbackSource = "", learningLlmClient }) {
   const pubmedPmcConfigPath = path.join(root, "config", "pubmed_pmc_search.json");
 
   // Manual standard evaluation
@@ -225,23 +225,17 @@ export async function runPreferenceLearningPhase({ reviewRoot, desktopRoot, rese
   // LLM preference learning
   const semanticPreferenceCompatibilityPath = path.join(pipeDir, "semantic_preference_refinement.json");
   const llmPreferenceReportPath = path.join(pipeDir, "llm_preference_learning.json");
-  const llmCachePath = path.join(pipeDir, "llm_cache.json");
-  const llmRuntime = resolveLlmRuntime();
   const workflowRulesForLlm = workflowRules;
   const llmReviewConfig = { ...(workflowRulesForLlm?.config?.llm_review || {}) };
   const preferenceLearningInputs = buildPreferenceLearningInputs({
     feedbackLearning,
     config: llmReviewConfig,
   });
-  const llmPreferenceReport = await runLlmPreferenceLearning({
-    feedbackRows: preferenceLearningInputs.feedbackRows,
-    outputPath: llmPreferenceReportPath,
-    cachePath: llmCachePath,
-    config: llmReviewConfig,
-    runtime: llmRuntime,
-    generatedAt: new Date().toISOString(),
-    feedbackSource: preferenceLearningInputs.feedbackSource,
+  const llmPreferenceReport = await analyzeRatingFeedback({
+    root, reviewRoot, workflowRules, legacyRows: preferenceLearningInputs.feedbackRows,
+    config: llmReviewConfig, llmClient: learningLlmClient,
   });
+  await fs.writeFile(llmPreferenceReportPath, JSON.stringify(llmPreferenceReport, null, 2), "utf8");
 
   // Write compatibility file
   await fs.writeFile(semanticPreferenceCompatibilityPath, JSON.stringify({
@@ -288,9 +282,12 @@ export async function runPreferenceLearningPhase({ reviewRoot, desktopRoot, rese
     semantic_queries_attempted: 0,
     semantic_queries_succeeded: 0,
     semantic_queries_failed: 0,
-    feedback_samples_total: Number(preferenceLearningInputs.summary.feedback_rows_total || 0),
+    preference_learning_executed: Boolean(llmPreferenceReport.ok),
+    feedback_used_for_rule_learning: Boolean(llmPreferenceReport.ok),
+    rating_feedback_transitions: llmPreferenceReport.transitions,
+    feedback_samples_total: Number(llmPreferenceReport.feedback_rows_total || 0),
     feedback_samples_used: Number(llmPreferenceReport.feedback_rows_used || 0),
-    feedback_samples_ignored: Math.max(0, Number(preferenceLearningInputs.summary.feedback_rows_total || 0) - Number(llmPreferenceReport.feedback_rows_used || 0)),
+    feedback_samples_ignored: Math.max(0, Number(llmPreferenceReport.feedback_rows_total || 0) - Number(llmPreferenceReport.feedback_rows_used || 0)),
     llm_preference_learning_enabled: Boolean(llmPreferenceReport.enabled),
     llm_preference_learning_ok: Boolean(llmPreferenceReport.ok),
     llm_preference_learning_skipped: Boolean(llmPreferenceReport.skipped),
@@ -323,7 +320,7 @@ export async function runPreferenceLearningPhase({ reviewRoot, desktopRoot, rese
   });
 
   // Apply screening standards learning update
-  const standardsUpdate = await applyScreeningStandardsLearningUpdate(reviewRoot, preferenceAudit, { generatedAt: new Date().toISOString(), suggestionsLogPath: ruleSuggestionsLogPath(reviewRoot) });
+  const standardsUpdate = await applyScreeningStandardsLearningUpdate(reviewRoot, preferenceAudit, { generatedAt: new Date().toISOString(), suggestionsLogPath: ruleSuggestionsLogPath(reviewRoot), mode: "feedback_learning_disabled" });
   updatedMedQueryLearning.screening_standards_path = standardsUpdate.path;
   updatedMedQueryLearning.screening_standards_loaded = standardsUpdate.loaded;
   updatedMedQueryLearning.screening_standards_cleaned = standardsUpdate.cleaned;
@@ -385,13 +382,13 @@ export async function runPreferenceLearningPhase({ reviewRoot, desktopRoot, rese
   await fs.writeFile(preferenceLearningInitialAuditPath, JSON.stringify(preferenceAudit, null, 2), "utf8");
 
   const preferenceLearningExecutionSummary = buildPreferenceLearningExecutionSummary({
-    inputRowsCount: Number(preferenceLearningInputs?.summary?.feedback_rows_total || 0),
+    inputRowsCount: Number(llmPreferenceReport.feedback_rows_total || 0),
     enabled: Boolean(llmPreferenceReport?.enabled ?? true),
     triggered: Boolean(!llmPreferenceReport?.skipped && (preferenceLearningInputs?.summary?.feedback_rows_total || 0) > 0),
     processedRowsCount: Number(llmPreferenceReport?.feedback_rows_used || 0),
-    succeededCount: Number(llmPreferenceReport?.suggestion_candidates?.length || llmPreferenceReport?.feedback_rows_used || 0),
+    succeededCount: llmPreferenceReport.ok ? llmPreferenceReport.feedback_rows_used : 0,
     failedCount: Number(llmPreferenceReport?.failed_batch_count || 0),
-    skippedReason: llmPreferenceReport?.skip_reason || (preferenceLearningInputs?.skip_reason) || null,
+    skippedReason: llmPreferenceReport.skipped_reason || null,
     failureReasons: llmPreferenceReport?.failed_batch_details || [],
     degraded: Boolean(llmPreferenceReport?.failed_batch_count > 0 && llmPreferenceReport?.feedback_rows_used > 0),
     resultItemsCount: Number(llmPreferenceReport?.suggestion_candidates?.length || 0),

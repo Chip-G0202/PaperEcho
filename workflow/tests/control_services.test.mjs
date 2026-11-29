@@ -81,16 +81,11 @@ test('suggestion quality rejects placeholders and English prose, retains Chinese
   assert.equal(result.invalid_content_count, 3); assert.equal(result.added_count, 1);
   assert.equal(result.added[0].rule_text, rules[3]);
 });
-test('feedback rule proposals need repeated, non-conflicting evidence and use Chinese topic labels', () => {
-  const drop = (title) => ({ feedback: 'drop', english_title: title });
-  const upgrade = (title) => ({ feedback: 'upgrade', english_title: title });
-  const generate = (feedbackSignals) => generateRuleSuggestionsFromFeedback({ feedbackSignals, generatedAt: '2026-09-22T00:00:00Z' }).suggestions;
-  assert.equal(generate([drop('Cell line study')]).length, 0);
-  assert.equal(generate([drop('Cell line study'), upgrade('Cell line comparison')]).length, 0);
-  const repeated = generate([drop('Cell line study A'), drop('Cell line study B')]);
-  assert.equal(repeated.length, 1);
-  assert.match(repeated[0].suggested_rule, /降权体外细胞实验相关研究/);
-  assert.doesNotMatch(repeated[0].suggested_rule, /example topic term|cell line/i);
+test('historical relative feedback never generates a fixed discipline rule', () => {
+  const feedbackSignals = ['Cell line study A', 'Cell line study B', 'Plant engineering', 'Theory of education']
+    .map(english_title => ({ feedback:'drop', english_title }));
+  assert.deepEqual(generateRuleSuggestionsFromFeedback({ feedbackSignals }),
+    { suggestions:[], reason:'structured_rating_evidence_required' });
 });
 test('malformed historical suggestion cannot be accepted but can be revised or rejected', async (t) => {
   const root = await fixture(t);

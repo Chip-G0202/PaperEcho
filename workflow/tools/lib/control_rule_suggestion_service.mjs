@@ -8,6 +8,11 @@ import { normalizeRuleForDedup, syncSuggestionsToScreeningStandardsMd } from './
 import { suggestionContentIssue, ruleSuggestionContentIssue, parseRuleRevision, ruleRevisionIssue, isActiveRuleSuggestion, normalizeSearchChange } from './unified_pending_rule_suggestions.mjs';
 import { applyKeywordModifications, buildPubMedQueryFromKeywordGroups, loadPubMedKeywordGroupsFromConfig } from './literature_config.mjs';
 
+import { ratingSuggestionIssue, readRatingEvidence, requestsHardExclusion } from './rating_feedback_evidence.mjs';
+import { canonicalFeedbackPath } from './control_feedback_service.mjs';
+import { parseScreeningStandards } from '../stage1/screening_standards_parser.mjs';
+import { loadRatingRuleSnapshot } from '../stage1/llm_rule_context.mjs';
+
 const targetOf = (item) => item.target || 'screening_standards.md';
 const typeOf = (item) => item.change_type || 'add_rule';
 const applicable = (item) => (targetOf(item) === 'screening_standards.md' && ['add_rule', 'add_downgrade_signal', 'delete_rule', 'revise_rule'].includes(typeOf(item)))
@@ -25,6 +30,17 @@ function exactRuleLine(content, needle) {
 
 function planMarkdown(content, item, rule, decision) {
   const change = typeOf(item);
+  if (item.rating_learning && ['add_rule', 'add_downgrade_signal'].includes(change)) {
+    const newline = content.includes('\r\n') ? '\r\n' : '\n';
+    const heading = change === 'add_downgrade_signal' ? '## 相对降权' : '## 优先关注';
+    const lines = content.split(newline);
+    const indices = lines.flatMap((line, index) => line.trim() === heading ? [index] : []);
+    if (indices.length > 1) throw new Error('FORMAL_RULE_EXACT_MATCH_REQUIRED');
+    if (!indices.length) return content.trimEnd() + newline + newline + heading + newline + '* ' + rule + newline;
+    const after = lines.findIndex((line, index) => index > indices[0] && /^##\s+/.test(line));
+    lines.splice(after < 0 ? lines.length : after, 0, '* ' + rule);
+    return lines.join(newline) + (after < 0 ? newline : '');
+  }
   if (['add_rule', 'add_downgrade_signal'].includes(change)) {
     const planned = syncSuggestionsToScreeningStandardsMd(content, [{ rule, source: item.id, type: decision }]).content;
     try { exactRuleLine(planned, rule); } catch { throw new Error('FORMAL_RULE_APPLY_FAILED'); }
@@ -44,6 +60,10 @@ function planMarkdown(content, item, rule, decision) {
     replacement = revisedInstruction ? revisedInstruction.after : rule;
   }
   if (suggestionContentIssue(replacement) || /[\r\n\u0000]/.test(replacement)) throw new Error('SUGGESTION_CONTENT_INVALID');
+  if (item.rating_learning && parseScreeningStandards(content).hard_excludes.some(({ rule: excluded }) =>
+    normalizeRuleForDedup(excluded.replace(/^[-*]\s+/, '')) === normalizeRuleForDedup(original.before))) {
+    throw new Error('RATING_RULE_SCOPE_UNSUPPORTED');
+  }
   const { lines, index } = exactRuleLine(content, original.before);
   const suffix = lines[index].endsWith('\r') ? '\r' : '';
   lines[index] = lines[index].replace(/^(\s*[*-]\s+).*/, (_, prefix) => `${prefix}${replacement}${suffix}`);
@@ -98,14 +118,23 @@ export class RuleSuggestionService {
       return log;
     } catch (error) { if (error.code === 'ENOENT') return { suggestions: [] }; throw error; }
   }
+  async ratingContext() {
+    const root = this.root || (this.pubmedConfigPath && path.dirname(path.dirname(this.pubmedConfigPath)));
+    const [snapshot, { rows }] = await Promise.all([loadRatingRuleSnapshot({ root, reviewRoot:this.reviewRoot }), readRatingEvidence(this.reviewRoot)]);
+    return { fingerprint: snapshot.configInvalid ? null : snapshot.fingerprint, ids: new Set(rows.map(row => row.id)) };
+  }
   async list() {
-    return (await this.readLog()).suggestions.map((item) => {
+    const { suggestions } = await this.readLog();
+    const context = suggestions.some(item => isActiveRuleSuggestion(item) && item.rating_learning) ? await this.ratingContext() : null;
+    return suggestions.map((item) => {
+      const staleReason = context && isActiveRuleSuggestion(item) ? ratingSuggestionIssue(item, context.fingerprint, context.ids) : item.stale_reason;
       const revision = item.change_type === 'revise_rule' ? parseRuleRevision(item.rule_text || item.suggested_rule) : null;
       return {
         ...item,
         ...(item.change_type === 'revise_rule' ? { revision } : {}),
         content_issue: ruleSuggestionContentIssue(item),
-        can_apply: applicable(item) && !this.noFormalRuleApply && (item.change_type !== 'revise_rule' || !ruleRevisionIssue(revision)),
+        ...(staleReason ? { stale_reason: staleReason } : {}),
+        can_apply: isActiveRuleSuggestion(item) && !staleReason && applicable(item) && !this.noFormalRuleApply && (item.change_type !== 'revise_rule' || !ruleRevisionIssue(revision)),
       };
     });
   }
@@ -143,6 +172,17 @@ export class RuleSuggestionService {
         let before;
         let changed = false;
         if (formalPath) {
+          if (suggestion.rating_learning) {
+            const context = await this.ratingContext();
+            const staleReason = ratingSuggestionIssue(suggestion, context.fingerprint, context.ids);
+            if (staleReason) {
+              suggestion.stale_reason = staleReason;
+              suggestion.status = 'superseded';
+              await writeAtomicJson(logPath, log, this.atomicOptions);
+              return { id, status:'superseded', application_status:'superseded', formal_rules_modified:false };
+            }
+            if (requestsHardExclusion(rule) || requestsHardExclusion(parseRuleRevision(rule)?.after || '')) throw new Error('RATING_RULE_SCOPE_UNSUPPORTED');
+          }
           before = await fs.readFile(formalPath, 'utf8');
           let plan = targetOf(suggestion) === 'screening_standards.md'
             ? planMarkdown(before, suggestion, rule, decision)
@@ -170,7 +210,9 @@ export class RuleSuggestionService {
         catch (error) { if (changed) await writeAtomicText(formalPath, before); throw error; }
         return { id, status: decision, formal_rules_modified: changed, application_status: decision === 'rejected' ? 'rejected' : 'applied' };
       };
-      return formalPath ? withAtomicJsonLock(formalPath, apply) : apply();
+      if (!formalPath) return apply();
+      return withAtomicJsonLock(formalPath, () => suggestion.rating_learning
+        ? withAtomicJsonLock(canonicalFeedbackPath(this.reviewRoot), apply) : apply());
     });
   }
 }

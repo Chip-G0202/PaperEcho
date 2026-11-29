@@ -222,6 +222,8 @@ export class FeedbackService {
             basis.semantic_review = { grade, reason, review_required };
           }
           payload.rating_basis = previousDecision?.rating_basis || basis;
+          const abstract = typeof paper.abstract === 'string' && paper.abstract.trim() || previousDecision?.abstract;
+          if (abstract) payload.abstract = abstract.slice(0, 1400);
           if (previousDecision?.rating_action === 'set') {
             payload.rating_evidence = previousDecision.rating_evidence;
             payload.automatic_rating = previousDecision.automatic_rating;

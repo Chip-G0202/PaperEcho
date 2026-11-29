@@ -297,6 +297,7 @@ export function normalizePendingRuleSuggestionCandidate(candidate = {}, {
     feedback_event_ids: uniq(candidate.feedback_event_ids || []),
     feedback_content_hashes: uniq(candidate.feedback_content_hashes || []),
     publication_batch_ids: uniq(candidate.publication_batch_ids || []),
+    ...(candidate.rating_learning ? { rating_learning: candidate.rating_learning } : {}),
   };
   const keys = hardDuplicateKeys(entry);
   entry.hard_duplicate_key = keys[0] || `${target}|${changeType}|hash|${inputHash}`;

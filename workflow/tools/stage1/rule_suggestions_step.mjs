@@ -1,15 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
-  generateRuleSuggestionsFromFeedback,
-  loadRuleSuggestionsLog,
-  writeRuleSuggestionsLog,
   ruleSuggestionsLogPath,
-  readScreeningStandardsFile,
   syncScreeningStandardsDocx,
 } from "./screening_standards_file.mjs";
-import { generateUnifiedPendingRuleSuggestions } from "../lib/unified_pending_rule_suggestions.mjs";
-import { loadScreeningStandards } from "./screening_standards_parser.mjs";
+import { publishRatingFeedback } from "./rating_feedback_learning.mjs";
 
 /**
  * Run the rule suggestion generation step.
@@ -18,7 +13,7 @@ import { loadScreeningStandards } from "./screening_standards_parser.mjs";
  * @param {string} params.root - Project root path
  * @param {string} params.pipeDir - Path to pipeline directory
  * @param {string} params.startedAt - ISO timestamp of when the run started
- * @param {Object} params.feedbackLearning - Feedback learning diagnostics from report
+ * @param {Object} params.ratingLearning - Validated rating evidence analysis
  * @param {Object} params.manualStandardEvaluation - Manual standard evaluation from report
  * @returns {Promise<Object>} ruleSuggestionsReport
  */
@@ -27,10 +22,8 @@ export async function runRuleSuggestionStep({
   root,
   pipeDir,
   startedAt,
-  feedbackLearning,
   manualStandardEvaluation,
-  generateLegacyDomainSuggestions = true,
-  llmPreferenceCandidates = [],
+  ratingLearning,
 }) {
   const suggestionsLogPath = ruleSuggestionsLogPath(reviewRoot);
   let ruleSuggestionsReport = {
@@ -50,40 +43,13 @@ export async function runRuleSuggestionStep({
   };
 
   try {
-    const feedbackSignals = feedbackLearning?.signals || [];
-    const feedbackSource = feedbackLearning?.path || "";
-    let existingSuggestionsLog = await loadRuleSuggestionsLog(suggestionsLogPath);
-    const screeningStandardsParsed = loadScreeningStandards(reviewRoot);
-    const standardsContent = screeningStandardsParsed?.content || (await readScreeningStandardsFile(reviewRoot)).content;
-
-    const { suggestions: newSuggestions } = generateLegacyDomainSuggestions ? generateRuleSuggestionsFromFeedback({
-      feedbackSignals,
-      feedbackSource,
-      standardsContent,
-      screeningStandards: screeningStandardsParsed,
-      existingSuggestionsLog,
-      generatedAt: startedAt,
-    }) : { suggestions: [] };
-
-    const dedupedNewSuggestions = newSuggestions.filter((s) => {
-      const hash = s.suggestion_hash;
-      return !existingSuggestionsLog.suggestions.some((existing) => existing.suggestion_hash === hash);
-    });
-
-    for (const s of dedupedNewSuggestions) existingSuggestionsLog.suggestions.push(s);
-    const proposed = generateUnifiedPendingRuleSuggestions({
-      existingSuggestionsLog,
-      llmPreferenceCandidates: llmPreferenceCandidates.map(item => ({ ...item, status: "pending", requires_human_approval: true })),
-      generatedAt: startedAt,
-    });
-    existingSuggestionsLog = proposed.log;
-    await writeRuleSuggestionsLog(suggestionsLogPath, existingSuggestionsLog);
+    const publication = await publishRatingFeedback({ root, reviewRoot, report:ratingLearning, generatedAt:startedAt });
+    const existingSuggestionsLog = publication.log;
 
     // Sync docx again to include newly generated suggestions in the Pending Rule Suggestions table
     const pubmedConfigPathForSync = path.join(root, "config", "pubmed_pmc_search.json");
     await syncScreeningStandardsDocx(reviewRoot, {
       pubmedConfigPath: pubmedConfigPathForSync,
-      evaluationText: "",
       suggestionsLogPath,
     });
 
@@ -93,7 +59,10 @@ export async function runRuleSuggestionStep({
     ruleSuggestionsReport.standards_rule_suggestions_accepted_count = allSuggestions.filter((s) => s.status === "accepted").length;
     ruleSuggestionsReport.standards_rule_suggestions_revised_count = allSuggestions.filter((s) => s.status === "revised").length;
     ruleSuggestionsReport.standards_rule_suggestions_rejected_count = allSuggestions.filter((s) => s.status === "rejected").length;
-    ruleSuggestionsReport.skipped_duplicate_rule_suggestions_count = newSuggestions.length - dedupedNewSuggestions.length;
+    ruleSuggestionsReport.skipped_duplicate_rule_suggestions_count = publication.duplicates;
+    ruleSuggestionsReport.rating_learning_batch_committed = publication.batch_committed;
+    ruleSuggestionsReport.rating_learning_stale_batch = publication.stale_batch;
+    ruleSuggestionsReport.rating_learning_superseded_count = publication.expired;
     ruleSuggestionsReport.docx_rule_suggestions_table_updated = allSuggestions.length > 0;
     ruleSuggestionsReport.docx_format_sync_applied = true;
 
@@ -105,7 +74,7 @@ export async function runRuleSuggestionStep({
 
     await fs.writeFile(path.join(pipeDir, "standards_rule_suggestions.json"), JSON.stringify({
       suggestions: allSuggestions,
-      new_suggestions: [...dedupedNewSuggestions, ...proposed.added],
+      new_suggestions: publication.added,
       log_path: suggestionsLogPath,
       generated_at: startedAt,
     }, null, 2), "utf8");
