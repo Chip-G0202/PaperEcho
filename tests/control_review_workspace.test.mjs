@@ -770,34 +770,61 @@ test('rule focused queue retries an old unapplied receipt; successful accept app
   await key(work(app.main), 'ArrowUp'); assert.equal(rows[0].status, 'accepted');
 });
 
-test('rule suggestions show rating evidence and caveats in user language, including additional feedback', async () => {
+test('rule suggestions keep full rule text and essential cautions visible while folding supporting feedback', async () => {
   const app = ui();
   const evidence = (title, automatic_grade, human_grade, delta) => ({
     title, automatic_grade, human_grade, delta, rule_grade: 'A', semantic_grade: 'C', decision_revision: 'event-123',
   });
   app.setApi(async () => [{
-    id: 'internal-123', status: 'pending', can_apply: true, target: 'screening_standards.md', risk_level: 'medium',
-    change_type: 'add_rule', rule_text: '关注独立复现证据。', rationale: '正向 Delta 聚合',
-    application_boundary: '比较验证设计', risk: '避免推广到所有研究。',
+    id: 'internal-123', status: 'pending', can_apply: true, target: 'screening_standards.md', risk_level: 'high',
+    change_type: 'add_rule', rule_text: '关注独立复现证据。（适用：比较验证设计；例外：仅有演示性结果时维持原优先级。）',
+    rationale: '正向 Delta 聚合', application_boundary: '比较验证设计', risk: '避免推广到所有研究。',
     rating_learning: {
       support: [evidence('材料学研究', 'C', 'A', 2), evidence('社科研究', null, 'A', null),
         evidence('第三篇支持文献', 'B', 'B', 0), evidence('第四篇支持文献', 'B', 'A', 1)],
       counterexamples: [evidence('方法反例', 'A', 'B', -1), evidence('另一篇反例', 'unknown', 'C', null)],
       rules_fingerprint: 'internal-fingerprint', exceptions: '仅有演示性结果时维持原优先级。',
+      attributions: [{ reason:'独立验证可能是可复用的研究方法。' }, { reason:'rule_gap' }],
     },
   }]);
   await app.suggestions();
-  const text = app.main.textContent;
-  assert.match(text, /建议理由（系统推断）：4 篇文献的评级反馈支持核对这项规则/);
-  assert.match(text, /材料学研究 · 自动 C → 人工 A/);
-  assert.match(text, /社科研究 · 人工 A/);
-  assert.match(text, /反向证据：方法反例 · 自动 A → 人工 B/);
-  assert.match(text, /适用范围：比较验证设计/);
-  assert.match(text, /潜在风险：避免推广到所有研究/);
-  assert.match(text, /例外：仅有演示性结果/);
-  assert.match(text, /更多文献反馈.*第四篇支持文献.*反向证据：另一篇反例 · 人工 C/);
-  assert.doesNotMatch(text, /Delta|差值|[+-][12]|unknown|未知|无可靠自动评级|规则指纹|internal-|event-123|add_rule|技术详情/);
+  const card = app.main.querySelector('article');
+  const visible = card.children.filter(child => child.tagName !== 'DETAILS').map(child => child.textContent).join(' ');
+  assert.match(visible, /补充筛选规则.*建议理由（系统推断）：4 篇文献的评级反馈支持核对这项规则/);
+  assert.match(visible, /关注独立复现证据。.*适用：比较验证设计；例外：仅有演示性结果时维持原优先级/);
+  assert.match(visible, /审核提示：存在反向证据；采纳风险较高.*避免推广到所有研究/);
+  assert.doesNotMatch(visible, /材料学研究|独立验证可能|方法反例/);
+  const details = card.querySelector('details');
+  assert.equal(card.querySelectorAll('details').length, 1);
+  assert.equal(details.querySelector('summary').textContent, '查看支持依据');
+  assert.match(details.textContent, /进一步分析（系统推断）：独立验证可能是可复用的研究方法/);
+  assert.match(details.textContent, /材料学研究 · 自动 C → 人工 A.*社科研究 · 人工 A.*第四篇支持文献/);
+  assert.match(details.textContent, /反向证据.*方法反例 · 自动 A → 人工 B.*另一篇反例 · 人工 C/);
+  assert.match(details.textContent, /适用范围：比较验证设计/);
+  assert.doesNotMatch(card.textContent, /Delta|差值|[+-][12]|unknown|未知|无可靠自动评级|规则指纹|internal-|event-123|add_rule|rule_gap|技术详情/);
   assert.equal(byText(app.main, '修改后接受 3').disabled, false);
+});
+
+test('ordinary suggestions omit empty sections and explain lengthy analyses without cutting them off', async () => {
+  const app = ui();
+  const analysis = '过去的反馈显示了若干差异。部分结果可能与方法有关。这个判断仍需进一步核对。';
+  const suggestion = { id:'revise', status:'pending', can_apply:true, change_type:'revise_rule',
+    rule_text:'将“关注复现研究”修改为“关注使用独立样本复现的比较研究”', rationale:analysis,
+    rating_learning: { support:[{title:'研究一',automatic_grade:'C',human_grade:'A'}, {title:'研究二',automatic_grade:'B',human_grade:'A'}] },
+  };
+  const legacy = { id:'plain', status:'pending', can_apply:true, rule_text:'关注其他研究。' };
+  app.setApi(async () => [suggestion, legacy]);
+  await app.suggestions();
+  const card = app.main.querySelector('article');
+  assert.equal(currentTitle(app.main), '修改筛选规则');
+  assert.ok(card.children.some(child => child.textContent === suggestion.rule_text));
+  assert.ok(card.children.some(child => child.textContent.includes('2 篇支持文献获人工提级')));
+  assert.doesNotMatch(card.textContent, /审核提示|风险：待核对/);
+  assert.ok(card.querySelector('details').textContent.includes(analysis));
+  await key(work(app.main), 'ArrowDown');
+  assert.equal(currentTitle(app.main), legacy.rule_text);
+  assert.equal(app.main.querySelector('article').querySelector('details'), null);
+  assert.doesNotMatch(app.main.querySelector('article').textContent, /建议理由|审核提示|未提供|待核对/);
 });
 
 test('Rules queue loads active items, retains only session results, and reload excludes processed history', async (t) => {
