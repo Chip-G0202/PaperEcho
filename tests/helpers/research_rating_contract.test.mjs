@@ -143,6 +143,9 @@ test('independent semantic evidence, output validation, rules budget and partial
   assert.equal(report.ok,false);
   assert.equal(items[0].final_grade,'A');
   assert.equal(items[1].semantic_stage_status,'failed');
+  assert.equal(items[1].rating_status,'semantic_stage_failure');
+  assert.equal(items[1].automatic_grade,'');
+  assert.equal(items[1].final_grade,'');
   assert.equal(items[2].semantic_stage_status,'insufficient');
   assert.equal(items[3].semantic_stage_status,'missing');
   assert.equal(isWritebackEligibleItem(items[0]),true);
@@ -245,6 +248,7 @@ test('real isolated Local Stage 1 and XLSX agree on rule-only delivery and unkno
   assert.equal(ready.automatic_grade,'A');
   assert.equal(ready.rating_status,'rule_only');
   assert.equal(unknown.automatic_grade,'');
+  assert.equal(unknown.final_grade,'');
   assert.equal(unknown.rule_status,'unknown');
   const sheets=readXlsxSheets(result.export_path);
   assert.match(JSON.stringify(sheets.get('每日反馈')),/大学写作中反馈时机改变论证质量/);
