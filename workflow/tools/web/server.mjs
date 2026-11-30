@@ -184,6 +184,18 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       }
       if (decoded === '/api/feedback/zotero') {
         if (!services.zoteroSync) return send(200, {});
+        if (input.action === 'statuses') {
+          const { runId, paperIds } = input;
+          if (url.search || Object.keys(input).length !== 3 || typeof runId !== 'string'
+            || !Array.isArray(paperIds) || !paperIds.length || paperIds.length > 25
+            || new Set(paperIds).size !== paperIds.length
+            || !paperIds.every(id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id))) {
+            return send(400, { error:'ZOTERO_SYNC_INPUT_INVALID' });
+          }
+          const papers = await services.review.resolvePapers(runId, paperIds);
+          const statuses = await services.zoteroSync.statuses(papers);
+          return send(200, { items:statuses.map((status, index) => ({ paperId:paperIds[index], ...status })) });
+        }
         if (!['status', 'retry'].includes(input.action)) return send(400, { error:'ZOTERO_SYNC_ACTION_INVALID' });
         const paper = await services.review.resolvePaper(input.runId, input.paperId);
         return send(200, await services.zoteroSync.status(paper, input.action === 'retry'));

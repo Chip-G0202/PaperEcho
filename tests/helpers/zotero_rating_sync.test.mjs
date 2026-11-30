@@ -60,6 +60,23 @@ async function fixture(t) {
   return f;
 }
 
+test('Zotero status receipts share one feedback snapshot and never expose bindings', async t => {
+  const f = await fixture(t);
+  const first = await f.submit('A');
+  const other = { ...article, doi:'10.1234/other-fixture' };
+  const second = await f.submit('B', null, {paper:other,intent:{reason:'identity'},requestId:'other'});
+  const current = f.sync.current.bind(f.sync);
+  let reads = 0;
+  f.sync.current = () => { reads++; return current(); };
+  f.sync.backendFactory = () => assert.fail('receipts must not read or write Zotero');
+  assert.deepEqual(await f.sync.statuses([other, article, {doi:'10.1234/no-rating'}]), [
+    {decisionRevision:second.decisionRevision,zoteroSync:{status:'blocked',reason:'identity'}},
+    {decisionRevision:first.decisionRevision,zoteroSync:{status:'pending'}},
+    {decisionRevision:null,zoteroSync:undefined},
+  ]);
+  assert.equal(reads, 1);
+});
+
 test('direct grades migrate in place, D is reversible, and repeated confirmations verify without writing', async t => {
   const f = await fixture(t);
   const children = structuredClone(f.children);

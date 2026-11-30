@@ -67,6 +67,34 @@ test('Zotero sync status and retry require current paper scope, same origin and 
   assert.equal(calls[0].paper.libraryId, undefined);
 });
 
+test('one-page Zotero statuses resolve only authenticated current-scope paper IDs', async t => {
+  const app = await setup(t, 2);
+  const page = (await app.get('/api/weekly')).json;
+  const paperIds = page.items.map(item => item.id).reverse();
+  const route = '/api/feedback/zotero';
+  const payload = {action:'statuses',runId:page.runId,paperIds};
+  const calls = [];
+  app.services.zoteroSync = { statuses:async papers => {
+    calls.push(papers.map(paper => paper.pmid));
+    return papers.map((_, index) => ({decisionRevision:index + 1,zoteroSync:{status:'synced'}}));
+  } };
+  assert.equal((await app.request(route, {method:'POST',data:JSON.stringify(payload)})).status, 403);
+  assert.equal((await app.post(route, payload, {origin:'http://wrong.invalid'})).status, 403);
+  assert.equal((await app.post(route, payload, {'x-csrf-token':'wrong'})).status, 403);
+  for (const bad of [
+    {runId:'another-run'}, {paperIds:[paperIds[0],'f'.repeat(64)]},
+    {paperIds:[paperIds[0],paperIds[0]]}, {paperIds:[]}, {paperIds:['forged']},
+    {paperIds:Array.from({length:26}, (_, i) => i.toString(16).padStart(64, '0'))}, {libraryId:'forged'},
+  ]) assert.equal((await app.post(route, {...payload,...bad})).status, 400);
+  assert.equal(calls.length, 0);
+  const result = await app.post(route, payload);
+  assert.equal(result.status, 200);
+  assert.deepEqual(calls, [['12346','12345']]);
+  assert.deepEqual(result.json.items, paperIds.map((paperId, index) => ({
+    paperId,decisionRevision:index + 1,zoteroSync:{status:'synced'},
+  })));
+});
+
 test('batch Zotero refresh is scoped to the server workspace and requires an empty authenticated write', async t => {
   const app = await setup(t);
   const route = '/api/feedback/zotero/batch';

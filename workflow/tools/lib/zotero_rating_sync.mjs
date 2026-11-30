@@ -69,10 +69,22 @@ export class ZoteroRatingSync {
 
   async current() { return currentPaperFeedback(await readCanonicalFeedback(this.reviewRoot)); }
 
-  async find(paper) {
-    const keys = new Set(feedbackIdentity(paper));
-    const matches = (await this.current()).filter(entry => entry.keys.some(key => keys.has(key)));
-    return matches.length === 1 ? matches[0] : null;
+  async findMany(papers) {
+    const paperKeys = papers.map(feedbackIdentity);
+    const byKey = new Map(paperKeys.flat().map(key => [key, []]));
+    for (const entry of await this.current()) {
+      for (const key of entry.keys) byKey.get(key)?.push(entry);
+    }
+    return paperKeys.map(keys => {
+      const matches = new Set(keys.flatMap(key => byKey.get(key)));
+      return matches.size === 1 ? matches.values().next().value : null;
+    });
+  }
+
+  async statuses(papers) {
+    return (await this.findMany(papers)).map(entry => ({
+      zoteroSync:ratingSyncStatus(entry), decisionRevision:entry?.decisionRevision ?? null,
+    }));
   }
 
   async update(entry, result) {
@@ -89,7 +101,7 @@ export class ZoteroRatingSync {
   }
 
   async status(paper, retry = false) {
-    const entry = await this.find(paper);
+    const [entry] = await this.findMany([paper]);
     const intent = entry?.zotero_sync;
     if (retry && intent?.binding && ['A','B','C','D'].includes(intent.grade)) {
       if (intent.status !== 'syncing') await this.update(entry, { status:'pending' });

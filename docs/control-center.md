@@ -4,7 +4,7 @@ v2.6 的首次配置入口为欢迎 → 数据位置确认 → 基础配置 → 
 
 ## Electron 技术 PoC（独立实验入口）
 
-`desktop/electron-poc/` 固定 Electron 版本，只加载现有 Control Center 静态资源与 HTTP/application services。服务复用原 workspace 指纹、候选端口及 foreign listener 检查；同 workspace 复用，退出仅关闭本窗口持有的服务对象。renderer 保持 Node 关闭、context isolation/sandbox/webSecurity 开启，无 preload 或 IPC；外部导航、新窗口和非本实例请求均拒绝。
+`desktop/electron-poc/` 固定 Electron 版本，只加载现有 Control Center 静态资源与 HTTP/application services。服务复用原 workspace 指纹、候选端口及 foreign listener 检查；同 workspace 复用，退出仅关闭本窗口持有的服务对象。renderer 禁用 Node 并启用 context isolation、sandbox 和 webSecurity。preload 只公开登录启动及受支持的首次数据目录选择操作，IPC 验证来源窗口与页面。非本实例导航和新窗口请求由壳拦截，获准的官方外部链接交由系统浏览器打开。
 
 PoC 仅使用 `tests/runs/electron-poc/` 下隔离数据，Electron profile/session/logs 也位于该目录，不加载开发 `.env` 或继承 provider 凭据。它不替换根目录 Windows/macOS 启动器，不执行真实 workflow。安装依赖需要开发 Node >= 22.12；依赖完整时，窗口与下述 smoke 的 Electron 子进程可在空 PATH 下启动。
 
@@ -28,7 +28,7 @@ Shell GUI 验证与发行分开：源码依赖布局尚不能证明 packaged mod
 
 ## 启动与使用
 
-文献卡片的 Feedback / Manual Review 共用 `review_display_metadata.mjs`：publication venue 与 RSS feed provenance 分离；通用 feed label 不作为期刊，缺失 venue 时可仅显示 RSS。已有翻译和共享 cache 只读投影；可达 Manual 项目的新翻译由 workflow 的 `manual_review_translation_step.mjs` 复用共享生成器完成，页面请求不调用模型。旧 pending 继续保存身份与历史，当前 artifact 提供展示元数据。
+文献卡片的 Feedback / Manual Review 共用 `review_display_metadata.mjs`：期刊元数据独立于 RSS Feed 名称。期刊缺失时，可靠关联到已配置订阅的卡片可显示 Feed 名称，并保留 RSS 标识。关联缺失或有歧义时仅显示 RSS。已有翻译和共享 cache 只读投影；可达 Manual 项目的新翻译由 workflow 的 `manual_review_translation_step.mjs` 复用共享生成器完成，页面请求不调用模型。旧 pending 继续保存身份与历史，当前 artifact 提供展示元数据。
 
 普通用户在已有 PaperEcho 项目目录中双击：
 
@@ -86,27 +86,15 @@ UI 定向验证：`node --test workflow/tests/control_ui.test.mjs workflow/tests
 
 ### 连续等级审阅
 
-反馈回答“最终等级是否正确”，不会改写本次 rule / semantic / final grade、Weekly 结果或即时修改 Zotero。分类 policy 归 Stage1 `semantic_grade_synthesis.mjs#classifyLiterature`；Stage4 的既有最终 eligibility boundary 决定可见范围，`finalize_exports_support.mjs#buildFinalReviewMembership` 在该范围内划分 Feedback / Manual / Excluded，workbook 和查询服务共同消费。`getWeeklyReviewEvidence` 只投影等级证据和分类结果，Web 不复制 truth table；展示标签不能决定 membership。查询层 `getCurrentReviewLifecycle` 为两类队列共享 current-scope visibility 与 canonical decision overlay：actionable 是 scope membership 减去已决定项，已处理项在刷新、回看和改评时仍保留，只有正式 artifact scope 替换才退出；不建立第二 ledger，也不改变 export/writeback eligibility。Feedback 的 scope 来自最新有效成功 Weekly，Manual 来自现有 `currentReviewScope`；Radar、skipped、stale artifact 不建立新 review scope。
+文献反馈以分页列表展示当前审阅范围，普通文献在前，待人工复核文献在后。规则、语义及自动评级保留为原始证据，存在分歧时自动评级显示待定。可直接选择 A/B/C/D、改评或撤销。保存成功后卡片原地更新，人工决定优先生效；刷新仍可回看，直到下一期有效研究简报替换审阅范围。Radar 和跳过的运行不替换当前审阅范围。
 
-一次仅突出一篇，卡片与文献页共享同一左对齐内容列，统一显示英文标题、中文标题、期刊/年份/来源、规则评级、语义评级、最终评级和已有推荐理由；三个系统评级始终是不可覆盖的证据。普通 Feedback 保持相对纠正：A 级仅禁用升级，B/C 级四个动作均可用，C 级降级与排除分别保留为 `downgrade` / `drop`，D 不进入普通队列。人工复核改为直接选择 A/B/C/D；canonical revision 额外保存 `manual_grade` 与 `original_final_grade`，并派生旧 feedback 动作用于现有学习/条目动作兼容。点击即保存，成功后前进，失败停留并允许重试；回看改评继续追加 revision，不改写原 rule / semantic / final grade。
+文献卡片内可按 1–4 选择 A–D；规则建议的键盘操作沿用原有契约。快捷键仅在当前审阅工作区生效，编辑控件内禁用。旧 XLSX/DOCX 和相对反馈 API 值保留兼容入口。
 
-文献工作区：1 升级、2 不变、3 降级、4 排除；人工复核：1 A、2 B、3 C、4 D；规则工作区：1 接受、2 拒绝、3 进入修订；↑ / ↓ 回看或继续。每种任务在页面内提供独立的键盘帮助，快捷键仅绑定当前审阅工作区，在 input、textarea、select、contenteditable、dialog 或编辑状态内禁用；不拦截系统组合键，保存期间拒绝重复动作。鼠标和触屏可使用卡片下方等宽的上一篇／下一篇按钮。
+评级归 `semantic_grade_synthesis.mjs#classifyLiterature` 统一处理。现行标准下，规则和语义评级一致可自动确认，完成的语义评级可在缺少规则评级时独立判定；分歧、显式要求人工判断、单篇语义缺失或证据不足时进入复核。语义功能关闭时采用有效规则评级；语义阶段失败阻止交付，严格排除与独立交付门禁仍然有效。工作台显示与导出资格由查询服务和正式产物契约共同约束。
 
-完整 Weekly 中，D 是排除边界，A/B/C 表示相关程度。相同 ABC 自动确认、相邻 ABC 采用语义等级、D→C 自动 soft rescue；D→B/A、ABC→D、A↔C 需要人工。double D 确认排除，但显式 manual request 优先，已有 canonical manual decision 则优先 replay。正式低置信冲突需要人工，不能扩展成所有低置信条目。正常完成的 semantic stage 中单篇缺失分类为 semantic_unavailable；批次/stage 失败保持 workflow blocker、等待重试并阻止写回，不产生大批人工任务。没有足够 stage 证据的缺失结果 fail closed，不猜测分类。
+`review_results/文献评价/paper_feedback.json` 记录每次有效评级修订，保留原始证据及可追溯身份；当前状态由最新有效修订推导。相同请求幂等，改评及撤销检查当前修订。反馈学习读取最新有效人工评级，支持未形成可靠自动评级的复核样本。规则建议直接展示拟修改的内容，支持文献和反向证据可从「查看支持依据」展开，重要限制直接可见。只有审核并通过校验的建议才会更新正式规则。
 
-`pending_paper_review.json` 只负责 durable identity、历史 hold、重复 sightings 和人工结果 replay，不拥有 grading policy。Stage1 人工证据或 safety hold 不直接成为用户任务；只有进入 Stage4 既有最终集合的 Manual 才能出现在 workbook / 工作台。没有已完成 Weekly 时也只通过同一 Stage4 pure eligibility builder 推导 prospective 集合。人工选择 A/B/C/D 继续追加 canonical revision；后续 workflow 重跑正式去重和写回门槛，确认 D 保持排除。工作台保存人工评级不会即时连接或修改 Zotero。旧 XLSX/DOCX 保留兼容入口。
-
-| 按钮 / 兼容 API 值 | 原 workflow 值 | 意义 |
-|---|---|---|
-| 升级 / highly_relevant | upgrade | 提高最终等级的人工评价信号 |
-| 不变 / relevant | keep | 认可当前等级，保留原弱正向语义 |
-| 降级 / maybe | downgrade | 降低最终等级的人工评价信号 |
-| 排除 / irrelevant | drop | 强负向反馈，后续条目处理由原工作流执行 |
-| 历史兼容 / do_not_recommend_similar | drop | 旧值继续读取、显示为原强负反馈；不直接创建永久排除规则 |
-
-`review_results/文献评价/paper_feedback.json` 是 schemaVersion 1 的 canonical paper feedback state。每次有效提交追加 revision，保留 requestId、canonical identity aliases、时间与反馈上下文；当前有效反馈由最后一个 revision 推导。相同 requestId/内容幂等，改变内容应使用新 requestId。Title 仅作为上下文，不能单独用于 identity。
-
-Stage1 在存在 canonical feedback 时从该 state 读取当前值；无 state/无反馈时仍使用原 XLSX adapter。原有 Local 显式 JSONL 输入优先级保留。论文动作使用稳定 DOI/PMID/PMCID 匹配；无法匹配时保留人工处理，不回退到猜标题。下一次 workflow 通过既有 collection guard 执行动作，网页提交不会直接操作 Zotero。
+Desktop / Web 先保存评级，再异步同步符合条件的 Zotero 分类。文献页顶部的「同步至 Zotero」可重试整个工作区符合条件的未完成任务，涵盖所有分页。人工评级独立于同步结果。文库与文献身份、交付门禁、写入范围和读回核验见[配置指南](configuration.md#zotero-评级同步)。Local 和 Radar 不执行此同步。
 
 研究反馈由 `ResearchEvaluationService` 保存到原 `review_results/文献评价/research_evaluations/<requestId>.json`，保留原始反馈（按现有 Secret 脱敏边界）、digest、时间和 requestId；同一 requestId 同内容返回原收据，不调用 LLM。提交后显示“已保存，等待下一次工作流处理”。旧 `processed` 事件不会重新生成。
 

@@ -768,7 +768,10 @@ test('rating page offers a single workspace-wide Zotero retry and hides it for L
   app.setApi(async (route, input) => {
     calls.push([route,input]);
     if (route.startsWith('/api/weekly')) return { total:30,items:[item],runId:'run',zoteroSyncAvailable:true };
-    if (route === '/api/feedback/zotero') return { decisionRevision:5,zoteroSync:{status:'unchanged'} };
+    if (route === '/api/feedback/zotero') {
+      assert.equal(input.action, 'statuses');
+      return { items:[{ paperId:item.id,decisionRevision:5,zoteroSync:{status:'unchanged'} }] };
+    }
     assert.equal(route, batchPath);
     if (input) started = true;
     if (finished) return { available:true, outstanding:1, pending:0, batch:{ total:30,synced:29,unfinished:1,running:false } };
@@ -794,6 +797,56 @@ test('rating page offers a single workspace-wide Zotero retry and hides it for L
   });
   await local.paperReview();
   assert.equal(byText(local.main, '同步至 Zotero').hidden, true);
+});
+
+test('batch completion refreshes one page of Zotero statuses with one request', async () => {
+  const app = ui();
+  const items = papers(25).map(paper => ({ ...paper, decisionRevision:5, zoteroSync:{status:'failed',reason:'timeout'} }));
+  const requests = [];
+  app.setApi(async (route, input) => {
+    if (route.startsWith('/api/weekly')) return { total:1200,items,runId:'run',zoteroSyncAvailable:true };
+    if (route === '/api/feedback/zotero/batch') return { available:true,outstanding:input ? 0 : 25,pending:0,
+      ...(input && { batch:{total:25,synced:25,unfinished:0,running:false} }) };
+    assert.equal(route, '/api/feedback/zotero');
+    requests.push(input);
+    const status = { decisionRevision:5,zoteroSync:{status:'unchanged'} };
+    return input.action === 'statuses'
+      ? { items:input.paperIds.map(paperId => ({ paperId,...status })) }
+      : status;
+  });
+  await app.paperReview();
+  assert.match(app.main.textContent, /Zotero 同步失败/);
+  await byText(app.main, '同步至 Zotero').click();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0])), { action:'statuses',runId:'run',paperIds:items.map(item => item.id) });
+  assert.doesNotMatch(app.main.textContent, /Zotero 同步失败/);
+});
+
+test('a delayed bulk receipt cannot replace the state of a newer manual rating', async () => {
+  const app = ui();
+  const item = { ...papers(1)[0], decisionRevision:5, manualGrade:'A', zoteroSync:{status:'failed',reason:'timeout'} };
+  let resolveStatuses;
+  const statuses = new Promise(resolve => { resolveStatuses = resolve; });
+  let finished = false;
+  app.setApi(async (route, input) => {
+    if (route.startsWith('/api/weekly')) return {total:1,items:[item],runId:'run',zoteroSyncAvailable:true};
+    if (route === '/api/feedback/zotero/batch') {
+      finished ||= Boolean(input);
+      return {available:true,outstanding:finished ? 0 : 1,pending:0,
+        ...(finished && {batch:{total:1,synced:1,unfinished:0,running:false}})};
+    }
+    if (route === '/api/feedback/zotero' && input.action === 'statuses') return statuses;
+    assert.equal(route, '/api/feedback');
+    return {saved:true,decisionRevision:6,manualGrade:'B',zoteroSync:{status:'failed',reason:'auth'}};
+  });
+  await app.paperReview();
+  await byText(app.main, '同步至 Zotero').click();
+  await byText(app.main, 'B').click();
+  resolveStatuses({items:[{paperId:item.id,decisionRevision:5,zoteroSync:{status:'synced'}}]});
+  await statuses;
+  await Promise.resolve();
+  assert.equal(byText(app.main, 'B').getAttribute('aria-pressed'), 'true');
+  assert.match(app.main.textContent, /请检查连接凭据/);
 });
 
 test('rule focused queue retries an old unapplied receipt; successful accept applies and editor suppresses shortcuts', async () => {

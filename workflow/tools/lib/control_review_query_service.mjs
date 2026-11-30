@@ -297,18 +297,33 @@ export class ReviewQueryService {
     });
     return { runId: data.run.runId, total: selected.length, items, ...capability };
   }
-  async resolvePaper(runId, id, { forRating = false } = {}) {
+  async resolvePaperRows(runId, ids) {
     const data = await this.reviewData();
     if (!data || data.run.runId !== runId) throw new Error('WEEKLY_CHANGED_RELOAD');
-    const matches = (data?.items || []).filter((item, index) => {
-      let keys = []; try { keys = feedbackIdentity(item); } catch {}
-      return paperId(runId, item, index, keys) === id;
-    });
+    const matches = new Map(ids.map(id => [id, []]));
+    data.items.forEach((item, index) => matches.get(paperId(runId, item, index, identityKeys(item)))?.push(item));
     // Resolve this scope's just-decided items for retries/revisions, never all history.
-    if (!matches.length) matches.push(...data.scopeItems.filter((item) => isActiveManualReview(item) && paperId(runId, item, 0, identityKeys(item)) === id));
-    if (matches.length !== 1) throw new Error('PAPER_NOT_FOUND');
-    feedbackIdentity(matches[0]);
-    const row = matches[0];
+    const unresolved = new Set(ids.filter(id => !matches.get(id).length));
+    if (unresolved.size) {
+      for (const item of data.scopeItems.filter(item => isActiveManualReview(item))) {
+        const id = paperId(runId, item, 0, identityKeys(item));
+        if (unresolved.has(id)) matches.get(id).push(item);
+      }
+    }
+    const rows = ids.map(id => {
+      const candidates = matches.get(id);
+      if (candidates.length !== 1) throw new Error('PAPER_NOT_FOUND');
+      feedbackIdentity(candidates[0]);
+      return candidates[0];
+    });
+    return { data, rows };
+  }
+  async resolvePapers(runId, ids) {
+    const { rows } = await this.resolvePaperRows(runId, ids);
+    return rows.map(row => row._activeManualItem || row);
+  }
+  async resolvePaper(runId, id, { forRating = false } = {}) {
+    const { data, rows:[row] } = await this.resolvePaperRows(runId, [id]);
     const paper = row._activeManualItem || row;
     if (!forRating) return paper;
     const backend = { desktop:'cli', web:'web_api' }[this.mode];
