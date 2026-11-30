@@ -602,6 +602,17 @@ test('Weekly pagination fetches beyond 200; a changed run fails closed', async (
   app.setApi(async (url) => ({ runId: url.includes('offset=0&') ? 'first' : 'changed', total: 1000, items: items.slice(0, 200) }));
   await assert.rejects(app.loadWeekly(), /文献已更新/);
 });
+test('rating pagination appears only when the current review has more than one page', async () => {
+  for (const count of [0, 1, 25, 26]) {
+    const app = ui();
+    app.setApi(async () => ({ runId:'fixture',total:count,items:papers(Math.min(count,25)) }));
+    await app.paperReview();
+    const pagination = app.main.querySelector('.review-navigation');
+    assert.equal(pagination.hidden, count <= 25, `count=${count}`);
+    if (count === 26) assert.equal(byText(pagination, '下一页').disabled, false);
+  }
+});
+
 test('unified list requests one page, revises direct grades in place and preserves evidence', async () => {
   const app = ui();
   const items = papers(100);

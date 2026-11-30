@@ -959,6 +959,7 @@ async function paperReview(showIntro = true) {
   const list = el('div', undefined, 'document-list');
   const pagination = el('nav', undefined, 'actions review-navigation');
   pagination.setAttribute('aria-label', '文献评级分页');
+  pagination.hidden = true;
   const range = el('span', '', 'literature-range');
   const state = { busy: false };
   activeReview = { workspace, queue: state };
@@ -969,6 +970,7 @@ async function paperReview(showIntro = true) {
   const previous = button('上一页', () => load(Math.max(0, offset - limit)));
   const next = button('下一页', () => load(offset + shown));
   const syncPage = () => {
+    pagination.hidden = total <= limit;
     range.textContent = `${shown ? offset + 1 : 0}–${offset + shown} / ${total}`;
     previous.disabled = offset === 0;
     next.disabled = offset + shown >= total;
