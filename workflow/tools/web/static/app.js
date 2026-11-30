@@ -974,6 +974,61 @@ async function paperReview(showIntro = true) {
     next.disabled = offset + shown >= total;
   };
   pagination.append(previous, range, next);
+  const syncReaders = new Set();
+  const batchPath = '/api/feedback/zotero/batch';
+  const syncAll = controlButton('同步至 Zotero');
+  syncAll.addEventListener('click', () => refreshBatch(true));
+  const batchStatus = el('p', '', 'meta');
+  batchStatus.setAttribute('role', 'status');
+  syncAll.hidden = batchStatus.hidden = true;
+  let batchEpoch = 0, batchTimer, requestingBatch = false, wasRunning = false;
+  async function refreshBatch(start = false, remaining = 12) {
+    if (syncAll.hidden || !workspace.isConnected || requestingBatch) return;
+    const epoch = ++batchEpoch;
+    if (batchTimer) clearTimeout(batchTimer);
+    if (start) {
+      requestingBatch = true;
+      syncAll.disabled = true;
+      syncAll.setAttribute('aria-busy', 'true');
+    }
+    try {
+      const result = start ? await api(batchPath, {}) : await api(batchPath);
+      if (epoch !== batchEpoch || !workspace.isConnected) return;
+      const { batch, outstanding, pending } = result;
+      if (!result.available) {
+        syncAll.hidden = batchStatus.hidden = true;
+        return;
+      }
+      syncAll.disabled = Boolean(batch?.running || !outstanding);
+      syncAll.setAttribute('aria-busy', String(Boolean(batch?.running)));
+      if (result.unavailable) batchStatus.textContent = '暂时无法确认当前 Zotero 文库。';
+      else if (batch?.running) batchStatus.textContent = `正在同步 ${batch.total} 篇文献`;
+      else if (batch?.total) batchStatus.textContent = batch.unfinished
+        ? `已同步 ${batch.synced} 篇，${batch.unfinished} 篇未完成`
+        : `已同步 ${batch.synced} 篇文献`;
+      else batchStatus.textContent = outstanding ? `${outstanding} 篇文献待同步` : '';
+      if (!result.unavailable && batch?.total && !batch.running && pending) batchStatus.textContent += ` · ${pending} 篇待同步`;
+      batchStatus.hidden = !batchStatus.textContent;
+      if ((wasRunning || start) && !batch?.running) for (const read of syncReaders) read();
+      wasRunning = Boolean(batch?.running);
+      if (remaining && (batch?.running || pending)) {
+        batchTimer = setTimeout(() => refreshBatch(false, remaining - 1), 900);
+      } else if (batch?.running) {
+        batchStatus.textContent = 'Zotero 正在后台同步。';
+        batchTimer = setTimeout(() => refreshBatch(false, 0), 12000);
+      }
+    } catch {
+      if (epoch === batchEpoch && workspace.isConnected) {
+        syncAll.disabled = false;
+        syncAll.setAttribute('aria-busy', 'false');
+        batchStatus.textContent = '暂时无法读取 Zotero 同步状态。';
+        batchStatus.hidden = false;
+      }
+    } finally {
+      if (start) requestingBatch = false;
+    }
+  }
+  toolbar.append(syncAll, batchStatus);
   toolbar.append(keyboardHelp('快捷键', manualGrades.map((grade, i) => [String(i + 1), `评为 ${grade} 级`]), '焦点在文献卡片内时，可使用主键盘或小键盘数字键。'));
   workspace.append(toolbar, status, list, pagination);
   main.append(workspace);
@@ -1003,7 +1058,7 @@ async function paperReview(showIntro = true) {
     function renderZotero() {
       const { status, reason, retryable } = item.zoteroSync || {};
       const messages = {
-        pending:'Zotero 待同步', syncing:'正在同步至 Zotero…', failed:'Zotero 同步失败',
+        failed:'Zotero 同步失败',
         synced:showZoteroSuccess ? '已同步至 Zotero' : '', unchanged:'',
         blocked:({ not_written:'尚未交付 Zotero。', no_grade:'当前没有生效等级，Zotero 分类待确认。',
           collection:'找不到可安全使用的 Zotero 分类。', library:'无法确认当前 Zotero 文库。',
@@ -1013,14 +1068,14 @@ async function paperReview(showIntro = true) {
         timeout:'Zotero 响应超时。', unverified:'未能核验分类结果。', identity:'对应文献已无法确认。' })[reason];
       syncStatus.textContent = [messages[status], status === 'failed' && failure].filter(Boolean).join(' · ');
       syncStatus.hidden = !syncStatus.textContent;
-      retrySync.hidden = !['failed','pending'].includes(status) && !retryable;
+      retrySync.hidden = !(status === 'blocked' && reason === 'identity' && retryable);
     }
     function watchZotero(remaining = 7, delay = 500) {
       if (syncTimer) clearTimeout(syncTimer);
       if (!remaining || !['pending','syncing'].includes(item.zoteroSync?.status)) return;
       syncTimer = setTimeout(() => refreshZotero('status', remaining - 1, delay), delay);
     }
-    async function refreshZotero(action, remaining = 7, delay = 500) {
+    async function refreshZotero(action, remaining = 7, delay = 500, announce = true) {
       if (!card.isConnected) return;
       const epoch = syncEpoch;
       const revision = item.decisionRevision;
@@ -1035,7 +1090,7 @@ async function paperReview(showIntro = true) {
           return;
         }
         item.zoteroSync = result.zoteroSync;
-        showZoteroSuccess = result.zoteroSync?.status === 'synced';
+        showZoteroSuccess = announce && result.zoteroSync?.status === 'synced';
         if (showZoteroSuccess) setTimeout(() => {
           if (epoch !== syncEpoch || !card.isConnected) return;
           showZoteroSuccess = false;
@@ -1047,7 +1102,7 @@ async function paperReview(showIntro = true) {
         if (syncEpoch === epoch) {
           syncStatus.textContent = '暂时无法读取 Zotero 同步状态。';
           syncStatus.hidden = false;
-          retrySync.hidden = false;
+
         }
       } finally {
         retrySync.disabled = false;
@@ -1098,6 +1153,7 @@ async function paperReview(showIntro = true) {
         showZoteroSuccess = false;
         Object.assign(item, { zoteroSync:undefined }, result);
         watchZotero();
+        if (result.zoteroSync) void refreshBatch();
         request = null;
         receipt.textContent = value === 'undo' ? '已撤销本次人工评级。' : '人工评级已保存。';
       } catch (error) {
@@ -1125,6 +1181,7 @@ async function paperReview(showIntro = true) {
       save(grade);
     });
     card.append(badges, chain, details, el('h4', '人工评级'), actions, undoControls, receipt, syncStatus, retrySync);
+    syncReaders.add(() => { if (item.zoteroSync) void refreshZotero('status', 0, 500, false); });
     sync();
     watchZotero();
     return card;
@@ -1144,6 +1201,10 @@ async function paperReview(showIntro = true) {
         page = await query(start);
       }
       offset = start;
+      syncReaders.clear();
+      syncAll.hidden = !page.zoteroSyncAvailable;
+      if (!syncAll.hidden) await refreshBatch();
+      else batchStatus.hidden = true;
       list.replaceChildren(...(page.items.length ? page.items.map(item => cardFor(item, page.runId))
         : [el('p', '暂无可评级文献。', 'empty-state')]));
       total = page.total; shown = page.items.length; syncPage();

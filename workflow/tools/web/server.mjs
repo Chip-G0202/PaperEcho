@@ -109,6 +109,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
         if (decoded === '/api/schedule-status') return send(200, { ...await services.schedule.status(), registration: await services.automation?.status() || { state: 'unknown' } });
         if (decoded === '/api/status') return send(200, await services.review.status());
         if (decoded === '/api/weekly') return send(200, await services.review.weekly({ offset: Number(url.searchParams.get('offset') || 0), limit: Number(url.searchParams.get('limit') || 50), view: url.searchParams.get('view') ?? 'weekly' }));
+        if (decoded === '/api/feedback/zotero/batch') return send(200, await services.zoteroSync?.batchStatus() || { available:false });
         if (decoded === '/api/pending-summary') return send(200, await services.review.pendingSummary());
         if (decoded === '/api/settings') return send(200, await services.config.list());
         if (decoded === '/api/credentials') return send(200, await services.secrets.list());
@@ -176,6 +177,10 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
           return send(200, result, true);
         }
         return send(400, { error: 'CREDENTIAL_ACTION_NOT_SUPPORTED' });
+      }
+      if (decoded === '/api/feedback/zotero/batch') {
+        if (url.search || Object.keys(input).length) return send(400, { error:'ZOTERO_SYNC_INPUT_INVALID' });
+        return send(200, await services.zoteroSync?.startBatch() || { available:false });
       }
       if (decoded === '/api/feedback/zotero') {
         if (!services.zoteroSync) return send(200, {});

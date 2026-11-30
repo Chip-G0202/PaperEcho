@@ -67,6 +67,25 @@ test('Zotero sync status and retry require current paper scope, same origin and 
   assert.equal(calls[0].paper.libraryId, undefined);
 });
 
+test('batch Zotero refresh is scoped to the server workspace and requires an empty authenticated write', async t => {
+  const app = await setup(t);
+  const route = '/api/feedback/zotero/batch';
+  assert.deepEqual((await app.get(route)).json, {available:false});
+  let started = 0;
+  app.services.zoteroSync = {
+    batchStatus:async () => ({ available:true, outstanding:30, pending:0 }),
+    startBatch:async () => { started++; return { available:true, batch:{ total:30, running:true } }; },
+  };
+  assert.equal((await app.get(route)).json.outstanding, 30);
+  assert.equal((await app.request(route)).status, 403);
+  assert.equal((await app.post(route, {}, {'x-csrf-token':'bad'})).status, 403);
+  assert.equal((await app.post(route, {libraryId:'forged'})).status, 400);
+  assert.equal((await app.post(route+'?offset=25', {})).status, 400);
+  assert.equal(started, 0);
+  assert.equal((await app.post(route, {})).json.batch.total, 30);
+  assert.equal(started, 1);
+});
+
 test('System application version reads packaged code metadata, never workspace or compatibility versions', async (t) => {
   const app = await setup(t);
   const metadata = path.join(app.root, 'package.json');

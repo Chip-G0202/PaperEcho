@@ -30,7 +30,9 @@ export function createControlServices({ root, reviewRoot, env = process.env, llm
     researchEvaluation: input => research.submit(input),
   });
   const zoteroSync = ['desktop','web'].includes(context.mode) && !['radar', 'daily_radar'].includes(env.PAPERECHO_RUN_PROFILE)
-    ? new ZoteroRatingSync({ reviewRoot, backendFactory: async kind => {
+    ? new ZoteroRatingSync({ reviewRoot, backend:context.mode === 'desktop' ? 'cli' : 'web_api',
+      libraryId:context.mode === 'web' ? `user:${env.ZOTERO_USER_ID || ''}` : undefined,
+      backendFactory: async kind => {
       if (kind !== { desktop:'cli', web:'web_api' }[context.mode]) throw new Error('ZOTERO_LIBRARY_UNVERIFIED');
       const owner = await config.readOwnerOrTemplate('paperecho.config.json');
       const active = ['desktop','web','local'].filter(mode => owner.value?.[mode]?.enabled === true);

@@ -63,8 +63,8 @@ export async function recoverRatingBindings(reviewRoot, summary) {
 }
 
 export class ZoteroRatingSync {
-  constructor({ reviewRoot, backendFactory, defer = (fn, ms) => setTimeout(fn, ms).unref() }) {
-    Object.assign(this, { reviewRoot, backendFactory, defer });
+  constructor({ reviewRoot, backendFactory, backend, libraryId, defer = (fn, ms) => setTimeout(fn, ms).unref() }) {
+    Object.assign(this, { reviewRoot, backendFactory, backend, libraryId, defer });
   }
 
   async current() { return currentPaperFeedback(await readCanonicalFeedback(this.reviewRoot)); }
@@ -99,6 +99,77 @@ export class ZoteroRatingSync {
     return { zoteroSync:ratingSyncStatus(entry), decisionRevision:entry?.decisionRevision ?? null };
   }
 
+  inScope(intent, libraryId = this.libraryId) {
+    const library = intent?.binding?.library;
+    return Boolean(library && (!this.backend || library.backend === this.backend)
+      && (!libraryId || library.id === libraryId));
+  }
+
+  canBatch(intent, libraryId = this.libraryId) {
+    return this.inScope(intent, libraryId) && ['A','B','C','D'].includes(intent.grade)
+      && (runnable.has(intent.status) || intent.status === 'failed'
+        || intent.status === 'blocked' && ['collection','library'].includes(intent.reason));
+  }
+
+  async batchStatus(entries = null) {
+    const current = entries || await this.current();
+    const libraryId = this.batch?.libraryId || this.libraryId;
+    const outstanding = current.filter(entry => this.canBatch(entry.zotero_sync, libraryId)).length;
+    const pending = current.filter(entry => this.inScope(entry.zotero_sync, libraryId) && runnable.has(entry.zotero_sync.status)).length;
+    const response = { available:true, outstanding, pending };
+    if (!this.batch) return response;
+    if (this.batch.result) return { ...response, batch:this.batch.result };
+    const statuses = new Map(current.map(entry => [entry.identity, entry.zotero_sync]));
+    let synced = 0, remaining = 0;
+    for (const identity of this.batch.identities) {
+      const intent = statuses.get(identity);
+      if (!this.inScope(intent, this.batch.libraryId)) continue;
+      if (['synced','unchanged'].includes(intent.status)) synced++;
+      else if (runnable.has(intent.status) && !this.batch.deferred) remaining++;
+    }
+    const total = this.batch.identities.length;
+    const batch = { total, synced, remaining, unfinished:total - synced - remaining, running:remaining > 0 };
+    if (!batch.running) this.batch.result = batch;
+    return { ...response, batch };
+  }
+
+  async startBatch() {
+    if (this.batchStarting) return this.batchStarting;
+    this.batchStarting = this.prepareBatch();
+    try { return await this.batchStarting; }
+    finally { this.batchStarting = null; }
+  }
+
+  async prepareBatch() {
+    const entries = await this.current();
+    const status = await this.batchStatus(entries);
+    if (status.batch?.running) return status;
+    let libraryId = this.libraryId;
+    const libraries = new Set(entries.filter(row => this.canBatch(row.zotero_sync)).map(row => row.zotero_sync.binding.library.id));
+    if (this.backend === 'cli' && libraries.size > 1) {
+      try {
+        const adapter = await this.backendFactory(this.backend);
+        libraryId = (await adapter.ratingSyncLibrary()).id;
+        if (!libraryId) throw new Error('ZOTERO_LIBRARY_UNVERIFIED');
+      } catch { return { ...status, unavailable:true }; }
+    }
+    const file = canonicalFeedbackPath(this.reviewRoot);
+    await withAtomicJsonLock(file, async () => {
+      const state = await readCanonicalFeedback(this.reviewRoot);
+      const chosen = currentPaperFeedback(state).filter(row => this.canBatch(row.zotero_sync, libraryId));
+      const requeue = chosen.filter(row => !runnable.has(row.zotero_sync.status));
+      for (const row of requeue) {
+        const event = state.history[row.decisionRevision - 1];
+        event.zotero_sync = { ...event.zotero_sync, status:'pending', reason:null };
+      }
+      if (requeue.length) await writeAtomicJson(file, state);
+      this.batch = { identities:chosen.map(row => row.identity), libraryId, deferred:false };
+    });
+    this.lockRetries = 0;
+    if (this.batch.identities.length) this.request();
+    return this.batchStatus();
+  }
+
   wake() {
     if (this.active || this.queued) return;
     this.queued = true;
@@ -127,8 +198,13 @@ export class ZoteroRatingSync {
         if (String(error.message).startsWith('ATOMIC_JSON_LOCK_TIMEOUT:') && (this.lockRetries || 0) < 4) {
           this.lockRetries = (this.lockRetries || 0) + 1;
           this.defer(() => this.wake(), 1500 * 2 ** (this.lockRetries - 1));
-        } else this.lockRetries = 0;
+        } else {
+          this.lockRetries = 0;
+          if (this.batch) this.batch.deferred = true;
+        }
       } finally {
+        // Record the completed batch once. A later rating must not reopen its counters.
+        if (this.batch && !this.batch.result) await this.batchStatus().catch(() => {});
         this.active = false;
         if (more) this.wake();
         // Catch submissions that arrived just after the last empty read without

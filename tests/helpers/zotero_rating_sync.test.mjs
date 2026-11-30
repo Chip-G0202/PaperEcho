@@ -109,8 +109,9 @@ test('concurrent saves supersede old receipts and undo restores a real grade or 
     f.onWrite = null;
     return 'written';
   };
-  f.sync.request();
+  assert.equal((await f.sync.startBatch()).batch.total, 1);
   await f.drain();
+  assert.equal((await f.sync.batchStatus()).batch.synced, 1);
   const state = await readCanonicalFeedback(f.reviewRoot);
   assert.deepEqual(state.history.map(event => event.zotero_sync.status), ['superseded','superseded','synced']);
   assert.deepEqual(f.remote.data.collections, [key.source,key.keep,key.other,key.d]);
@@ -262,4 +263,84 @@ test('Desktop adapter bridge checks the active library, bibliography and only wr
   assert.equal(item.saves, 1);
   assert.deepEqual(item.children, ['PDF','note']);
   assert.deepEqual(item.tags, ['mine']);
+});
+
+test('one shared batch drains more than a page, coalesces clicks, skips verified items and retries only unfinished work', async t => {
+  const f = await fixture(t);
+  const remotes = new Map();
+  const calls = new Map();
+  const articles = Array.from({ length:30 }, (_, index) => ({
+    paper:{ ...article, doi:`10.1234/batch-${index}` }, itemKey:`PAPER${String(index).padStart(3, '0')}`,
+  }));
+  for (const {paper,itemKey} of articles) remotes.set(itemKey, {
+    key:itemKey, data:{ itemType:'journalArticle', DOI:paper.doi, collections:[key.source,key.c,key.keep] },
+  });
+  f.adapter.getItemDetails = async itemKey => structuredClone(remotes.get(itemKey));
+  let online = true;
+  f.adapter.writeRatingCollections = async ({itemKey,next}) => {
+    calls.set(itemKey, (calls.get(itemKey) || 0) + 1);
+    if (!online && itemKey === articles[29].itemKey) throw new Error('transport timeout');
+    remotes.get(itemKey).data.collections = next;
+    return 'written';
+  };
+  const submit = (index, grade, expectedRevision = null, intent = null) => {
+    const {paper,itemKey} = articles[index];
+    const bound = ratingBinding({ ...summary,
+      verified_write_items:[{ itemKey, doi:paper.doi, source_collection_key:key.source, grade_collection_key:key.c }],
+    }, paper, 'cli');
+    return f.submit(grade, expectedRevision, { paper, intent:intent || { binding:bound }, requestId:`batch-${index}-${grade}` });
+  };
+  await submit(0, 'A');
+  f.sync.request();
+  await f.drain();
+  for (let index = 1; index < articles.length; index++) await submit(index, 'A');
+  const first = (await f.feedback.current()).find(entry => entry.doi === articles[1].paper.doi);
+  await submit(1, null, first.decisionRevision); // Undo remains eligible and should verify the restored C.
+  const second = (await f.feedback.current()).find(entry => entry.doi === articles[2].paper.doi);
+  await submit(2, 'B', second.decisionRevision);
+  const blocked = { ...article, doi:'10.1234/no-mapping' };
+  await f.submit('D', null, { paper:blocked, intent:{reason:'identity'}, requestId:'no-mapping' });
+  f.sync.request(); // Normal asynchronous dispatch is already scheduled.
+  online = false;
+  const [batch, duplicate] = await Promise.all([f.sync.startBatch(), f.sync.startBatch()]);
+  assert.equal(batch.batch.total, 29);
+  assert.deepEqual(batch, duplicate);
+  assert.equal(f.queued.length, 1);
+  assert.deepEqual(await f.sync.startBatch(), batch);
+  await f.drain();
+  assert.deepEqual((await f.sync.batchStatus()).batch, { total:29,synced:28,remaining:0,unfinished:1,running:false });
+  assert.equal(calls.get(articles[0].itemKey), 1);
+  assert.equal(calls.has(articles[1].itemKey), false);
+  assert.deepEqual(remotes.get(articles[2].itemKey).data.collections, [key.source,key.keep,key.b]);
+  assert.equal((await f.feedback.current()).find(entry => entry.doi === blocked.doi).zotero_sync.reason, 'identity');
+  online = true;
+  assert.equal((await f.sync.startBatch()).batch.total, 1);
+  await f.drain();
+  assert.deepEqual((await f.sync.batchStatus()).batch, { total:1,synced:1,remaining:0,unfinished:0,running:false });
+  assert.equal(calls.get(articles[29].itemKey), 2);
+  const previous = (await f.feedback.current()).find(entry => entry.doi === articles[29].paper.doi);
+  await submit(29, 'D', previous.decisionRevision);
+  assert.equal((await f.sync.batchStatus()).batch.running, false);
+  assert.equal((await f.sync.startBatch()).batch.total, 1);
+  await f.drain();
+  assert.equal((await f.sync.startBatch()).batch.total, 0);
+});
+
+test('batch retries stay in the currently verified Desktop library when the journal contains more than one', async t => {
+  const f = await fixture(t);
+  f.sync.backend = 'cli';
+  await f.submit('A');
+  const other = { ...article, doi:'10.1234/previous-library' };
+  const olderSummary = { ...summary, rating_sync_library:{ ...library, id:'previous-library' },
+    verified_write_items:[{ itemKey:'OLDER001', doi:other.doi, source_collection_key:key.source, grade_collection_key:key.c }] };
+  const binding = ratingBinding(olderSummary, other, 'cli');
+  await f.submit('A', null, { paper:other, intent:{binding}, requestId:'older-library' });
+  const older = (await f.feedback.current()).find(entry => entry.doi === other.doi);
+  await f.sync.update(older, { status:'failed', reason:'timeout' });
+  const start = await f.sync.startBatch();
+  assert.equal(start.batch.total, 1);
+  await f.drain();
+  assert.equal((await f.sync.batchStatus()).batch.synced, 1);
+  assert.equal(f.calls.length, 1);
+  assert.equal((await f.feedback.current()).find(entry => entry.doi === other.doi).zotero_sync.status, 'failed');
 });

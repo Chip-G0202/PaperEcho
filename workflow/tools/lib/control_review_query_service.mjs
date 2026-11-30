@@ -267,8 +267,9 @@ export class ReviewQueryService {
   async weekly({ offset = 0, limit = 50, view = 'weekly' } = {}) {
     if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('PAGINATION_INVALID');
     if (!['weekly', 'all', 'pending', 'rated'].includes(view)) throw new Error('REVIEW_FILTER_INVALID');
+    const capability = this.zoteroRatingApplicable && view === 'all' ? { zoteroSyncAvailable:true } : {};
     const data = await this.reviewData();
-    if (!data) return { runId: null, total: 0, items: [] };
+    if (!data) return { runId: null, total: 0, items: [], ...capability };
     const rows = await this.reviewRows(data);
     const selected = view === 'weekly' ? rows : rows
       .filter(({ feedbackAllowed, lifecycle }) => feedbackAllowed &&
@@ -294,7 +295,7 @@ export class ReviewQueryService {
         integrity: item.integrity_status || null,
       };
     });
-    return { runId: data.run.runId, total: selected.length, items };
+    return { runId: data.run.runId, total: selected.length, items, ...capability };
   }
   async resolvePaper(runId, id, { forRating = false } = {}) {
     const data = await this.reviewData();

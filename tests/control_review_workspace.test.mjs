@@ -757,6 +757,45 @@ test('revision conflict refreshes only the affected card and requires a fresh ex
   assert.notEqual(calls[1].requestId, calls[0].requestId);
 });
 
+test('rating page offers a single workspace-wide Zotero retry and hides it for Local', async () => {
+  const app = ui();
+  const item = { ...papers(1)[0], zotero:'admitted', decisionRevision:5, manualGrade:'A',
+    zoteroSync:{status:'failed',reason:'timeout'} };
+  const batchPath = '/api/feedback/zotero/batch';
+  let started = false;
+  let finished = false;
+  const calls = [];
+  app.setApi(async (route, input) => {
+    calls.push([route,input]);
+    if (route.startsWith('/api/weekly')) return { total:30,items:[item],runId:'run',zoteroSyncAvailable:true };
+    if (route === '/api/feedback/zotero') return { decisionRevision:5,zoteroSync:{status:'unchanged'} };
+    assert.equal(route, batchPath);
+    if (input) started = true;
+    if (finished) return { available:true, outstanding:1, pending:0, batch:{ total:30,synced:29,unfinished:1,running:false } };
+    return { available:true, outstanding:30, pending:0, ...(started && { batch:{total:30,running:true} }) };
+  });
+  await app.paperReview();
+  assert.match(app.main.textContent, /30 篇文献待同步/);
+  assert.equal(byText(app.main, '重试 Zotero 同步').hidden, true);
+  const bulk = byText(app.main, '同步至 Zotero');
+  assert.equal(bulk.hidden, false);
+  await bulk.click();
+  assert.equal(bulk.disabled, true);
+  assert.match(app.main.textContent, /正在同步 30 篇文献/);
+  assert.deepEqual(Object.keys(calls.find(([route,input]) => route === batchPath && input)[1]), []);
+  finished = true;
+  await new Promise(resolve => setTimeout(resolve, 950));
+  assert.match(app.main.textContent, /已同步 29 篇，1 篇未完成/);
+  assert.equal(bulk.disabled, false);
+  const local = ui();
+  local.setApi(async route => {
+    assert.match(route, /^\/api\/weekly/);
+    return {total:0,items:[],runId:'local'};
+  });
+  await local.paperReview();
+  assert.equal(byText(local.main, '同步至 Zotero').hidden, true);
+});
+
 test('rule focused queue retries an old unapplied receipt; successful accept applies and editor suppresses shortcuts', async () => {
   const app = ui(); const rows = [{ id: 'high', status: 'pending', risk_level: 'high', target: 'pubmed_pmc_search.json', rule_text: '添加必含检索词：机制', can_apply: true, decision_receipt: { application_status: 'requires_manual_action' } }, { id: 'low', status: 'pending', risk_level: 'low', rule_text: '机制研究', can_apply: true }]; const calls = [];
   app.setApi(async (url, payload) => { if (!payload) return rows; calls.push(payload); return { status: payload.decision, application_status: 'applied' }; });
