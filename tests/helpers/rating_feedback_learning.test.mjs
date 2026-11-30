@@ -207,12 +207,14 @@ test('the shared regular Phase 1 consumes direct feedback while Radar leaves the
     await run('radar', () => assert.fail('Radar must not start feedback learning'));
     assert.deepEqual(await readers.readLog(), { suggestions:[] });
     let calls = 0;
-    await run('standard', async ({input}) => {
+    const completed = await run('standard', async ({input}) => {
       calls++;
       assert.deepEqual(input.feedback_rows.map(row => [row.automatic_grade, row.human_grade, row.delta]), [['C','A',2]]);
       assert.deepEqual(input.legacy_context, [{ title:'另一个旧反馈', relative_feedback:'downgrade', user_comment:'' }]);
       return response(input, [proposal(input.feedback_rows)]);
     });
+    const timing = JSON.parse(await fs.readFile(path.join(completed.pipeDir, 'timing_diagnostics.json'), 'utf8'));
+    assert.equal(timing.last_completed_timing_name, 'final_artifact_writes');
     assert.equal(calls, 1);
     const log = await readers.readLog();
     assert.equal(log.suggestions.length, 1);

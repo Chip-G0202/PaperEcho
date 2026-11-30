@@ -197,7 +197,7 @@ export async function runResearchOsPipeline({
     finishRunPhase(name === 'llm_preference_learning' ? 'feedback_learning' : name, { ...report.steps[name], ...extra }, Date.now()-startedMs);
     lastCompletedTimingName = name;
     lastKnownPhase = name;
-    flushTimingDiagnostics("recordTiming", { timing_name: name });
+    return flushTimingDiagnostics("recordTiming", { timing_name: name });
   };
   // --- Preference learning phase ---
   const pubmedPmcConfigPath = path.join(ROOT, "config", "pubmed_pmc_search.json");
@@ -816,7 +816,7 @@ export async function runResearchOsPipeline({
     report.steps.radar = radarResult.audit;
     report.radar_artifact_path = radarResult.auditPath;
   }
-  recordTiming("final_artifact_writes", finalArtifactWritesStarted, {
+  const finalTimingWrite = recordTiming("final_artifact_writes", finalArtifactWritesStarted, {
     artifact_count_before_final_report: 11,
   });
 
@@ -844,6 +844,9 @@ export async function runResearchOsPipeline({
     retrievalWritten: radarProfile ? Boolean(radarResult?.audit?.watermarkCommitted) : Boolean(retrievalAuditPath),
   });
   await fs.writeFile(path.join(pipeDir, "run_report.json"), JSON.stringify(report, null, 2), "utf8");
+
+  // Callers may release the workspace immediately after this run completes.
+  await finalTimingWrite;
 
   console.log(JSON.stringify({ ok: true, output_dir: pipeDir, counts: report.counts, connector_ok: report.steps.connector.ok }, null, 2));
   return { ok: true, pipeDir, report, triagedAll, writebackReady, abcAllItems, radar: radarResult };

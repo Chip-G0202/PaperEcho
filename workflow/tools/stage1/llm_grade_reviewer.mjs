@@ -1041,6 +1041,8 @@ export async function reviewGradesWithLlm({
 
 function computeShadowGating(reviewItems, normalizedItems, failedReviewItemIds) {
   const normalizedById = new Map(normalizedItems.map((entry) => [entry.id, entry]));
+  const reviewById = new Map();
+  for (const item of reviewItems) if (!reviewById.has(item.id)) reviewById.set(item.id, item);
   const shadow = {
     enabled: true,
     mode: "diagnostic_only",
@@ -1100,7 +1102,7 @@ function computeShadowGating(reviewItems, normalizedItems, failedReviewItemIds) 
 
   // Among items that would be skipped, track if LLM would have changed their grade
   const wouldSkipChanged = normalizedItems.filter((n) => {
-    const ri = reviewItems.find((r) => r.id === n.id);
+    const ri = reviewById.get(n.id);
     return Boolean(ri && n.llm_review_grade && n.llm_review_grade !== ri.rule_grade);
   });
   shadow.llm_changed_grade_count = wouldSkipChanged.length;
