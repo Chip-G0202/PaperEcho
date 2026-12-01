@@ -61,8 +61,11 @@ function recordPaperFeedback(papers, entry) {
   if (entry.kind === 'manual_grade' || entry.kind === 'manual_grade_undo') {
     paper.revision = entry.revision;
     paper.latestDecision = entry;
-    if (entry.kind === 'manual_grade_undo') paper.undone = paper.decisions.pop();
-    else paper.decisions.push(entry);
+    if (entry.kind === 'manual_grade_undo') {
+      paper.undone = paper.decisions.pop();
+      // Unmarked and historical 'undo' events still replay one revision at a time.
+      if (entry.rating_action === 'clear') paper.decisions.length = 0;
+    } else paper.decisions.push(entry);
     paper.direct ||= Boolean(entry.rating_action);
   }
 }
@@ -80,6 +83,7 @@ export function currentPaperFeedback(state) {
     return { ...entry, keys: [...paper.keys], decisionRevision: paper.revision,
       zotero_sync: paper.latestDecision?.zotero_sync,
       directRating: paper.direct, manual_grade: decision?.manual_grade ?? null,
+      rating_action: paper.latestDecision?.rating_action,
       rating_basis: decision?.rating_basis ?? paper.undone?.rating_basis };
   });
 }
@@ -96,7 +100,8 @@ export function projectPaperRating(item, entry) {
   if (entry.manual_grade) {
     paper.manual_confirmed_grade = entry.manual_grade;
     paper.manual_rating_revision = entry.decisionRevision;
-  } else if (paper.manual_rating_revision) {
+  } else if (paper.manual_rating_revision || entry.rating_action === 'clear' &&
+    (paper.manual_confirmed_grade || ['manual_abc', 'manual_d'].includes(paper.manual_review_state))) {
     if (entry.rating_basis) {
       const explicitReview = paper.review_required === true || paper.reviewRequired === true || paper.semantic_review?.review_required === true;
       for (const key of RATING_BASIS_FIELDS) paper[key] = entry.rating_basis[key] ?? null;
@@ -176,7 +181,7 @@ export class FeedbackService {
         }
         if (direct) {
           Object.assign(payload, {
-            rating_action: undo ? 'undo' : 'set', expected_revision: input.expectedRevision,
+            rating_action: undo ? 'clear' : 'set', expected_revision: input.expectedRevision,
             delta: payload.automatic_rating ? GRADE_ORDER.indexOf(payload.automatic_rating.grade) - GRADE_ORDER.indexOf(manualGrade) : null,
             rating_evidence: {
               rule_grade: paper.rule_grade || paper.ruleGrade || null,
@@ -200,7 +205,7 @@ export class FeedbackService {
           const latest = current.get(identity);
           const decision = latest?.decisions.at(-1);
           const projected = projectPaperRating(paper, { decisionRevision: latest?.revision, manual_grade: decision?.manual_grade,
-            rating_basis: latest?.undone?.rating_basis });
+            rating_basis: latest?.undone?.rating_basis, rating_action: latest?.latestDecision?.rating_action });
           const rating = classifyLiterature(projected);
           return { saved: true, revision, duplicate, decisionRevision: latest?.revision ?? null,
             manualGrade: decision?.manual_grade ?? projected.manual_confirmed_grade ?? null, canUndoRating: Boolean(decision),
@@ -218,7 +223,11 @@ export class FeedbackService {
           error.rating = { ...receipt(null), saved: false };
           throw error;
         }
-        if (undo && !previous?.decisions.length) throw new Error('RATING_DECISION_NOT_FOUND');
+        if (undo && !previous?.decisions.length) {
+          if (previous?.latestDecision?.rating_action !== 'clear') throw new Error('RATING_DECISION_NOT_FOUND');
+          receipts.push(receipt(previous.revision, true));
+          continue;
+        }
         if (manual && direct) {
           const previousDecision = previous?.decisions.at(-1);
           const basis = Object.fromEntries(RATING_BASIS_FIELDS.filter(key => paper[key] != null).map(key => [key, paper[key]]));
@@ -251,11 +260,12 @@ export class FeedbackService {
           const older = previous?.latestDecision?.zotero_sync;
           if (['pending','syncing'].includes(older?.status)) older.status = 'superseded';
           const projected = projectPaperRating(paper, { decisionRevision:entry.revision,
-            manual_grade:undo ? previous?.decisions.at(-2)?.manual_grade : manualGrade,
+            manual_grade:undo ? null : manualGrade, rating_action:entry.rating_action,
             rating_basis:previous?.decisions.at(-1)?.rating_basis });
           const result = classifyLiterature(projected);
           const grade = result.needsHumanReview ? null : result.finalGrade || null;
-          const blocked = result.reviewBucket === 'blocked' || result.classificationReason === 'strict_exclusion';
+          const blocked = result.reviewBucket === 'blocked' || result.classificationReason === 'strict_exclusion'
+            || undo && result.classificationReason === 'semantic_stage_failure';
           const { binding, reason } = input.zoteroSync;
           const stop = blocked ? 'delivery_hold' : !grade ? 'no_grade' : !binding ? reason : null;
           entry.zotero_sync = stop ? { status:'blocked', reason:stop, ...(stop === 'not_written' && { grade }) } : { status:'pending', binding, grade };

@@ -197,7 +197,7 @@ function taskCard(plan) {
   else if (plan.currentRun?.state === 'running') copy.append(el('p', '运行中', 'plan-state'));
   return card;
 }
-function keyboardHelp(title, rows, note = '在输入框中输入文字时，快捷键会自动暂停。') {
+function keyboardHelp(title, rows, note = '在输入框中输入文字时，快捷键会自动暂停。', workspace) {
   const card = el('details', undefined, 'keyboard-help review-shortcuts');
   card.append(el('summary', title));
   card.addEventListener('keydown', event => {
@@ -208,7 +208,18 @@ function keyboardHelp(title, rows, note = '在输入框中输入文字时，快�
   });
   const list = el('dl');
   for (const [key, description] of rows) { const item = el('div'); const term = el('dt'); term.append(el('kbd', key)); item.append(term, el('dd', description)); list.append(item); }
-  card.append(list, el('p', note, 'keyboard-note')); return card;
+  if (workspace) {
+    const panel = el('div', undefined, 'rating-shortcut-panel');
+    panel.append(list, el('p', note, 'keyboard-note'));
+    card.append(panel);
+    workspace.addEventListener('pointerdown', event => {
+      if (card.open && !card.contains(event.target)) card.open = false;
+    });
+    card.addEventListener('focusout', event => {
+      if (!event.relatedTarget || !card.contains(event.relatedTarget)) card.open = false;
+    });
+  } else card.append(list, el('p', note, 'keyboard-note'));
+  return card;
 }
 async function api(url, value, { announce = true } = {}) {
   const response = await fetch(url, value === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(value) }).catch(() => { throw new Error('无法连接本地服务，请检查服务是否仍在运行。'); });
@@ -1047,7 +1058,8 @@ async function paperReview(showIntro = true) {
     }
   }
   toolbar.append(syncAll, batchStatus);
-  toolbar.append(keyboardHelp('快捷键', manualGrades.map((grade, i) => [String(i + 1), `评为 ${grade} 级`]), '焦点在文献卡片内时，可使用主键盘或小键盘数字键。'));
+  toolbar.classList.add('rating-toolbar');
+  toolbar.append(keyboardHelp('快捷键', manualGrades.map((grade, i) => [String(i + 1), `评为 ${grade} 级`]), '文献卡片内可用主键盘或小键盘数字键。', workspace));
   workspace.append(toolbar, status, list, pagination);
   main.append(workspace);
 
@@ -1173,7 +1185,7 @@ async function paperReview(showIntro = true) {
         watchZotero();
         if (result.zoteroSync) void refreshBatch();
         request = null;
-        receipt.textContent = value === 'undo' ? '已撤销本次人工评级。' : '人工评级已保存。';
+        receipt.textContent = value === 'undo' ? '已清除人工评级。' : '人工评级已保存。';
       } catch (error) {
         if (error.rating) {
           ++syncEpoch;

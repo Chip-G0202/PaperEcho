@@ -490,12 +490,14 @@ test('absolute decisions preserve reliable Delta, revision history and legacy is
   assert.equal(conflict.rating.manualGrade, second.manualGrade);
   assert.equal(conflict.rating.decisionRevision, second.decisionRevision);
   const undo = expectedRevision => service.submit({ kind:'manual_grade_undo', paper:uncertain, expectedRevision, requestId:`undo-${expectedRevision}` });
-  const restored = await undo(second.decisionRevision);
-  assert.equal(restored.manualGrade, 'A');
-  const pending = await undo(restored.decisionRevision);
+  const pending = await undo(second.decisionRevision);
+  assert.equal(pending.manualGrade, null);
   assert.equal(pending.manualReviewPending, true);
   assert.equal(pending.effectiveGrade, null);
   assert.equal(pending.canUndoRating, false);
+  assert.equal((await undo(second.decisionRevision)).duplicate, true);
+  assert.equal((await undo(pending.decisionRevision)).decisionRevision, pending.decisionRevision);
+  await assert.rejects(undo(first.decisionRevision), /RATING_REVISION_CONFLICT/);
 
   const persisted = await readCanonicalFeedback(reviewRoot);
   assert.equal(persisted.history.find(entry => entry.requestId === 'choose-a').delta, null);
@@ -509,4 +511,48 @@ test('absolute decisions preserve reliable Delta, revision history and legacy is
   assert.equal(classifyLiterature(projectPaperRating({ ...uncertain, strict_exclusion_rule: 'test' }, { ...tombstone, manual_grade: 'A' })).reviewBucket, 'excluded');
   assert.equal(isWritebackEligibleItem(projectPaperRating({ grade:'B', rule_grade:'B', semantic_grade:'B', integrity_status:'retraction' },
     { ...tombstone, manual_grade:'A' })), false);
+  const clear = persisted.history.find(entry => entry.revision === pending.revision);
+  assert.equal(clear.rating_action, 'clear');
+  assert.equal(clear.delta, null);
+  assert.equal(persisted.history.filter(entry => entry.kind === 'manual_grade_undo').length, 1);
+  await fs.writeFile(canonicalFeedbackPath(reviewRoot), JSON.stringify({
+    ...persisted, history:persisted.history.map(entry => entry === clear ? {...entry, rating_action:'undo'} : entry),
+  }));
+  const reopened = new FeedbackService({reviewRoot});
+  assert.equal((await reopened.current()).at(-1).manual_grade,'A');
+  const legacyClear = await reopened.submit({kind:'manual_grade_undo',paper:uncertain,expectedRevision:pending.revision,requestId:'clear-after-old-undo'});
+  assert.equal(legacyClear.manualReviewPending,true);
+  assert.equal((await reopened.current()).at(-1).manual_grade,null);
+  const ratedAgain = await reopened.submit({kind:'manual_grade',paper:uncertain,manualGrade:'D',expectedRevision:legacyClear.revision,requestId:'rate-again'});
+  assert.equal(ratedAgain.manualGrade,'D');
+  assert.equal((await reopened.current()).at(-1).manual_grade,'D');
+
+});
+
+test('clear restores automatic grades or unknown after multiple manual decisions', async t => {
+  const reviewRoot = await fixture(t);
+  const service = new FeedbackService({ reviewRoot });
+  for (const [id, auto, edits, status] of [
+    ['abcd','C',['A','B','D'],'completed'], ['same','B',['B'],'completed'],
+    ['drop','A',['D'],'completed'], ['unknown','',['A','B'],'disabled'],
+  ]) {
+    const paper = { title:id, doi:`10.1234/${id}`, rating_standard_version:RATING_STANDARD_VERSION,
+      rule_grade:auto, semantic_grade:auto, automatic_grade:auto, semantic_stage_status:status };
+    let decisionRevision = null;
+    for (const grade of edits) {
+      const receipt = await service.submit({kind:'manual_grade',paper,manualGrade:grade,
+        expectedRevision:decisionRevision,requestId:`${id}-${grade}`});
+      decisionRevision = receipt.decisionRevision;
+    }
+    const clear = await service.submit({kind:'manual_grade_undo',paper,
+      expectedRevision:decisionRevision,requestId:`${id}-clear`});
+    assert.equal(clear.manualGrade,null);
+    assert.equal(clear.effectiveGrade,auto || null);
+    assert.equal(clear.canUndoRating,false);
+    const reopened = new FeedbackService({reviewRoot});
+    const current = (await reopened.current()).find(entry => entry.identity === `doi:10.1234/${id}`);
+    const stale = {...paper,manual_confirmed_grade:edits.at(-1),manual_rating_revision:decisionRevision};
+    assert.equal(current.manual_grade,null);
+    assert.equal(classifyLiterature(projectPaperRating(stale,current)).finalGrade,auto);
+  }
 });

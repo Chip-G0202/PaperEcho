@@ -108,7 +108,7 @@ test('direct grades migrate in place, D is reversible, and repeated confirmation
   await f.submit(null, 5);
   f.sync.request();
   await f.drain();
-  assert.deepEqual(f.remote.data.collections, [key.source,key.keep,key.other,key.a]);
+  assert.deepEqual(f.remote.data.collections, [key.source,key.keep,key.other,key.c]);
   assert.equal(f.remote.key, key.item);
   assert.equal(f.remote.data.title, 'Original');
   assert.deepEqual(f.remote.data.tags, [{tag:'personal'}]);
@@ -139,6 +139,33 @@ test('concurrent saves supersede old receipts and undo restores a real grade or 
   const undone = await f.submit(null, receipt.decisionRevision, { paper:held, intent:{ reason:'not_written' }, requestId:'held-undo' });
   assert.equal(undone.effectiveGrade, null);
   assert.equal(undone.zoteroSync.reason, 'no_grade');
+});
+
+test('batch retries the clear intent after an in-flight human rating and a failed automatic restore', async t => {
+  const f = await fixture(t);
+  const first = await f.submit('A');
+  f.sync.request();
+  await f.drain();
+  const second = await f.submit('B',first.decisionRevision);
+  let cleared;
+  f.onWrite = async plan => {
+    cleared = await f.submit(null,second.decisionRevision);
+    f.remote.data.collections = plan.next;
+    f.onWrite = null;
+    f.failRead = true;
+    return 'written';
+  };
+  f.sync.request();
+  await f.drain();
+  assert.equal(cleared.effectiveGrade,'C');
+  assert.equal(cleared.manualGrade,null);
+  assert.deepEqual(f.remote.data.collections,[key.source,key.keep,key.other,key.b]);
+  assert.equal((await f.latest()).zotero_sync.status,'failed');
+  f.failRead = false;
+  assert.equal((await f.sync.startBatch()).batch.total,1);
+  await f.drain();
+  assert.equal((await f.latest()).zotero_sync.status,'synced');
+  assert.deepEqual(f.remote.data.collections,[key.source,key.keep,key.other,key.c]);
 });
 
 test('restore after timeout, partial application and compare-and-swap conflict keeps user categories', async t => {

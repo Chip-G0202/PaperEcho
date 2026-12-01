@@ -57,7 +57,9 @@ test('formal request uses current evidence, stable grades and cross-disciplinary
   const decision=await f.submit(disagreement,'A','disagreement');
   assert.equal((await f.submit(disagreement,'A','disagreement')).duplicate,true);
   const latest=await f.submit(disagreement,'B','change',decision.decisionRevision);
-  await f.undo(disagreement, latest.decisionRevision, 'undo-change');
+  const cleared = await f.undo(disagreement, latest.decisionRevision, 'undo-change');
+  assert.equal((await f.evidence()).length,6);
+  const later = await f.submit(disagreement,'A','regrade',cleared.decisionRevision);
   let calls=0;
   const report=await f.analyze(async ({ input, prompt })=>{
     calls++;
@@ -69,8 +71,8 @@ test('formal request uses current evidence, stable grades and cross-disciplinary
     assert.deepEqual(input.feedback_rows.slice(0,6).map(row=>[row.automatic_grade,row.human_grade,row.delta]),edits);
     const row=input.feedback_rows.at(-1);
     assert.deepEqual([row.rule_grade,row.semantic_grade,row.human_grade,row.automatic_grade,row.delta],['A','C','A',null,null]);
-    assert.equal(row.revision, decision.revision);
-    assert.notEqual(row.decision_revision, decision.revision);
+    assert.equal(row.revision, later.revision);
+    assert.equal(row.decision_revision, later.revision);
     return response(input);
   });
   assert.equal(report.ok,true);
@@ -105,7 +107,8 @@ test('invalid citations and failed models stay retryable; pending suggestions ex
   assert.equal(pending.can_apply,true);
   assert.equal(pending.rating_learning.counterexamples.length,1);
   assert.equal(await f.read(),standards);
-  await f.undo(first,a.decisionRevision,'undo-first');
+  const revised = await f.submit(first,'B','revise-first',a.decisionRevision);
+  await f.undo(first,revised.decisionRevision,'undo-first');
   assert.equal((await f.rules.listPending())[0].stale_reason,'rating_feedback_changed');
   assert.equal((await f.rules.decide({id,decision:'accepted',humanApproval:true})).application_status,'superseded');
   assert.equal(await f.read(),standards);
