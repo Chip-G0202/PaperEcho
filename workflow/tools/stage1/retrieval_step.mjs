@@ -16,6 +16,7 @@ import {
   loadSourceState,
   sanitizeSourceUrl,
   sourceStatePath,
+  sourceInitialWindowAnchor,
 } from "./source_state.mjs";
 
 const RSS_ADAPTER_VERSION = "rss-fast-xml-parser-v2";
@@ -312,7 +313,7 @@ function ncbiWindow({ database, cfg, previous, now }) {
   const committedThrough = previous?.committed?.committedThrough;
   const min = committedThrough
     ? subtractDays(`${committedThrough}T00:00:00Z`, cfg.overlap_days || 3)
-    : subtractDays(now, cfg.days_back || 10);
+    : subtractDays(sourceInitialWindowAnchor(previous, now), cfg.days_back || 10);
   return {
     explicit: false,
     datetype: database === "pmc" ? "crdt" : "edat",
@@ -597,7 +598,7 @@ function openAlexWindow(cfg, previous, now) {
   const committedThrough = previous?.committed?.committedThrough;
   const min = committedThrough
     ? subtractDays(`${committedThrough}T00:00:00Z`, cfg.overlap_days || 3)
-    : subtractDays(now, cfg.days_back || 10);
+    : subtractDays(sourceInitialWindowAnchor(previous, now), cfg.days_back || 10);
   return { from: isoDay(min), to: cfg.filters?.to_publication_date || isoDay(now), strategy: "free_publication_date_overlap" };
 }
 

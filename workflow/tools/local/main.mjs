@@ -175,10 +175,19 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
       normalizedFeedbackRows = feedbackRows(pendingFeedback, repository);
     }, () => ({ feedback_consumed_count: normalizedFeedbackRows.length }));
     const stage1 = dependencies.runStage1 || (await import(`../stage1/main.mjs?local=${Date.now()}`)).runResearchOsPipeline;
+    const previousPapers = new Map(repository.papers.map(paper => [paper.local_id, paper]));
     stage1Result = await timing.run("stage1_pipeline", async () => stage1({
       argv: ["node", "workflow/tools/local/main.mjs", "--no-zotero-write"],
       candidateSource: imported.items.length ? imported.items : null,
-      existingItemLookup: async (item) => repository.findExisting(item),
+      existingItemLookup: async (item) => {
+        const match = repository.findExisting(item);
+        const previous = previousPapers.get(match.local_id);
+        // An imported paper is already stored, but a recoverable semantic
+        // failure must not make the paper ineligible for grading forever.
+        const retry = previous?.rating_standard_version && !previous.manual_confirmed_grade
+          && ["failed", "missing", "disabled", "model_unconfigured"].includes(previous.semantic_stage_status);
+        return retry ? { exists: false } : match;
+      },
       normalizedFeedbackRows,
       feedbackSource: repository.feedbackPath,
       learningLlmClient: dependencies.learningLlmClient,

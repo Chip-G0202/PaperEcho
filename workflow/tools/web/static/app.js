@@ -1258,10 +1258,11 @@ async function paperReview(focusManual) {
   function showCompletion() {
     status.textContent = current && !unratedTotal ? '本次文献评级已完成。' : '';
   }
+  const needsRating = item => item.ratingPending ?? !item.manualGrade;
   function applyRating(item, result) {
-    const previousRated = Boolean(item.manualGrade);
-    Object.assign(item, { zoteroSync: undefined }, result);
-    unratedTotal = Math.max(0, unratedTotal + Number(previousRated) - Number(Boolean(item.manualGrade)));
+    const wasPending = needsRating(item);
+    Object.assign(item, { zoteroSync: undefined, ratingPending: undefined }, result);
+    unratedTotal = Math.max(0, unratedTotal + Number(needsRating(item)) - Number(wasPending));
     showCompletion();
   }
   async function getBatch(offset, focus) {
@@ -1337,7 +1338,7 @@ async function paperReview(focusManual) {
         else showCompletion();
         return;
       }
-      if (!item.manualGrade) { show(position); return; }
+      if (needsRating(item)) { show(position); return; }
     }
   }
   async function open() {

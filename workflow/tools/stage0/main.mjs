@@ -38,6 +38,8 @@ import { radarNotificationReceiptPath, sendRadarAggregateNotification } from "..
 import { createRunRecoveryCoordinator, resumeRunFromLedger, RunRecoveryCoordinator, acquireStartupWorkflowLease } from "../recovery/run_recovery.mjs";
 import { releaseRunLease } from "../recovery/operation_ledger.mjs";
 import { ResearchEvaluationService } from '../lib/research_evaluation_service.mjs';
+import { FeedbackService } from '../lib/control_feedback_service.mjs';
+import { ReviewQueryService } from '../lib/control_review_query_service.mjs';
 import { buildZoteroRecoveryReconcilers } from "../recovery/zotero_reconciliation.mjs";
 import { dayLabel, monthLabel } from "../lib/report_period_support.mjs";
 import {
@@ -333,6 +335,12 @@ export async function runZoteroLiteratureFilter({
           pipelineMode: runGroupPipelineMode,
           monthlyAggregationPending: monthlyAggregationApplicable && !monthlyAggregationCompleted,
         });
+        if (!dryRun && !radarProfile && stages.some(stage => stage.name === 'stage1' && stage.exitCode === 0)) {
+          const context = { ...config, mode: runGroupPipelineMode };
+          const query = new ReviewQueryService({ root: config.projectRoot, context,
+            feedback: new FeedbackService({ reviewRoot: config.reviewRoot }) });
+          await query.reviewAdmissions(runGroupPipelineMode, { runId });
+        }
         if (monthlyAggregationApplicable && monthlyAggregationCompleted) await releaseMonthlyAggregation({ runRoot, monthPrefix: startedAt.slice(0, 7), monthArtifactPrefix: monthLabel(config.now) });
       } catch (error) {
         housekeeping.warnings = [...(housekeeping.warnings || []), String(error?.message || error)];

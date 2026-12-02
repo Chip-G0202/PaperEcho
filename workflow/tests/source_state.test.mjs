@@ -10,6 +10,7 @@ import {
   commitRetrievalTransaction,
   loadSourceState,
   sourceHealthObservations,
+  sourceInitialWindowAnchor,
   sourceStatePath,
   writeAtomicJson,
 } from "../tools/stage1/source_state.mjs";
@@ -122,4 +123,16 @@ test("availability and yield produce independent health keys without query conte
   assert.notEqual(observations[0].healthKey, observations[1].healthKey);
   assert.equal(observations[0].degraded, true);
   assert.equal(JSON.stringify(observations).includes("request"), false);
+});
+
+test("initial retry keeps the first failed search date and bounds catch-up", () => {
+  const args = { profile: "weekly", source: "pubmed", queryHash: "a".repeat(64), adapterVersion: 1 };
+  const failed = { complete: false, error: "timeout" };
+  const first = buildSourceState({ ...args, proposal: failed, checkedAt: "2026-08-01T00:00:00Z" });
+  const retry = buildSourceState({ ...args, previous: first, proposal: failed, checkedAt: "2026-08-08T00:00:00Z" });
+  assert.equal(retry.committed, null);
+  assert.equal(sourceInitialWindowAnchor(retry, "2026-08-15"), Date.parse("2026-08-01"));
+  assert.equal(sourceInitialWindowAnchor(retry, "2026-10-01"), Date.parse("2026-09-01"));
+  const recovered = buildSourceState({ ...args, previous: retry, proposal: { complete: true }, checkedAt: "2026-08-15T00:00:00Z" });
+  assert.equal(sourceInitialWindowAnchor(recovered, "2026-08-16"), Date.parse("2026-08-16"));
 });

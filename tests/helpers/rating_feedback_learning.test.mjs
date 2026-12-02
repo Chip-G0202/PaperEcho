@@ -152,6 +152,10 @@ test('failed publication leaves evidence retryable and large queues are processe
   }), /isolated write failure/);
   assert.equal((await f.analyze(inspect)).new_or_revised, 26);
   assert.equal((await f.publish(first)).batch_committed, true);
+  const replay = await publishRatingFeedback({ root:f.root, reviewRoot:f.root, report:first, generatedAt:time,
+    atomicOptions:{ renameImpl:async () => assert.fail('committed batch must not rewrite the log') } });
+  assert.equal(replay.batch_committed, true);
+  assert.deepEqual(replay.added, []);
   const second = await f.analyze(inspect);
   assert.equal(second.new_or_revised, 10);
   assert.equal(second.deferred_rows, 0);

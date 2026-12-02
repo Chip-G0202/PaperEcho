@@ -13,6 +13,7 @@ import {
   canonicalQueryHash,
   loadSourceState,
   sourceStatePath,
+  sourceInitialWindowAnchor,
 } from "./source_state.mjs";
 import {
   buildSemanticRescueText,
@@ -255,7 +256,7 @@ export async function fetchSemanticScholar(intent, config = {}, { profile='weekl
     previous=envelope.path?await loadSourceState(envelope.path):null;
     if(formal&&!probeOnly){
       const since=previous?.committed?.watermark?new Date(previous.committed.watermark).getTime()-semanticScholarLimit(config.overlap_days,3,30)*86400000:null;
-      const fallback=new Date(new Date(now).getTime()-semanticScholarLimit(config.days_back,10,366)*86400000).toISOString().slice(0,10);
+      const fallback=new Date(sourceInitialWindowAnchor(previous, now)-semanticScholarLimit(config.days_back,10,366)*86400000).toISOString().slice(0,10);
       const lower=since!==null?new Date(since).toISOString().slice(0,10):intent.dateRange?.from || fallback;
       window={from:intent.dateRange?.from&&intent.dateRange.from>lower?intent.dateRange.from:lower,to:intent.dateRange?.to || checkedAt.slice(0,10)};
       if(window.from>window.to)throw new Error('SEMANTIC_SCHOLAR_WINDOW_INVALID');
@@ -326,7 +327,7 @@ export async function fetchCrossrefRescue(intent, config = {}, { profile = "week
   const envelope = stateEnvelope({stateRoot:probeOnly?'':stateRoot,profile,source,adapterVersion,semanticConfig:{queries,dateRange:intent?.dateRange || {},mode:formal?'index':'publication'},checkedAt});
   const previous = envelope.path ? await loadSourceState(envelope.path) : null;
   const overlap = crossrefLimit(config.overlap_days,2,30)*86400000;
-  const lower = previous?.committed?.watermark ? new Date(previous.committed.watermark).getTime()-overlap : new Date(now).getTime()-crossrefLimit(config.days_back,10,366)*86400000;
+  const lower = previous?.committed?.watermark ? new Date(previous.committed.watermark).getTime()-overlap : sourceInitialWindowAnchor(previous, now)-crossrefLimit(config.days_back,10,366)*86400000;
   const window = {from:new Date(lower).toISOString().slice(0,19),to:checkedAt.slice(0,19)};
   const items=[],failed=[]; let pagesCompleted=0,totalReported=0,limits={};
   try {
@@ -407,7 +408,7 @@ export async function fetchEuropePmcRescue(intent, config = {}, {profile='weekly
   const checkedAt=new Date(now).toISOString(),adapterVersion=formal?'europe-pmc-update-v1':EUROPE_PMC_ADAPTER_VERSION;
   const envelope=stateEnvelope({stateRoot:probeOnly?'':stateRoot,profile,source,adapterVersion,semanticConfig:{query:compiled.query,dateRange:intent.dateRange,includePreprints:config.include_preprints===true,synonym:config.synonym===true,mode:formal?'update_or_creation':'publication'},checkedAt});
   const previous=envelope.path?await loadSourceState(envelope.path):null;
-  const since=previous?.committed?.watermark ? new Date(previous.committed.watermark).getTime()-europePmcLimit(config.overlap_days,2,30)*86400000 : new Date(now).getTime()-europePmcLimit(config.days_back,10,366)*86400000;
+  const since=previous?.committed?.watermark ? new Date(previous.committed.watermark).getTime()-europePmcLimit(config.overlap_days,2,30)*86400000 : sourceInitialWindowAnchor(previous, now)-europePmcLimit(config.days_back,10,366)*86400000;
   const window={from:new Date(since).toISOString().slice(0,10),to:checkedAt.slice(0,10)};
   const pageSize=europePmcLimit(config.per_page,50,100),requestBudget=europePmcLimit(config.request_budget,4,100),maxPages=europePmcLimit(config.max_pages,8,100),maxResults=europePmcLimit(config.max_results,1000,10000);
   let cursor='*',pagesCompleted=0,totalReported=0,rawCount=0;const items=[],failed=[],seen=new Set();

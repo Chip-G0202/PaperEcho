@@ -111,7 +111,7 @@ export async function analyzeRatingFeedback({ root, reviewRoot, workflowRules, l
   const rulesChanged = previous.fingerprint && previous.fingerprint !== snapshot.fingerprint;
   const byRevision = (a, b) => a.decision_revision - b.decision_revision;
   const refresh = rulesChanged ? rows.filter(row => completed[row.paper_id] === row.id).sort(byRevision).slice(-HISTORY_LIMIT) : [];
-  const backlog = [...refresh, ...pending];
+  const backlog = [...pending].sort(byRevision).concat(refresh);
   const transitions = {};
   for (const row of rows) {
     const transition = `${row.automatic_grade || 'unknown'}>${row.human_grade}`;
@@ -204,7 +204,11 @@ export async function publishRatingFeedback({ root, reviewRoot, report, generate
     const valid = batch && !snapshot.configInvalid && batch.fingerprint === snapshot.fingerprint
       && batch.selected.every(ref => ids.has(ref.id))
       && report.suggestion_candidates.every(item => !ratingSuggestionIssue(item, snapshot.fingerprint, ids));
-    if (valid) {
+    // A retry may finish after an overlapping batch has already committed.
+    // Re-publishing the same evidence must not change the active suggestions.
+    const newBatch = valid && (previous.fingerprint !== batch.fingerprint
+      || batch.selected.some(ref => completed[ref.paper_id] !== ref.id));
+    if (newBatch) {
       for (const candidate of report.suggestion_candidates) {
         const entry = normalizePendingRuleSuggestionCandidate(candidate, { generatedAt });
         if (ruleSuggestionContentIssue(entry)) continue;
@@ -225,7 +229,7 @@ export async function publishRatingFeedback({ root, reviewRoot, report, generate
       for (const ref of batch.selected) completed[ref.paper_id] = ref.id;
       log.rating_learning = { version:VERSION, completed, fingerprint:batch.fingerprint, last_completed_at:generatedAt };
     }
-    if (valid || expired) {
+    if (newBatch || expired) {
       log.updated_at = generatedAt;
       await writeAtomicJson(file, log, atomicOptions);
     }

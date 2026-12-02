@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FeedbackService, feedbackIdentity } from '../tools/lib/control_feedback_service.mjs';
+import { getDefaultZoteroLibraryIndexPath } from '../tools/lib/zotero_library_index_store.mjs';
 import { ReviewQueryService } from '../tools/lib/control_review_query_service.mjs';
 import { finalizePendingPaperReview, pendingPaperReviewPath, readPendingPaperReview, preparePendingPaperReview, attachPendingPaperReview } from '../tools/lib/pending_paper_review.mjs';
 import { buildStage4StandaloneExportSource, buildFinalExportPayload, buildProspectiveStage4ExportSource, buildFinalReviewMembership, isManualReviewReachable } from '../tools/stage4/finalize_exports_support.mjs';
@@ -95,10 +96,62 @@ test('manual focus returns the first live review and its unified page from the s
   assert.ok(!Object.hasOwn(normalEntry, 'focusPaperId'));
 
   await app.run('focus-cleared', '2026-10-02T05:00:00Z', []);
-  const cleared = await app.query.weekly(focused);
-  assert.equal(cleared.offset, 0);
-  assert.equal(cleared.focusPaperId, null);
-  assert.ok(cleared.items.every(item => !item.manualReviewPending));
+  const carried = await app.query.weekly(focused);
+  assert.equal(carried.offset, 25);
+  assert.equal(carried.items[0].id, carried.focusPaperId);
+  assert.equal(carried.items[0].doi, manual[1].doi);
+  assert.equal((await app.query.weekly()).total, 24); // The current Weekly remains independent of the queue.
+});
+
+test('verified feedback survives later manifests, a restart, and cleanup without inflating current results', async t => {
+  const app = await fixture(t);
+  async function weekly(id, day, items) {
+    const run = await app.run(id, `2026-10-${day}T05:00:00Z`, items,
+      { weekly: true, report: { steps: { med_weekly_synthesis: { completed: true } } } });
+    await app.write(path.join(app.query.pipeline(run), 'desktop_daily_review_source.json'), { triaged: items.filter(item => !item.needs_human_review) });
+    await app.write(path.join(app.query.pipeline(run), 'zotero_writeback_summary.json'), { writeback_items:
+      items.filter(item => !item.needs_human_review).map((item, i) => ({ ...item, itemKey: `SYNC${i}` })) });
+    return run;
+  }
+  const a = paper('a', false), b = finalEligible(paper('b')), c = paper('c', false);
+  const old = await weekly('first-cycle', '01', [a, b]);
+  await app.query.reviewAdmissions('desktop', old);
+  await weekly('second-cycle', '02', [a, c]);
+  const restarted = new ReviewQueryService({ root: app.root, reviewRoot: app.reviewRoot, feedback: app.feedback, rules: { list: async () => [] } });
+  const focus = await restarted.weekly({ view:'all', focus:'manual', limit:1, orderAt:'latest' });
+  assert.equal(focus.items[0].doi, b.doi);
+  assert.equal(focus.offset, 2);
+  assert.equal(focus.total, 3);
+  assert.equal((await restarted.weekly()).total, 2);
+  assert.deepEqual(await restarted.pendingSummary({includeLiterature:true}), {normal:2,manual:1,literature:2,rules:0});
+  await fs.rm(app.query.pipeline(old), { recursive: true, force: true });
+  const late = await restarted.resolvePaper(focus.runId, focus.focusPaperId);
+  assert.equal(late.doi, b.doi);
+  const saved = await app.feedback.submit({ kind:'manual_grade', paper:late, expectedRevision:null, requestId:'late-decision', manualGrade:'A' });
+  assert.equal((await restarted.pendingSummary()).manual, 0);
+  await app.feedback.submit({ kind:'manual_grade_undo', paper:late, expectedRevision:saved.decisionRevision, requestId:'late-clear' });
+  assert.equal((await restarted.pendingSummary()).manual, 1);
+  const other = await fixture(t);
+  assert.equal((await other.query.pendingSummary()).manual, 0);
+});
+
+test('verified Stage2 delivery remains available after a failed export', async t => {
+  const app = await fixture(t);
+  const admitted = paper('report-failed', false);
+  const run = await app.run('report-failed', '2026-10-01T05:00:00Z', [admitted], { weekly: true });
+  await app.write(path.join(app.query.runRoot, run.runId, 'run_group.json'), { ...run, status: 'failed' });
+  const pipeline = app.query.pipeline(run);
+  await app.write(path.join(pipeline, 'desktop_daily_review_source.json'), { triaged: [admitted] });
+  await app.write(path.join(pipeline, 'zotero_writeback_summary.json'), {
+    rating_sync_run_id: run.runId, writeback_items: [{ ...admitted, itemKey: 'DELIVER1' }],
+  });
+  await app.query.reviewAdmissions('desktop', { runId: run.runId });
+  assert.equal((await app.query.weekly()).total, 0);
+  assert.equal((await app.query.weekly({ view: 'all' })).items[0].doi, admitted.doi);
+  await app.write(getDefaultZoteroLibraryIndexPath(app.root), { records: { retracted: {
+    identity: { doi: admitted.doi }, integrity: { currentStatus: 'retraction' },
+  } } });
+  assert.equal((await app.query.weekly({ view: 'all' })).total, 0);
 });
 
 test('current artifact and shared cache enrich historical Manual metadata without writing history', async (t) => {

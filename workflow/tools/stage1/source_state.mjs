@@ -111,7 +111,9 @@ export function buildSourceState({ previous = null, profile, source, queryHash, 
     health: {
       availability: complete
         ? { status: "available", checkedAt, stage: "complete" }
-        : { status: "unavailable", checkedAt, stage: String(proposal?.failureStage || "unknown"), error: safeFailure(proposal?.error) },
+        : { status: "unavailable", checkedAt, incompleteSince: previous?.health?.availability?.incompleteSince
+          || (previous?.health?.availability?.status === "unavailable" ? previous.health.availability.checkedAt : checkedAt),
+          stage: String(proposal?.failureStage || "unknown"), error: safeFailure(proposal?.error) },
       yield: {
         successfulSamples: nextSamples,
         median: median(nextSamples),
@@ -134,6 +136,14 @@ export function sourceHealthObservations(stateUpdates = []) {
       { kind: "source_yield", healthKey: `source:${state.profile}:${state.source}:${state.queryHash}:yield`, degraded: state.health?.yield?.anomaly === true, subject },
     ];
   });
+}
+
+// A first failure has no committed watermark. Retain its initial search anchor
+// for a bounded catch-up instead of sliding the initial interval forward on each retry.
+export function sourceInitialWindowAnchor(previous, now) {
+  const current = new Date(now).getTime();
+  const missed = Date.parse(previous?.health?.availability?.incompleteSince);
+  return Number.isFinite(missed) ? Math.max(current - 30 * 86400000, Math.min(current, missed)) : current;
 }
 
 export async function commitRetrievalTransaction({ artifactPath, artifact, stateUpdates = [], atomicWriter = writeAtomicJson } = {}) {

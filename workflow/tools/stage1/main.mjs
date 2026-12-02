@@ -1,3 +1,4 @@
+import { commitRetrievalTransaction } from "./source_state.mjs";
 import { emitRunProgress, finishRunPhase } from '../lib/control_run_progress.mjs';
 import { writeAtomicJson } from "../lib/atomic_json.mjs";
 import { loadPubMedPmcSearchConfig } from "../lib/literature_config.mjs";
@@ -142,6 +143,7 @@ export async function runResearchOsPipeline({
       reviewDayDir: reviewDayDirName,
       exportRoot: REVIEW_ROOT,
     });
+    if (runId) skipReport.run_id = runId;
     skipReport.stage1_artifact_manifest = buildStage1ArtifactManifest({
       pipelineDay: day,
       pipelineDir: pipeDir,
@@ -166,6 +168,7 @@ export async function runResearchOsPipeline({
     forceRun,
     exportRoot: REVIEW_ROOT,
   });
+  if (runId) report.run_id = runId;
   const timingDiagnosticsPath = path.join(pipeDir, "timing_diagnostics.json");
   let lastCompletedTimingName = "";
   let lastKnownPhase = "report_initialized";
@@ -320,7 +323,7 @@ export async function runResearchOsPipeline({
         pipeDir: radarProfile ? radarArtifactDir : pipeDir,
         profile: radarProfile ? "radar" : "weekly",
         sourceStateRoot: process.env.PAPERECHO_SOURCE_STATE_ROOT || path.join(RESEARCH_ROOT, "source_state"),
-        deferCommit: radarProfile,
+        deferCommit: true,
       });
   finishRunPhase('retrieval');
   const { sourceSelection, sourceCollectionSummary, rss, db, openalex, semanticScholar, crossref, europePmc, arxiv = {items:[],failed:[]}, retrievalHealth = null, retrievalAuditPath = "", retrievalTransaction = null } = sourceResult;
@@ -801,6 +804,7 @@ export async function runResearchOsPipeline({
     abcAllItems,
     preferenceAuditWithImpact,
   });
+  if (!radarProfile && retrievalTransaction) await commitRetrievalTransaction(retrievalTransaction);
   const radarResult = radarProfile ? await finalizeRadarStage1({
     projectRoot: ROOT,
     artifactDir: radarPreparation.artifactDir,

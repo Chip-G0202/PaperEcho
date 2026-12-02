@@ -11,6 +11,7 @@ import { formatTimingSummary } from "../tools/local/local_timing.mjs";
 import { prepareLocalStage4ExportSource } from "../tools/stage4/export_source_step.mjs";
 import { translateTitlesBatch } from "../tools/lib/title_translation_support.mjs";
 import { createRunRecoveryCoordinator } from '../tools/recovery/run_recovery.mjs';
+import { RATING_STANDARD_VERSION } from "../tools/lib/grade_primitives.mjs";
 import { runStage5Notification } from '../tools/stage5/main.mjs';
 
 async function tempDir() { return fs.mkdtemp(path.join(os.tmpdir(), "paperflow-local-")); }
@@ -68,6 +69,25 @@ test("repository is idempotent, atomic, and feedback is auditable", async () => 
   assert.equal((await readFeedbackJsonl(repository.feedbackPath)).length, 1);
   assert.equal((await fs.readdir(repository.stateDir)).some((name) => name.endsWith(".tmp")), false);
   assert.equal(JSON.stringify(repository.papers).includes("itemKey"), false);
+});
+
+test("Local rediscovery without a new semantic result preserves the admitted paper", async t => {
+  const root = await tempDir();
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const repository = await new LocalRepository(root, { sharedIndexPath: sharedIndexPath(root) }).load();
+  const paper = { title: "Synthetic methods paper", doi: "10.1234/rediscovered",
+    rule_grade: "A", final_grade: "A", semantic_grade: "A", semantic_stage_status: "completed",
+    rating_standard_version: RATING_STANDARD_VERSION, rating_rules_fingerprint: "a".repeat(64) };
+  repository.upsertPapers([paper], { runId: "first" });
+  repository.upsertPapers([{ ...paper, grade: "", final_grade: "", rule_grade: "C", rating_rules_fingerprint: "b".repeat(64), semantic_grade: "", semantic_stage_status: "" }], { runId: "second" });
+  await repository.save();
+  const [loaded] = (await new LocalRepository(root, { sharedIndexPath: sharedIndexPath(root) }).load()).papers;
+  assert.equal(loaded.automatic_grade, "A");
+  assert.equal(loaded.last_run_id, "second");
+  assert.equal(loaded.rating_rules_fingerprint, "a".repeat(64));
+  assert.equal(loaded.semantic_grade, "A");
+  repository.upsertPapers([{ ...paper, semantic_grade: "D" }], { runId: "third" });
+  assert.equal(repository.papers[0].semantic_grade, "D");
 });
 
 test("atomic JSON rename failure preserves formal state and removes only its temporary file", async () => {

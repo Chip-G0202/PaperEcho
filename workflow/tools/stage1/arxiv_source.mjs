@@ -7,7 +7,7 @@ import {normalizeDoi} from '../lib/doi_normalization.mjs';
 import {normalizePublicationDate} from '../lib/literature_metadata.mjs';
 import {workflowCancellationSignal} from '../lib/workflow_cancellation.mjs';
 import {arxivRequestController,arxivLimit,arxivFailure,arxivMessage} from '../lib/arxiv_request_policy.mjs';
-import {canonicalQueryHash,sourceStatePath,loadSourceState,buildSourceState} from './source_state.mjs';
+import {canonicalQueryHash,sourceStatePath,loadSourceState,sourceInitialWindowAnchor,buildSourceState} from './source_state.mjs';
 import {dedupWithDiagnostics} from './dedupe_step.mjs';
 import {buildSearchIntent} from './search_intent.mjs';
 const VERSION='arxiv-atom-v1',ATOM='http://www.w3.org/2005/Atom',ARXIV='http://arxiv.org/schemas/atom',OS='http://a9.com/-/spec/opensearch/1.1/';
@@ -80,7 +80,7 @@ export async function fetchArxiv(intent,config={}, {root='',profile='weekly',sta
   try {
     compiled=compileArxivIntent(intent);
     queryHash=canonicalQueryHash({adapterVersion:VERSION,query:compiled.query});stateFile=probeOnly?'':sourceStatePath({stateRoot,profile,source,queryHash});previous=stateFile?await loadSourceState(stateFile):null;
-    const lower=previous?.committed?.watermark?new Date(previous.committed.watermark).getTime()-arxivLimit(config.overlap_days,2,30)*86400000:new Date(now).getTime()-arxivLimit(config.days_back,10,366)*86400000;
+    const lower=previous?.committed?.watermark?new Date(previous.committed.watermark).getTime()-arxivLimit(config.overlap_days,2,30)*86400000:sourceInitialWindowAnchor(previous, now)-arxivLimit(config.days_back,10,366)*86400000;
     const minute=ms=>new Date(ms).toISOString().slice(0,16).replace(/[-:T]/g,'');
     const window={from:minute(lower),to:minute(new Date(now).getTime())};if(window.from>window.to)throw new Error('ARXIV_WINDOW_INVALID');
     const controller=arxivRequestController({rateRoot,signal,wait,clock});

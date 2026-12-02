@@ -3,6 +3,7 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { registerEphemeral } from "../lib/ephemeral_registry.mjs";
 
+import { projectLiteratureClassification } from "../stage1/semantic_grade_synthesis.mjs";
 import { getLiteratureIdentityKeys } from "../lib/literature_identity.mjs";
 import {
   findLiteratureRecord,
@@ -144,9 +145,32 @@ export class LocalRepository {
       const existing = this.findExisting(raw, identityKeys);
       const localId = existing.local_id || createLocalPaperIdFromKey(identityKeys[0]);
       const previous = byId.get(localId);
+      // A known Local duplicate skips semantic review. Preserve the earlier
+      // paired rule and semantic evidence until a new result exists.
+      const reuseReview = previous?.semantic_stage_status === "completed"
+        && !raw.semantic_stage_status && !raw.rating_config_invalid && !raw.hard_excluded;
+      const candidate = reuseReview ? projectLiteratureClassification({
+        ...raw,
+        rating_standard_version: previous.rating_standard_version,
+        rating_rules_fingerprint: previous.rating_rules_fingerprint,
+        automatic_rating_rules_fingerprint: previous.automatic_rating_rules_fingerprint,
+        rule_grade: previous.rule_grade,
+        rule_status: previous.rule_status,
+        grade_label: previous.grade_label,
+        grade_reason: previous.grade_reason,
+        matched_standard_rules: previous.matched_standard_rules,
+        semantic_stage_status: previous.semantic_stage_status,
+        semantic_grade: previous.semantic_grade,
+        semantic_source: previous.semantic_source,
+        semantic_reason: previous.semantic_reason,
+        semantic_confidence: previous.semantic_confidence,
+        llm_review_grade: previous.llm_review_grade,
+        llm_review: previous.llm_review,
+        review_required: raw.review_required || previous.review_required,
+      }) : raw;
       const paper = {
         ...(previous || {}),
-        ...raw,
+        ...candidate,
         local_id: localId,
         schema_version: SNAPSHOT_VERSION,
         first_seen_at: previous?.first_seen_at || new Date().toISOString(),

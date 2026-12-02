@@ -643,6 +643,7 @@ Detailed inputs, outputs, gates, and tests belong in `skills/paperecho-workflow/
 | Class | Canonical examples | Lifecycle |
 |---|---|---|
 | Shared state | shared literature index | persistent and protected |
+| Feedback state | `paper_feedback.json`, `feedback-admissions-{desktop,web}.json` | persistent and protected; separate from weekly results |
 | Local state | `state/papers.json`, `state/learning-state.json`, `feedback/events.jsonl` | persistent and protected |
 | Shared cache | `review_results/translation_cache.json`, journal/runtime caches | persistent and protected |
 | Run state | `runs/<runId>/run_group.json`, timings, Stage5 receipt/overview, diagnostics | registered 30-day group |
@@ -651,6 +652,8 @@ Detailed inputs, outputs, gates, and tests belong in `skills/paperecho-workflow/
 | Ephemeral | registered CLI import JSON, consumed Local export source, current atomic `.tmp`/`.lock` | condition-based immediate cleanup |
 
 Desktop/Web run groups live at `review_results/文献评价/runs/<runId>/run_group.json`; Local uses `<outputRoot>/runs/<runId>/run_group.json`. Writes to shared index, translation cache, Local JSON state, run manifests, receipt, and overview must preserve their existing lock/atomic-replace semantics.
+
+Feedback eligibility survives run turnover and housekeeping. Scope admissions by workspace and mode, keep current reporting counts separate, and use canonical human decision revisions for progress. A source watermark may advance only after the retrieved evidence is durably saved. An overlapping learning retry must never publish the same committed evidence twice.
 
 ### Current-run Result Validation
 
