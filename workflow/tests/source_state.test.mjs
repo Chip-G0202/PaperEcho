@@ -10,6 +10,7 @@ import {
   commitRetrievalTransaction,
   loadSourceState,
   sourceHealthObservations,
+  retainInitialRetrievalAnchors,
   sourceInitialWindowAnchor,
   sourceStatePath,
   writeAtomicJson,
@@ -135,4 +136,23 @@ test("initial retry keeps the first failed search date and bounds catch-up", () 
   assert.equal(sourceInitialWindowAnchor(retry, "2026-10-01"), Date.parse("2026-09-01"));
   const recovered = buildSourceState({ ...args, previous: retry, proposal: { complete: true }, checkedAt: "2026-08-15T00:00:00Z" });
   assert.equal(sourceInitialWindowAnchor(recovered, "2026-08-16"), Date.parse("2026-08-16"));
+});
+
+test("an interrupted first persistence retains a retry window without adopting proposed validators or cursor", async t => {
+  const root = await temporaryDirectory(t);
+  const file = path.join(root, "pubmed.json");
+  const state = buildSourceState({ profile: "weekly", source: "pubmed", queryHash: "a".repeat(64),
+    adapterVersion: 1, checkedAt: "2026-08-01T00:00:00Z",
+    proposal: { complete: true, committed: { committedThrough: "2026-08-01" }, validators: { etag: "uncommitted" }, itemCount: 5 } });
+  const transaction = { stateUpdates: [{ path: file, state }] };
+  await retainInitialRetrievalAnchors(transaction);
+  const interrupted = await loadSourceState(file);
+  assert.equal(interrupted.committed, null);
+  assert.deepEqual(interrupted.validators, {});
+  assert.deepEqual(interrupted.health.yield.successfulSamples, []);
+  assert.equal(sourceInitialWindowAnchor(interrupted, "2026-08-08"), Date.parse("2026-08-01"));
+  await commitRetrievalTransaction({ ...transaction, artifactPath: path.join(root, "audit.json"),
+    artifact: { schemaVersion: RETRIEVAL_AUDIT_SCHEMA_VERSION } });
+  await retainInitialRetrievalAnchors(transaction);
+  assert.deepEqual(await loadSourceState(file), state);
 });

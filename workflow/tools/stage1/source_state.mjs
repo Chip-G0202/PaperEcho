@@ -146,6 +146,19 @@ export function sourceInitialWindowAnchor(previous, now) {
   return Number.isFinite(missed) ? Math.max(current - 30 * 86400000, Math.min(current, missed)) : current;
 }
 
+// A crash before the first durable result must not move the next run's
+// starting window. Persist only an incomplete anchor here, never a proposed
+// cursor, HTTP validator or yield sample.
+export async function retainInitialRetrievalAnchors({ stateUpdates = [] } = {}) {
+  for (const { path: file, state } of stateUpdates) {
+    const previous = await loadSourceState(file);
+    if (previous?.committed || previous?.health?.availability?.incompleteSince) continue;
+    const { profile, source, queryHash, adapterVersion, updatedAt: checkedAt } = state;
+    const proposal = { complete: false, failureStage: "stage1_persistence", error: "results_not_committed" };
+    await writeAtomicJson(file, buildSourceState({ previous, profile, source, queryHash, adapterVersion, checkedAt, proposal }));
+  }
+}
+
 export async function commitRetrievalTransaction({ artifactPath, artifact, stateUpdates = [], atomicWriter = writeAtomicJson } = {}) {
   if (artifact?.schemaVersion !== RETRIEVAL_AUDIT_SCHEMA_VERSION) throw new Error("RETRIEVAL_AUDIT_SCHEMA_INVALID");
   await atomicWriter(artifactPath, artifact);

@@ -1,4 +1,4 @@
-import { commitRetrievalTransaction } from "./source_state.mjs";
+import { commitRetrievalTransaction, retainInitialRetrievalAnchors } from "./source_state.mjs";
 import { emitRunProgress, finishRunPhase } from '../lib/control_run_progress.mjs';
 import { writeAtomicJson } from "../lib/atomic_json.mjs";
 import { loadPubMedPmcSearchConfig } from "../lib/literature_config.mjs";
@@ -87,6 +87,7 @@ function parseBooleanFlag(value) {
 export async function runResearchOsPipeline({
   argv = process.argv,
   candidateSource = null,
+  semanticRetryCandidates = [],
   existingItemLookup = null,
   feedbackActionSink = null,
   normalizedFeedbackRows = null,
@@ -381,6 +382,7 @@ export async function runResearchOsPipeline({
     retrieval_health: retrievalHealth,
   };
 
+  if (!radarProfile && retrievalTransaction) await retainInitialRetrievalAnchors(retrievalTransaction);
   report.steps.retrieval_health = retrievalHealth;
   const rawCandidates = [...rss.items, ...db.items, ...openalex.items, ...semanticScholar.items, ...crossref.items, ...europePmc.items, ...arxiv.items];
   const llmRuntime = resolveLlmRuntime();
@@ -395,11 +397,19 @@ export async function runResearchOsPipeline({
   const pendingPreparation = !radarProfile && !zoteroSkipped
     ? await preparePendingPaperReview({ reviewRoot: REVIEW_ROOT, candidates: currentCandidates })
     : null;
-  const dedupeInput = pendingPreparation?.input || currentCandidates;
+  const historicalRetries = zoteroSkipped && !radarProfile
+    ? semanticRetryCandidates.map(paper => ({ ...paper, local_semantic_retry: true })) : [];
+  const dedupeInput = [...(pendingPreparation?.input || currentCandidates), ...historicalRetries];
   emitRunProgress('dedupe', 'running');
   const dedupeStarted = Date.now();
   const dedupeResult = dedupWithDiagnostics(dedupeInput);
   const merged = dedupeResult.items;
+  if (historicalRetries.length) {
+    // Fresh copies win deduplication; within the normal model budget, give
+    // otherwise unseen historical evidence a chance before fresh candidates.
+    merged.sort((a, b) => Number(Boolean(b.local_semantic_retry)) - Number(Boolean(a.local_semantic_retry)));
+    report.steps.local_semantic_recovery = { eligible: historicalRetries.length, selected: merged.filter(item => item.local_semantic_retry).length };
+  }
   if (pendingPreparation) attachPendingPaperReview(merged, pendingPreparation);
   const dedupSummary = buildStage1DedupSummary({
     inputItems: dedupeInput,
@@ -438,7 +448,7 @@ export async function runResearchOsPipeline({
     if (item.pending_review_id) keys.push(`review:${item.pending_review_id}`);
     return new Set(keys.map(key => confirmedByKey.get(key)).filter(entry => entry !== undefined));
   };
-  let triagedAll = merged.map((it) => {
+  let triagedAll = merged.filter(item => !item.local_semantic_retry || !ratingMatches(item).size).map((it) => {
     const scored = classifyItem(it, ratingSnapshot);
     const matches = ratingMatches(it);
     const priorDecision = matches.size === 1 ? [...matches][0] : null;

@@ -11,6 +11,7 @@ import { formatTimingSummary } from "../tools/local/local_timing.mjs";
 import { prepareLocalStage4ExportSource } from "../tools/stage4/export_source_step.mjs";
 import { translateTitlesBatch } from "../tools/lib/title_translation_support.mjs";
 import { createRunRecoveryCoordinator } from '../tools/recovery/run_recovery.mjs';
+import { FeedbackService } from "../tools/lib/control_feedback_service.mjs";
 import { RATING_STANDARD_VERSION } from "../tools/lib/grade_primitives.mjs";
 import { runStage5Notification } from '../tools/stage5/main.mjs';
 
@@ -188,6 +189,50 @@ function fakeStage1(root, observed, { fail = false } = {}) {
 }
 
 const fakeExport = async () => ({ exportAudit: { actual_output_path: "local.xlsx" }, exportManifest: { schemaVersion: 1, outputRoot: ".", artifacts: [] }, terminalExportError: null });
+
+test("Local historical semantic retries are bounded and exclude confirmed, withdrawn and excluded papers", async t => {
+  const root = await tempDir();
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const outputRoot = path.join(root, "out");
+  const input = path.join(root, "input.json");
+  const shared = sharedIndexPath(root);
+  await fs.writeFile(input, JSON.stringify([{ title: "Fresh paper", doi: "10.1234/fresh-only" }]));
+  const repository = await new LocalRepository(outputRoot, { sharedIndexPath: shared }).load();
+  const failed = { rule_grade: "C", semantic_stage_status: "missing", rating_standard_version: RATING_STANDARD_VERSION };
+  const named = (title, extras = {}) => ({ ...failed, title, doi: "10.1234/" + title, ...extras });
+  const withdrawn = named("withdrawn");
+  const confirmed = named("confirmed");
+  const exhausted = named("exhausted", { local_semantic_retry_attempts: 3 });
+  repository.upsertPapers([withdrawn, confirmed, exhausted, named("excluded", { strict_exclusion_rule: "fixture" }),
+    named("disabled", { semantic_stage_status: "disabled" }), named("done", { semantic_stage_status: "completed" }),
+    ...Array.from({ length: 10 }, (_, index) => named("old-" + index))]);
+  await repository.save();
+  const feedback = new FeedbackService({ reviewRoot: path.join(outputRoot, "review_results", "文献评价") });
+  const receipt = await feedback.submit({ kind: "manual_grade", paper: withdrawn, manualGrade: "A", expectedRevision: null, requestId: "rate" });
+  await feedback.submit({ kind: "manual_grade_undo", paper: withdrawn, expectedRevision: receipt.decisionRevision, requestId: "withdraw" });
+  await feedback.submit({ kind: "manual_grade", paper: confirmed, manualGrade: "A", expectedRevision: null, requestId: "confirm" });
+  const stage = fakeStage1(root, []);
+  let retries;
+  const result = await runLocalPipeline({ outputRoot, input, llmMode: "real" }, {
+    sharedIndexPath: shared,
+    generateTitleTranslations: async items => ({ items, failures: [], generated_count: 0 }),
+    runStage1: async args => {
+      const output = await stage(args);
+      retries = args.semanticRetryCandidates;
+      assert.equal(retries.length, 8);
+      assert.ok(retries.every(paper => /^old-/.test(paper.title)));
+      output.triagedAll.push(...retries.map((paper, index) => ({ ...paper, local_semantic_retry: true, semantic_stage_status: index ? "failed" : "disabled" })));
+      return output;
+    },
+    runStage4Export: fakeExport,
+  });
+  assert.equal(result.run_summary.counts.created, 1);
+  const reloaded = await new LocalRepository(outputRoot, { sharedIndexPath: shared }).load();
+  const attempted = reloaded.papers.filter(paper => paper.local_semantic_retry_attempts === 1);
+  assert.equal(attempted.length, 7);
+  assert.equal(reloaded.papers.find(paper => paper.doi === retries[0].doi).semantic_stage_status, "missing");
+  assert.ok(attempted.every(paper => !Object.hasOwn(paper, "local_semantic_retry")));
+});
 
 for (const env of [{ PAPERECHO_EMAIL_ENABLED: 'false' }, { PAPERECHO_NOTIFY_WEEKLY: 'false' }]) test('Local disabled notification completes business and creates no recovery operation', async (t) => {
   const root = await tempDir(); t.after(() => fs.rm(root, { recursive: true, force: true }));

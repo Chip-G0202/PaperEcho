@@ -8,11 +8,14 @@ import { importLocalCandidates } from "./local_import.mjs";
 import { atomicWriteJson, LocalRepository, readFeedbackJsonl } from "./local_repository.mjs";
 import { LocalTiming, formatTimingSummary } from "./local_timing.mjs";
 import { buildExportManifest, buildRunSummary } from "../lib/run_summary.mjs";
-import { buildLocalRuntimeConfig } from "../lib/runtime_config.mjs";
+import { buildLocalRuntimeConfig, buildRuntimeConfig } from "../lib/runtime_config.mjs";
 import { generateLiteratureTitleTranslations } from "../lib/title_translation_generation.mjs";
 import { isManualReviewReachable } from '../stage4/finalize_exports_support.mjs';
 import { resolveStage5Request, runStage5Notification } from "../stage5/main.mjs";
 import { receiptPathFor, recipientHash } from "../stage5/email_receipt.mjs";
+import { getLiteratureIdentityKeys } from "../lib/literature_identity.mjs";
+import { currentPaperFeedback, readCanonicalFeedback } from "../lib/control_feedback_service.mjs";
+import { RATING_STANDARD_VERSION } from "../lib/grade_primitives.mjs";
 import { emailDeliveryPolicy } from '../notification/policy.mjs';
 import { canonicalQueryHash } from "../stage1/source_state.mjs";
 import { createRunRecoveryCoordinator, resumeRunFromLedger, acquireStartupWorkflowLease } from "../recovery/run_recovery.mjs";
@@ -26,6 +29,18 @@ import {
   startRunGroup,
 } from "../lib/runtime_housekeeping.mjs";
 import { activateEphemeralRegistry, EphemeralRegistry, registerEphemeral } from "../lib/ephemeral_registry.mjs";
+
+const SEMANTIC_RECOVERY_LIMIT = 8;
+const SEMANTIC_RECOVERY_ATTEMPTS = 3;
+const RETRYABLE_SEMANTIC = new Set(["failed", "missing", "model_unconfigured", "budget_exhausted"]);
+const ATTEMPTED_SEMANTIC = new Set(["completed", "insufficient", "failed", "missing"]);
+
+function canRetrySemantic(paper) {
+  return paper?.rating_standard_version === RATING_STANDARD_VERSION && RETRYABLE_SEMANTIC.has(paper.semantic_stage_status)
+    && !paper.manual_confirmed_grade && !paper.strict_exclusion_rule && !paper.journal_quality_excluded
+    && paper.integrity_status !== "retraction" && !paper.review_required && !paper.reviewRequired
+    && !paper.semantic_review?.review_required;
+}
 
 const LOCAL_REPO_ROOT = path.resolve(new URL("../../..", import.meta.url).pathname.replace(/^\/(?:([A-Za-z]:))/, "$1"));
 
@@ -176,17 +191,29 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
     }, () => ({ feedback_consumed_count: normalizedFeedbackRows.length }));
     const stage1 = dependencies.runStage1 || (await import(`../stage1/main.mjs?local=${Date.now()}`)).runResearchOsPipeline;
     const previousPapers = new Map(repository.papers.map(paper => [paper.local_id, paper]));
+    const { reviewRoot: ratingRoot } = buildRuntimeConfig();
+    const activeDecisionKeys = async () => new Set(
+      currentPaperFeedback(await readCanonicalFeedback(ratingRoot)).flatMap(entry => entry.decisionRevision || entry.feedback ? entry.keys : [])
+    );
+    const hasManualHistory = (paper, keys) => getLiteratureIdentityKeys(paper).some(key => keys.has(key));
+    let semanticRetryCandidates = [];
+    if (process.env.LLM_MODE === "real" && repository.papers.some(canRetrySemantic)) {
+      const decisions = await activeDecisionKeys();
+      semanticRetryCandidates = repository.papers
+        .filter(paper => canRetrySemantic(paper) && (paper.local_semantic_retry_attempts || 0) < SEMANTIC_RECOVERY_ATTEMPTS
+          && !hasManualHistory(paper, decisions)
+          && getLiteratureIdentityKeys(paper).some(key => !key.startsWith("title:")))
+        .sort((a, b) => String(a.updated_at || "").localeCompare(String(b.updated_at || "")))
+        .slice(0, SEMANTIC_RECOVERY_LIMIT);
+    }
     stage1Result = await timing.run("stage1_pipeline", async () => stage1({
       argv: ["node", "workflow/tools/local/main.mjs", "--no-zotero-write"],
       candidateSource: imported.items.length ? imported.items : null,
+      semanticRetryCandidates,
       existingItemLookup: async (item) => {
         const match = repository.findExisting(item);
         const previous = previousPapers.get(match.local_id);
-        // An imported paper is already stored, but a recoverable semantic
-        // failure must not make the paper ineligible for grading forever.
-        const retry = previous?.rating_standard_version && !previous.manual_confirmed_grade
-          && ["failed", "missing", "disabled", "model_unconfigured"].includes(previous.semantic_stage_status);
-        return retry ? { exists: false } : match;
+        return canRetrySemantic(previous) ? { exists: false } : match;
       },
       normalizedFeedbackRows,
       feedbackSource: repository.feedbackPath,
@@ -208,6 +235,18 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
       zoteroBoundaries: dependencies.zoteroBoundaries || {},
     }), (result) => ({ candidate_count: result.triagedAll?.length || 0, feedback_consumed_count: normalizedFeedbackRows.length }));
     if (!stage1Result?.ok) throw new Error("LOCAL_STAGE1_INCOMPLETE");
+    if (semanticRetryCandidates.length) {
+      const latestDecisions = await activeDecisionKeys();
+      stage1Result.triagedAll = stage1Result.triagedAll.filter(item => {
+        if (!item.local_semantic_retry) return true;
+        if (!ATTEMPTED_SEMANTIC.has(item.semantic_stage_status) || hasManualHistory(item, latestDecisions)) return false;
+        delete item.local_semantic_retry;
+        if (["failed", "missing"].includes(item.semantic_stage_status)) {
+          item.local_semantic_retry_attempts = (item.local_semantic_retry_attempts || 0) + 1;
+        }
+        return true;
+      });
+    }
     const translationTargets = (stage1Result.triagedAll || []).filter((item) => ["A", "B", "C"].includes(String(item.final_grade || item.grade || "").slice(0, 1)) || isManualReviewReachable(item));
     const translationGenerator = dependencies.generateTitleTranslations || generateLiteratureTitleTranslations;
     const generatedTranslations = await timing.run("title_translation", async () => translationGenerator(translationTargets, {

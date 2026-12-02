@@ -16,6 +16,7 @@ export function buildRatingFeedbackEvidence(state) {
     const human = grade(entry.manual_grade);
     const paperId = ratingEvidenceKey(entry.identity);
     return {
+      eligible_for_learning: entry.rating_action === 'set' || Boolean(verified),
       id: `${paperId}:${entry.revision}:${entry.decisionRevision}`,
       paper_id: paperId,
       identity_keys: entry.keys,

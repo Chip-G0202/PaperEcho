@@ -107,10 +107,11 @@ export async function analyzeRatingFeedback({ root, reviewRoot, workflowRules, l
   ]);
   const previous = log.rating_learning || {};
   const completed = previous.completed || {};
-  const pending = rows.filter(row => completed[row.paper_id] !== row.id);
+  const learnable = rows.filter(row => row.eligible_for_learning);
+  const pending = learnable.filter(row => completed[row.paper_id] !== row.id);
   const rulesChanged = previous.fingerprint && previous.fingerprint !== snapshot.fingerprint;
   const byRevision = (a, b) => a.decision_revision - b.decision_revision;
-  const refresh = rulesChanged ? rows.filter(row => completed[row.paper_id] === row.id).sort(byRevision).slice(-HISTORY_LIMIT) : [];
+  const refresh = rulesChanged ? learnable.filter(row => completed[row.paper_id] === row.id).sort(byRevision).slice(-HISTORY_LIMIT) : [];
   const backlog = [...pending].sort(byRevision).concat(refresh);
   const transitions = {};
   for (const row of rows) {
@@ -120,7 +121,7 @@ export async function analyzeRatingFeedback({ root, reviewRoot, workflowRules, l
   const base = { transitions, method:'llm_preference_learning', enabled:config.enabled !== false && config.preference_learning_enabled !== false && runtime.preferenceEnabled !== false,
     ok:false, skipped:true, suggestion_candidates:[], feedback_rows_total:rows.length,
     feedback_rows_used:0, active_with_delta:rows.filter(row => row.delta !== null).length, active_without_delta:rows.filter(row => row.delta === null).length,
-    new_or_revised:pending.length, unchanged:rows.length-pending.length, undo_events:undoCount,
+    new_or_revised:pending.length, unchanged:learnable.length-pending.length, legacy_unversioned:rows.length-learnable.length, undo_events:undoCount,
     rules_changed:Boolean(rulesChanged), rules_fingerprint:snapshot.fingerprint, warnings:[] };
   const skip = reason => ({ ...base, skipped_reason:reason });
   if (!base.enabled) return skip('disabled');
@@ -148,7 +149,7 @@ export async function analyzeRatingFeedback({ root, reviewRoot, workflowRules, l
   const focusLimit = Math.min(NEW_LIMIT, Math.max(1, Number(config.max_feedback_items) || NEW_LIMIT));
   const selected = [];
   const append = (entry, focus) => {
-    const { identity_keys: _keys, ...row } = entry;
+    const { identity_keys: _keys, eligible_for_learning: _eligible, ...row } = entry;
     input.feedback_rows.push(row);
     if (focus) input.focus_ids.push(row.id);
     if (bytes() <= MAX_BYTES) return true;

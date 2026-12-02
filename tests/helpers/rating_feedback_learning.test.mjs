@@ -84,6 +84,24 @@ test('formal request uses current evidence, stable grades and cross-disciplinary
   assert.deepEqual(canonicalFeedbackActionRows(await readCanonicalFeedback(f.root),f.root),[]);
 });
 
+test('a copied unversioned manual grade stays visible without becoming new learning work', async t => {
+  const f = await fixture(t);
+  const legacy = { title: 'Legacy paper', doi: '10.1234/legacy-case', final_grade: 'C' };
+  await f.feedback.submit({ kind:'manual_grade', paper:legacy, manualGrade:'A', requestId:'legacy-v26' });
+  const held = await f.analyze(() => assert.fail('legacy evidence must not trigger a replay'));
+  assert.equal(held.skipped_reason, 'no_new_rating_evidence');
+  assert.equal(held.legacy_unversioned, 1);
+  assert.equal((await f.feedback.current())[0].manual_grade, 'A');
+  const revision = (await f.feedback.current())[0].decisionRevision;
+  await f.submit(legacy, 'B', 'revised-in-v27', revision);
+  const current = await f.analyze(async ({input}) => {
+    assert.equal(input.focus_ids.length, 1);
+    assert.equal(input.feedback_rows[0].human_grade, 'B');
+    return response(input);
+  });
+  assert.equal(current.ok, true);
+});
+
 test('invalid citations and failed models stay retryable; pending suggestions expire on feedback or rule changes', async t => {
   const f=await fixture(t), first=paper(1,'C'), second=paper(2,'A'), contrast=paper(3,'A');
   const a=await f.submit(first,'A','first');
