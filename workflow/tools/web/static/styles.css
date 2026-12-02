@@ -64,7 +64,7 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 @media(max-width:760px){.focused-card{padding:18px}.focused-card h3,.paper-title{font-size:18px}.feedback-actions{grid-template-columns:repeat(2,minmax(0,1fr))}.rule-card .feedback-actions{grid-template-columns:1fr}.settings-section{padding:18px}.grade-evidence{padding:12px;gap:4px}.queue-receipt{padding:10px 12px}.runtime-path-options{grid-template-columns:1fr}.runtime-path-card{min-height:0}.runtime-path-panel,.runtime-shared-panel{padding:16px 0}.completion-actions{display:grid}.completion-actions button{width:100%}}
 .notification-preferences {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 186px), 1fr));
   gap: 8px 16px;
   margin: 0 0 16px;
 }
@@ -581,7 +581,7 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .review-context .meta { margin: 8px 0 0; }
 .review-toolbar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 76px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   gap: 12px;
   margin: 0 0 12px;
@@ -589,13 +589,15 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .workbench-view #content .tertiary-nav:has(+ .review-toolbar) { margin-bottom: 8px; }
 .workbench-view #content .review-toolbar .queue-progress {
   grid-area: 1 / 1;
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height);
   margin: 0;
-  padding-top: 7px;
   font-variant-numeric: tabular-nums;
 }
 .review-toolbar .review-shortcuts { grid-area: 1 / 2; }
 .review-toolbar .review-shortcuts[open] { grid-column: 1 / -1; }
-.review-toolbar .review-shortcuts > summary { min-height: 36px; margin-inline-start: auto; padding-block: 6px; }
+.review-toolbar .review-shortcuts > summary { margin-inline-start: auto; }
 .review-toolbar .review-shortcuts > dl {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
@@ -603,7 +605,7 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
   margin: 6px 0 10px;
 }
 .review-toolbar .review-shortcuts .keyboard-note { margin: 0 0 6px !important; padding: 0; border: 0; }
-.review-shortcuts > summary, .source-help > summary {
+.source-help > summary {
   width: fit-content;
   min-height: 38px;
   padding-block: 8px;
@@ -611,9 +613,54 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
   cursor: pointer;
   color: var(--primary);
 }
+.review-shortcuts { min-width: 0; margin: 0; }
+.review-shortcuts > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  min-height: var(--control-height);
+  padding: 0 8px;
+  border-radius: var(--radius);
+  color: var(--primary);
+  font-weight: 650;
+  cursor: pointer;
+}
+.review-shortcuts > summary:hover { background: var(--surface-subtle); }
+.review-shortcuts > summary::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.review-shortcuts[open] > summary::before { transform: rotate(45deg); }
 .review-shortcuts dl { margin: 4px 0; }
 .review-shortcuts .keyboard-note { margin: 0 0 6px; }
-.rating-shortcuts[open] { flex-basis: 100%; }
+.rating-toolbar {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  align-items: start;
+  gap: 6px 10px;
+  margin: 0 0 12px;
+}
+.rating-toolbar > button { grid-column: 1; }
+.rating-shortcuts { grid-column: 2; }
+.rating-toolbar > button[hidden] + .rating-shortcuts { grid-column: 1 / -1; }
+.rating-toolbar > .rating-sync-status {
+  grid-column: 3;
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height);
+  max-width: min(24vw, 20rem);
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .rating-toolbar { grid-template-columns: max-content minmax(0, 1fr); }
+  .rating-toolbar > .rating-sync-status { grid-column: 1 / -1; min-height: 0; max-width: none; }
+}
 .rating-shortcuts[open] > summary { margin-bottom: 4px; }
 .rating-shortcuts > dl { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; }
 .rating-shortcuts > dl > div { grid-template-columns: auto 1fr; gap: 6px; white-space: nowrap; }

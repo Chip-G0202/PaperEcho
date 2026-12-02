@@ -957,7 +957,7 @@ async function paperReview(focusManual) {
   const workspace = el('section', undefined, 'review-workspace page-content document-column');
   workspace.tabIndex = -1;
   workspace.setAttribute('aria-label', '文献审阅工作区');
-  const toolbar = el('div', undefined, 'page-toolbar actions');
+  const toolbar = el('div', undefined, 'rating-toolbar');
   const status = el('p', '', 'receipt queue-receipt');
   status.setAttribute('role', 'status');
   const list = el('div', undefined, 'document-list');
@@ -1002,7 +1002,7 @@ async function paperReview(focusManual) {
   const batchPath = '/api/feedback/zotero/batch';
   const syncAll = controlButton('同步至 Zotero');
   syncAll.addEventListener('click', () => refreshBatch(true));
-  const batchStatus = el('p', '', 'meta');
+  const batchStatus = el('p', '', 'meta rating-sync-status');
   batchStatus.setAttribute('role', 'status');
   syncAll.hidden = batchStatus.hidden = true;
   let batchEpoch = 0, batchTimer, requestingBatch = false, wasRunning = false;
@@ -1070,9 +1070,10 @@ async function paperReview(focusManual) {
   const shortcuts = keyboardHelp('快捷键', manualGrades.map((grade, i) => [String(i + 1), `评为 ${grade} 级`]),
     '文献卡片内可用主键盘或小键盘数字键。');
   shortcuts.classList.add('rating-shortcuts');
-  toolbar.append(syncAll, batchStatus, shortcuts);
+  toolbar.append(syncAll, shortcuts, batchStatus);
   workspace.append(toolbar, status, list, navigation);
   main.append(workspace);
+  main.querySelector('.loading')?.remove();
 
   function cardFor(item, runId) {
     const card = el('article', undefined, 'focused-card paper-card');

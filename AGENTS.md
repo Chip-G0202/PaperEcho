@@ -49,6 +49,8 @@ Cadence defaults:
 9. **优先解决共同根因。** 复用共享组件、数据契约和样式规范，在公共层处理共性问题。
 10. **保护已有正确行为。** 保留现有功能和安全边界。界面改动须通过必要的回归测试与真实交互验证。
 
+调整工具栏时，目视检查桌面和窄屏的实际渲染，并核对同行控件的对齐及状态切换前后的入口位置。
+
 ## Capability Delegation and Existing Tool Boundary
 
 - Prefer existing capabilities first. If a capability already exists in plugins, skills, MCP servers, existing adapters, CLI/scripts, library functions, or documented workflow contracts, reuse that capability instead of re-implementing it.
