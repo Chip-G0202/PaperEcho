@@ -69,10 +69,10 @@ class Element {
   scrollIntoView() { this.scrollCount = (this.scrollCount || 0) + 1; }
   checkValidity() { return true; }
   get isConnected() { return this.tagName === 'BODY' || this.parentElement?.isConnected === true; }
-  async click() {
+  async click(extra = {}) {
     if (this.disabled) return;
     if (this.tagName === 'INPUT' && this.type === 'checkbox') { this.checked = !this.checked; await this.listeners.change?.({ target: this }); }
-    await this.listeners.click?.({ target: this });
+    await this.listeners.click?.({ target: this, ...extra });
   }
   async press(key) { if (key === ' ' || key === 'Space') await this.click(); }
 }
@@ -85,7 +85,17 @@ function ui({ confirm = () => true } = {}) {
   const context = vm.createContext({ document, Intl, Date, setTimeout, clearTimeout, window: { addEventListener() {} }, fetch: () => new Promise(() => {}), crypto: { randomUUID }, URL, structuredClone, location: { hash: '' }, confirm });
   vm.runInContext(aiCapabilities, context);
   vm.runInContext(script + '\nglobalThis.testing = { appendCredentialEditor, clearCredentialInputs, createReviewQueue, shortcutAction, gradeCounts, completionPlan, showCompletionModal, loadWeekly, loadPendingSummary, loadApplicationBuild, render, home, weekly, paperReview, research, suggestions, settings: (...args) => { page = "settings"; return settings(...args); }, settingGroups, settingViews, parseRoute, setApi: (value) => { api = value; } };', context);
-  return { ...context.testing, main, notice, body, document, location: context.location };
+  return { ...context.testing, main, notice, body, document, location: context.location,
+    setApi: handler => context.testing.setApi(async (url, payload) => {
+      const result = await handler(url, payload);
+      if (!url.startsWith('/api/weekly?') || !url.includes('orderAt=') || Object.hasOwn(result, 'orderAt')) return result;
+      const params = new URL(url, 'http://local').searchParams;
+      const focus = params.get('focus');
+      const index = result.items.findIndex(item => focus === 'manual' ? item.manualReviewPending : !item.manualGrade);
+      return { orderAt: 0, unratedTotal: result.total - result.items.filter(item => item.manualGrade).length,
+        ...(focus && { offset: Number(params.get('offset')), focusPaperId: result.items[index]?.id ?? null }), ...result };
+    }),
+  };
 }
 const papers = (count = 100) => Array.from({ length: count }, (_, i) => ({ id: String(i), title: `English ${i} — ${'long title '.repeat(i === 0 ? 80 : 1)}`, translatedTitle: `中文副标题 ${i}`, authors: ['测试作者'], finalGrade: ['A', 'B', 'C'][i % 3], ruleGrade: 'B', semanticGrade: 'A', needsReview: i === count - 1, manualReviewPending: i === count - 1, reviewReason: i === count - 1 ? '既有等级复审依据' : '', source: 'PubMed', journal: 'Journal', year: '2026', doi: i ? '' : '10.1234/test', pmid: String(1000 + i), zotero: 'not_used_local', feedbackAllowed: true, feedback: null }));
 
@@ -407,7 +417,7 @@ test('Feedback and Manual cards render shared translated venue metadata and esca
     const metadata=getReviewDisplayMetadata({title:'Synthetic <img src=x onerror=alert(1)> paper',translated_title:'统一中文副标题',source_platform:'rss',journal:'AAAS: Science Advances: Table of Contents',publicationTitle:'Science Advances'});
     const item={...papers(1)[0],...metadata,needsReview:section==='manual',manualReviewPending:section==='manual',pendingReview:section==='manual'};
     app.setApi(async()=>({runId:'display-fixture',total:1,items:[item]}));
-    await app.paperReview(true,section);
+    await app.paperReview(section === 'manual');
     assert.match(app.main.textContent,/统一中文副标题/);assert.match(app.main.textContent,/Science Advances · RSS/);
     assert.doesNotMatch(app.main.textContent,/AAAS:|Table of Contents|Latest Results/);
     assert.equal(app.main.querySelector('h3').textContent,item.title);
@@ -468,7 +478,7 @@ test('manual queue scopes history to current items and retains completed results
   const app = ui();
   app.setApi(async (url, payload) => {
     if (url === '/api/pending-summary') return query.pendingSummary();
-    if (!payload) { const params = new URL(url, 'http://local').searchParams; return query.weekly({ offset: Number(params.get('offset') || 0), limit: Number(params.get('limit') || 50), view: params.get('view') ?? 'weekly' }); }
+    if (!payload) { const params = new URL(url, 'http://local').searchParams; return query.weekly({ offset: Number(params.get('offset') || 0), limit: Number(params.get('limit') || 50), view: params.get('view') ?? 'weekly', focus:params.get('focus'), orderAt:params.get('orderAt') }); }
     return feedback.submit({ kind: 'manual_grade', paper: await query.resolvePaper(payload.runId, payload.paperId), ...payload });
   });
   const before = await query.weekly({ limit: 200 });
@@ -478,29 +488,24 @@ test('manual queue scopes history to current items and retains completed results
   assert.equal(before.items.filter((item) => item.manualReviewPending).length, 2);
   assert.equal((await query.pendingSummary()).manual, 2);
   assert.equal((await app.loadPendingSummary()).manual, 2);
-  await app.paperReview();
-  const next = byText(app.main, '下一页');
-  for (let page = 0; page < Math.ceil(before.total / 25) - 1; page++) await next.click();
-  const cards = work(app.main).querySelectorAll('article');
-  const heldCard = title => cards.find(card => card.querySelector('h3').textContent === title);
-  const first = heldCard(held[0].title);
-  const second = heldCard(held[1].title);
-  assert.deepEqual(cards.slice(-2), [first, second]);
-  assert.equal(work(app.main).querySelectorAll('.review-badge').length, 2);
-  await byText(first, 'A').click();
+  await app.paperReview(true);
+  assert.equal(currentTitle(app.main), held[0].title);
+  assert.equal(work(app.main).querySelectorAll('article').length, 1);
   assert.equal(work(app.main).querySelectorAll('.review-badge').length, 1);
+  await byText(app.main, 'A').click();
+  assert.equal(currentTitle(app.main), held[1].title);
   assert.equal((await query.pendingSummary()).manual, 1);
   const remaining = await query.weekly({ limit: 200 });
   assert.equal(remaining.items.find((item) => item.manualReviewPending).id, before.items.at(-1).id);
-  await byText(second, 'D').click();
-  assert.deepEqual(work(app.main).querySelectorAll('article'), cards);
+  await byText(app.main, 'D').click();
+  assert.equal(work(app.main).querySelectorAll('article').length, 1);
   assert.equal((await query.pendingSummary()).manual, 0);
   const rated = await query.weekly({ view: 'rated', limit: 200 });
   assert.ok(rated.items.some(item => item.doi === held[0].doi && item.manualGrade === 'A'));
   assert.ok(rated.items.some(item => item.doi === held[1].doi && item.manualGrade === 'D'));
   app.main.replaceChildren();
   await app.paperReview();
-  assert.equal(work(app.main).querySelectorAll('article').length, 25);
+  assert.equal(work(app.main).querySelectorAll('article').length, 1);
   assert.equal(work(app.main).querySelectorAll('.review-badge').length, 0);
   const completedSummary = await app.loadPendingSummary();
   assert.equal(completedSummary.manual, 0);
@@ -603,64 +608,67 @@ test('Weekly pagination fetches beyond 200; a changed run fails closed', async (
   app.setApi(async (url) => ({ runId: url.includes('offset=0&') ? 'first' : 'changed', total: 1000, items: items.slice(0, 200) }));
   await assert.rejects(app.loadWeekly(), /文献已更新/);
 });
-test('rating pagination appears only when the current review has more than one page', async () => {
-  for (const count of [0, 1, 25, 26]) {
+test('single-paper navigation shows positions and hides inapplicable controls for empty and single queues', async () => {
+  for (const total of [0, 1, 2, 26]) {
     const app = ui();
-    app.setApi(async () => ({ runId:'fixture',total:count,items:papers(Math.min(count,25)) }));
+    app.setApi(async () => ({ runId: 'fixture', total, items: papers(Math.min(25, total)) }));
     await app.paperReview();
-    const pagination = app.main.querySelector('.review-navigation');
-    assert.equal(pagination.hidden, count <= 25, `count=${count}`);
-    if (count === 26) assert.equal(byText(pagination, '下一页').disabled, false);
+    const navigation = app.main.querySelector('.rating-navigation');
+    assert.equal(navigation.hidden, !total);
+    assert.equal(byText(navigation, '下一篇').hidden, total <= 1);
+    assert.equal(app.main.querySelectorAll('article').length, Math.min(total, 1));
+    if (total) assert.match(navigation.textContent, new RegExp(`第 1 / ${total} 篇`));
   }
 });
 
-test('manual entry focuses the returned pending heading; pagination focuses the list only on success', async () => {
+test('a completed queue announces completion on entry and still allows reviewing saved grades', async () => {
   const app = ui();
-  const items = papers(28);
-  const requests = [];
+  const items = papers(2).map(item => ({ ...item, manualGrade:'B', canUndoRating:true }));
+  app.setApi(async () => ({ runId:'fixture', total:2, items, offset:0, focusPaperId:null, orderAt:10, unratedTotal:0 }));
+  await app.paperReview();
+  assert.match(app.document.activeElement.textContent, /本次文献评级已完成/);
+  assert.equal(currentTitle(app.main), items[0].title);
+  await byText(app.main, '下一篇').click();
+  assert.equal(currentTitle(app.main), items[1].title);
+  assert.equal(byText(app.main, 'B').getAttribute('aria-pressed'), 'true');
+});
+
+test('manual entry focuses the pending identity with no extra read; a failed move preserves the card', async () => {
+  const app = ui(), items = papers(26), requests = [];
   let resolvePage;
   let rejectPage;
   app.setApi(async (url) => {
     const params = new URL(url, 'http://local').searchParams;
     requests.push(params);
-    if (params.has('focus')) return { items: items.slice(25), total: 28, offset: 25, focusPaperId: '27' };
+    if (params.has('focus')) return { items: items.slice(25), total: 26, offset: 25, focusPaperId: '25', orderAt: 0, unratedTotal: 26 };
     return new Promise((resolve, reject) => { resolvePage = resolve; rejectPage = reject; });
   });
   await app.paperReview(true);
   assert.equal(requests.length, 1);
   assert.equal(requests[0].get('focus'), 'manual');
-  const list = app.main.querySelector('.document-list');
-  const target = list.querySelectorAll('h3').at(-1);
+  const target = app.main.querySelector('.paper-title');
   assert.equal(app.document.activeElement, target);
   assert.equal(target.parentElement.scrollCount, 1);
-
-  const pagination = app.main.querySelector('.review-navigation');
-  const previous = byText(pagination, '上一页');
-  const old = list.children[0];
+  const previous = byText(app.main, '上一篇');
   previous.focus();
   const failure = previous.click();
   await previous.click();
   assert.equal(requests.length, 2);
-  rejectPage(new Error('offline'));
-  await failure;
-  assert.equal(list.children[0], old);
+  rejectPage(new Error('offline')); await failure;
+  assert.equal(app.main.querySelector('.paper-title'), target);
   assert.equal(previous.disabled, false);
-  assert.equal(list.scrollCount, undefined);
-  assert.match(app.main.textContent, /仍显示当前页/);
-
+  assert.match(app.main.textContent, /无法切换文献/);
   const retry = previous.click();
-  resolvePage({ items: items.slice(0, 25), total: 28 });
+  resolvePage({ items: items.slice(0, 25), total: 26 });
   await retry;
   assert.equal(requests.length, 3);
   assert.equal(requests[2].get('offset'), '0');
   assert.ok(!requests[2].has('focus'));
-  assert.notEqual(list.children[0], old);
-  assert.equal(app.document.activeElement, list);
-  assert.equal(list.scrollCount, 1);
-  assert.equal(previous.disabled, true);
+  assert.equal(currentTitle(app.main), items[24].title);
+  assert.equal(app.document.activeElement, app.main.querySelector('.paper-title'));
 });
 
-test('manual entry can retry a failed lookup and keeps the normal first page when the target is gone', async () => {
+test('manual entry can retry a failed lookup and keeps the first item when the target is gone', async () => {
   const app = ui();
   const items = papers(2).map(item => ({ ...item, manualReviewPending: false }));
   let attempts = 0;
@@ -672,69 +680,65 @@ test('manual entry can retry a failed lookup and keeps the normal first page whe
   await app.paperReview(true);
   await byText(app.main, '重新读取').click();
   assert.equal(attempts, 2);
-  assert.match(app.main.textContent, /当前没有可定位的待人工复核文献/);
-  assert.equal(app.main.querySelectorAll('article').length, 2);
-  assert.equal(app.main.querySelector('.review-navigation').hidden, true);
-  assert.equal(app.main.querySelector('.document-list').scrollCount, undefined);
+  assert.match(app.main.textContent, /当前没有待人工复核文献/);
+  assert.equal(app.main.querySelectorAll('article').length, 1);
+  assert.equal(currentTitle(app.main), items[0].title);
 });
 
-test('unified list requests one page, revises direct grades in place and preserves evidence', async () => {
+test('sequential rating advances across batches, skips rated papers, and preserves edits on return', async () => {
   const app = ui();
-  const items = papers(100);
-  Object.assign(items[0], { finalGrade: 'C', automaticGrade:'C', manualReviewPending:false, reviewReason:'合成判定理由' });
-  Object.assign(items[1], { ruleGrade:'', semanticGrade:'B', automaticGrade:'B', effectiveGrade:'B' });
+  const items = papers(28).map((item, i) => ({ ...item, manualGrade: i < 23 || i === 24 || i === 26 ? 'B' : null, automaticGrade:'C' }));
   const calls = [], pages = [];
   app.setApi(async (url, payload) => {
     if (payload) {
       calls.push(payload);
-      return { saved: true, manualGrade: payload.manualGrade, effectiveGrade: payload.manualGrade,
-        decisionRevision: calls.length, canUndoRating: true, manualReviewPending: false };
+      const result = { saved: true, manualGrade: payload.manualGrade ?? null, decisionRevision: calls.length,
+        canUndoRating: !payload.undo, effectiveGrade: payload.manualGrade ?? 'C' };
+      Object.assign(items.find(paper => paper.id === payload.paperId), result);
+      return result;
     }
     const params = new URL(url, 'http://local').searchParams;
-    pages.push(url);
-    const offset = Number(params.get('offset')), limit = Number(params.get('limit'));
-    return { runId: 'fixture', total: items.length, items: items.slice(offset, offset + limit) };
+    pages.push(params);
+    const offset = Number(params.get('offset'));
+    const focus = params.get('focus');
+    const target = focus ? items.findIndex((item, i) => i >= offset && !item.manualGrade) : -1;
+    const start = target < 0 ? offset : Math.floor(target / 25) * 25;
+    return { runId:'fixture', total:items.length, items:structuredClone(items.slice(start, start+25)),
+      offset:start, focusPaperId:items[target]?.id, orderAt:1, unratedTotal:items.filter(item => !item.manualGrade).length };
   });
   await app.paperReview();
-  assert.deepEqual(pages, ['/api/weekly?view=all&offset=0&limit=25']);
-  assert.equal(work(app.main).querySelectorAll('article').length, 25);
-  const card = work(app.main).querySelector('article'), details = card.querySelector('details');
-  const automatic = () => card.querySelector('.grade-step-final').textContent;
-  assert.equal(card.querySelector('.grade-chain').parentElement, card);
-  assert.match(automatic(), /自动评级.*C/);
-  assert.equal(card.children[0].tagName, 'H3');
-  assert.equal(card.querySelector('.badge'), null);
-  const independent = work(app.main).querySelectorAll('article')[1];
-  assert.match(independent.querySelector('.grade-step-rule').textContent, /规则评级.*未知/);
-  assert.match(independent.querySelector('.grade-step-semantic').textContent, /语义评级.*B/);
-  assert.match(independent.querySelector('.grade-step-final').textContent, /自动评级.*B/);
-  details.open = true;
-  const options = card.querySelector('.feedback-actions');
-  assert.equal(options.className, 'actions feedback-actions');
-  assert.equal(card.children[card.children.indexOf(options) - 1].textContent, '人工评级');
-  assert.deepEqual(options.children.map(choice => choice.textContent), ['A', 'B', 'C', 'D']);
-  assert.equal(options.children.at(-1).className, 'danger');
-  const first = byText(card, 'A');
-  assert.equal(first.getAttribute('aria-pressed'), 'false');
-  first.focus();
-  await first.click();
-  assert.equal(calls[0].expectedRevision, null);
-  assert.equal(calls[0].manualGrade, 'A');
-  assert.equal(work(app.main).querySelector('article'), card);
-  assert.equal(app.document.activeElement, first);
-  assert.equal(details.open, true);
-  assert.equal(first.getAttribute('aria-pressed'), 'true');
-  assert.equal(card.querySelector('.badge'), null);
-  assert.match(automatic(), /自动评级.*C/);
-  assert.match(card.querySelector('.grade-step-manual').textContent, /人工评级.*A/);
-  await byText(card, 'D').click();
-  assert.equal(calls[1].expectedRevision, 1);
-  assert.match(card.querySelector('.grade-step-manual').textContent, /人工评级.*D/);
-  assert.equal(items[0].finalGrade, 'C');
-  assert.equal(pages.length, 1);
-  await byText(app.main, '下一页').click();
-  assert.match(pages[1], /offset=25&limit=25$/);
+  assert.equal(currentTitle(app.main), items[23].title);
+  assert.equal(app.main.querySelectorAll('article').length, 1);
+  const original = app.main.querySelector('article');
+  await byText(original, 'A').click();
   assert.equal(currentTitle(app.main), items[25].title);
+  assert.equal(pages.length, 2);
+  assert.equal(pages[1].get('offset'), '25');
+  assert.equal(pages[1].get('orderAt'), '1');
+  assert.equal(calls[0].paperId, '23');
+  await byText(original, 'A').click();
+  await byText(app.main, 'A').click({ detail: 2 });
+  await key(app.main.querySelector('article'), '1', app.main.querySelector('article'), { repeat:true });
+  assert.equal(calls.length, 1);
+  await byText(app.main, '上一篇').click();
+  assert.equal(currentTitle(app.main), items[24].title);
+  await byText(app.main, '上一篇').click();
+  assert.equal(byText(app.main, 'A').getAttribute('aria-pressed'), 'true');
+  await byText(app.main, '撤销人工评级').click();
+  assert.equal(currentTitle(app.main), items[23].title);
+  assert.match(app.main.querySelector('.grade-step-final').textContent, /C/);
+  assert.equal(calls[1].expectedRevision, 1);
+  await byText(app.main, '下一篇').click();
+  await byText(app.main, '下一篇').click();
+  assert.equal(calls.length, 2);
+  await key(app.main.querySelector('article'), '2');
+  assert.equal(currentTitle(app.main), items[27].title);
+  await byText(app.main, 'D').click();
+  assert.equal(currentTitle(app.main), items[23].title);
+  await byText(app.main, 'A').click();
+  assert.match(app.main.textContent, /本次文献评级已完成/);
+  assert.deepEqual(calls.map(call => call.paperId), ['23', '23', '25', '27', '23']);
+  assert.equal(pages.length, 2);
 });
 
 test('save failure keeps card and selection, blocks concurrent submissions and retries with the same ID', async () => {
@@ -756,6 +760,8 @@ test('save failure keeps card and selection, blocks concurrent submissions and r
   assert.match(app.main.textContent, /保存失败/);
   await byText(app.main, 'B').click();
   assert.equal(calls[1].requestId, calls[0].requestId);
+  assert.equal(currentTitle(app.main), items[1].title);
+  await byText(app.main, '上一篇').click();
   assert.equal(byText(app.main, 'B').getAttribute('aria-pressed'), 'true');
 });
 
@@ -875,7 +881,7 @@ test('rating page offers a single workspace-wide Zotero retry and hides it for L
   assert.equal(byText(local.main, '同步至 Zotero').hidden, true);
 });
 
-test('batch completion refreshes one page of Zotero statuses with one request', async () => {
+test('batch completion refreshes the visible Zotero status with one request', async () => {
   const app = ui();
   const items = papers(25).map(paper => ({ ...paper, decisionRevision:5, zoteroSync:{status:'failed',reason:'timeout'} }));
   const requests = [];
@@ -894,7 +900,7 @@ test('batch completion refreshes one page of Zotero statuses with one request', 
   assert.match(app.main.textContent, /Zotero 同步失败/);
   await byText(app.main, '同步至 Zotero').click();
   assert.equal(requests.length, 1);
-  assert.deepEqual(JSON.parse(JSON.stringify(requests[0])), { action:'statuses',runId:'run',paperIds:items.map(item => item.id) });
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0])), { action:'statuses',runId:'run',paperIds:[items[0].id] });
   assert.doesNotMatch(app.main.textContent, /Zotero 同步失败/);
 });
 
@@ -1539,12 +1545,14 @@ test('feedback has one unfiltered server view and only manual choices appear sel
     return { runId: 'fixture', total: 3, items: [ordinary, manuallyRated, held] };
   });
   await app.paperReview();
-  assert.deepEqual(requests, ['/api/weekly?view=all&offset=0&limit=25']);
+  assert.deepEqual(requests, ['/api/weekly?view=all&offset=0&limit=25&orderAt=latest&focus=unrated']);
   assert.equal(work(app.main).querySelector('select'), null);
-  const cards = work(app.main).querySelectorAll('article');
-  assert.equal(byText(cards[0], 'B').getAttribute('aria-pressed'), 'false');
-  assert.equal(byText(cards[1], 'D').getAttribute('aria-pressed'), 'true');
-  assert.ok(cards[2].querySelector('.review-badge'));
+  assert.equal(work(app.main).querySelectorAll('article').length, 1);
+  assert.equal(byText(app.main, 'B').getAttribute('aria-pressed'), 'false');
+  await byText(app.main, '下一篇').click();
+  assert.equal(byText(app.main, 'D').getAttribute('aria-pressed'), 'true');
+  await byText(app.main, '下一篇').click();
+  assert.ok(work(app.main).querySelector('.review-badge'));
 });
 
 test('C downgrade and drop remain distinct canonical history revisions', async (t) => {
@@ -1977,7 +1985,7 @@ test('RSS configured journals survive collection, Local reload, weekly API and r
         const page=await query.weekly({limit:200});
         return {...page,total:1,items:page.items.filter(item=>item.title===title)};
       });
-      await app.paperReview(true,section);
+      await app.paperReview(section === 'manual');
       const card=app.main.querySelectorAll('article').find(node=>node.querySelector('h3')?.textContent===title);
       assert.ok(card,title); assert.ok(card.textContent.includes(journal)); assert.match(card.textContent,/RSS/);
     }
@@ -2035,7 +2043,7 @@ test('RSS Feed names render through saved history and weekly API without becomin
     const query=new ReviewQueryService({root,context,config,feedback:{current:async()=>[]},rules:{list:async()=>[]}});
     const data=await query.weekly({limit:200}),item=data.items.find(paper=>paper.title===title);assert.ok(item,title);
     const app=ui();app.setApi(async url=>url==='/api/pending-summary'?query.pendingSummary():{...data,total:1,items:[item]});
-    await app.paperReview(true,section);
+    await app.paperReview(section === 'manual');
     const card=app.main.querySelector('article');assert.ok(card,title);
     const meta=card.querySelectorAll('.meta').find(node=>node.textContent.endsWith('RSS')||node.textContent.endsWith('OpenAlex'));
     assert.equal(meta?.textContent,label);return item;

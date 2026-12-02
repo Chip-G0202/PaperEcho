@@ -964,35 +964,41 @@ async function paperReview(focusManual) {
   list.tabIndex = -1;
   list.setAttribute('role', 'region');
   list.setAttribute('aria-label', '文献评级结果');
-  const pagination = el('nav', undefined, 'actions review-navigation');
-  pagination.setAttribute('aria-label', '文献评级分页');
-  pagination.hidden = true;
+  const navigation = el('nav', undefined, 'actions review-navigation rating-navigation');
+  navigation.setAttribute('aria-label', '逐篇文献导航');
   const range = el('span', '', 'literature-range');
-  const pageNumber = el('span');
-  const pageStatus = el('span', '', 'field-error');
-  pageStatus.setAttribute('role', 'status');
-  pageStatus.hidden = true;
-  range.append(pageNumber, pageStatus);
+  const positionLabel = el('span');
+  positionLabel.setAttribute('role', 'status');
+  const navigationError = el('span', '', 'field-error');
+  navigationError.setAttribute('role', 'status');
+  navigationError.hidden = true;
+  range.append(positionLabel, navigationError);
   const state = { busy: false };
   const review = { workspace, queue: state, routeTarget: null };
   activeReview = review;
-  let offset = 0;
   const limit = 25;
+  const batches = new Map();
+  const revision = navigationRevision;
+  const isCurrent = () => revision === navigationRevision && workspace.isConnected;
+  let orderAt = 'latest';
+  let runId;
+  let scopeRunId;
   let total = 0;
-  let shown = 0;
-  const previous = controlButton('上一页');
-  const next = controlButton('下一页');
-  previous.addEventListener('click', () => load(Math.max(0, offset - limit), { trigger: previous }));
-  next.addEventListener('click', () => load(offset + shown, { trigger: next }));
-  const syncPage = () => {
-    pagination.hidden = total <= limit;
-    pageNumber.textContent = `${shown ? offset + 1 : 0}–${offset + shown} / ${total}`;
-    previous.disabled = offset === 0;
-    next.disabled = offset + shown >= total;
-  };
-  pagination.append(previous, range, next);
-  const syncReaders = new Map();
-  let syncRunId;
+  let unratedTotal = 0;
+  let current;
+  let readVisibleSync;
+  const previous = controlButton('上一篇');
+  const next = controlButton('下一篇');
+  previous.addEventListener('click', () => move(-1, previous));
+  next.addEventListener('click', () => move(1, next));
+  function syncNavigation() {
+    navigation.hidden = !current;
+    previous.hidden = next.hidden = total <= 1;
+    previous.disabled = state.busy || !current || current.position === 0;
+    next.disabled = state.busy || !current || current.position >= total - 1;
+    positionLabel.textContent = current ? `第 ${current.position + 1} / ${total} 篇` : '';
+  }
+  navigation.append(previous, range, next);
   const batchPath = '/api/feedback/zotero/batch';
   const syncAll = controlButton('同步至 Zotero');
   syncAll.addEventListener('click', () => refreshBatch(true));
@@ -1001,16 +1007,16 @@ async function paperReview(focusManual) {
   syncAll.hidden = batchStatus.hidden = true;
   let batchEpoch = 0, batchTimer, requestingBatch = false, wasRunning = false;
   async function refreshVisibleSync() {
-    const readers = new Map();
-    for (const [id, snapshot] of syncReaders) {
-      const apply = snapshot();
-      if (apply) readers.set(id, apply);
-    }
-    if (!readers.size) return;
+    const apply = readVisibleSync?.();
+    if (!apply || !current) return;
+    const paperId = current.item.id;
     const epoch = batchEpoch;
     try {
-      const result = await api('/api/feedback/zotero', { action:'statuses', runId:syncRunId, paperIds:[...readers.keys()] });
-      for (const receipt of result.items || []) readers.get(receipt.paperId)?.(receipt);
+      const result = await api('/api/feedback/zotero', { action:'statuses', runId, paperIds:[paperId] });
+      if (epoch === batchEpoch) {
+        const receipt = result.items?.find(item => item.paperId === paperId);
+        if (receipt) apply(receipt);
+      }
     } catch {
       if (epoch === batchEpoch && workspace.isConnected) batchStatus.textContent += ' · 暂时无法刷新文献同步状态。';
     }
@@ -1065,7 +1071,7 @@ async function paperReview(focusManual) {
     '文献卡片内可用主键盘或小键盘数字键。');
   shortcuts.classList.add('rating-shortcuts');
   toolbar.append(syncAll, batchStatus, shortcuts);
-  workspace.append(toolbar, status, list, pagination);
+  workspace.append(toolbar, status, list, navigation);
   main.append(workspace);
 
   function cardFor(item, runId) {
@@ -1117,7 +1123,7 @@ async function paperReview(focusManual) {
       retrySync.disabled = true;
       try {
         const result = await api('/api/feedback/zotero', { action, runId, paperId:item.id });
-        if (syncEpoch !== epoch || item.decisionRevision !== revision) return;
+        if (!card.isConnected || syncEpoch !== epoch || item.decisionRevision !== revision) return;
         if (result.decisionRevision !== revision) {
           syncStatus.textContent = '评级已在其他页面更新，请刷新查看同步结果。';
           syncStatus.hidden = false;
@@ -1151,7 +1157,7 @@ async function paperReview(focusManual) {
       const choice = controlButton(grade);
       choice.dataset.action = grade;
       if (grade === 'D') choice.className = 'danger';
-      choice.addEventListener('click', () => save(grade));
+      choice.addEventListener('click', (event) => { if (!(event.detail > 1)) return save(grade); });
       choice.setAttribute('aria-label', `人工评级 ${grade}`);
       grades.set(grade, choice);
       actions.append(choice);
@@ -1173,8 +1179,10 @@ async function paperReview(focusManual) {
       renderZotero();
     }
     async function save(value) {
-      if (state.busy || value === 'undo' && !item.canUndoRating) return;
+      if (!isCurrent() || !card.isConnected || current?.item !== item || state.busy || value === 'undo' && !item.canUndoRating) return;
       state.busy = true;
+      navigationError.hidden = true;
+      syncNavigation();
       card.setAttribute('aria-busy', 'true');
       for (const choice of [...grades.values(), undo]) choice.setAttribute('aria-disabled', 'true');
       const same = request?.value === value && request.expectedRevision === (item.decisionRevision ?? null);
@@ -1186,22 +1194,28 @@ async function paperReview(focusManual) {
         if (!result.saved) throw new Error('未确认保存，请重试。');
         ++syncEpoch;
         showZoteroSuccess = false;
-        Object.assign(item, { zoteroSync:undefined }, result);
+        applyRating(item, result);
         watchZotero();
         if (result.zoteroSync) void refreshBatch();
         request = null;
         receipt.textContent = value === 'undo' ? '已清除人工评级。' : '人工评级已保存。';
+        sync();
+        if (value !== 'undo' && isCurrent()) {
+          try { await advance(); }
+          catch { showNavigationError('评级已保存，未能打开下一篇。可重试或手动切换。'); }
+        }
       } catch (error) {
         if (error.rating) {
           ++syncEpoch;
           showZoteroSuccess = false;
-          Object.assign(item, { zoteroSync:undefined }, error.rating);
+          applyRating(item, error.rating);
           watchZotero();
           request = null;
           receipt.textContent = '评级已在其他页面更新。已显示最新状态，请重新选择。';
         } else receipt.textContent = error.message;
       } finally {
         state.busy = false;
+        syncNavigation();
         card.setAttribute('aria-busy', 'false');
         for (const choice of [...grades.values(), undo]) choice.removeAttribute('aria-disabled');
         const hadUndoFocus = document.activeElement === undo;
@@ -1216,7 +1230,7 @@ async function paperReview(focusManual) {
       save(grade);
     });
     card.append(badges, chain, details, el('h4', '人工评级'), actions, undoControls, receipt, syncStatus, retrySync);
-    syncReaders.set(item.id, () => {
+    readVisibleSync = () => {
       if (!item.zoteroSync || !card.isConnected) return;
       const epoch = syncEpoch;
       const revision = item.decisionRevision;
@@ -1228,72 +1242,131 @@ async function paperReview(focusManual) {
         renderZotero();
         watchZotero();
       };
-    });
+    };
     sync();
     watchZotero();
-    return card;
+    return { card, refreshZotero };
   }
 
-  async function load(start, { trigger, locateManual = false } = {}) {
-    if (state.busy) return;
-    const revision = navigationRevision;
-    const isCurrent = () => revision === navigationRevision && workspace.isConnected;
-    const restoreFocus = trigger && document.activeElement === trigger;
-    let loaded = false;
-    state.busy = true;
-    previous.disabled = next.disabled = true;
-    list.setAttribute('aria-busy', 'true');
-    pageStatus.hidden = true;
-    status.textContent = '正在读取文献…';
-    try {
-      const query = (position) => api(`/api/weekly?view=all&offset=${position}&limit=${limit}${locateManual ? '&focus=manual' : ''}`);
-      let page = await query(start);
-      if (!isCurrent()) return;
-      if (locateManual) start = page.offset;
-      else if (start && start >= page.total) {
-        start = Math.max(0, Math.floor((page.total - 1) / limit) * limit);
-        page = await query(start);
-      }
-      if (!isCurrent()) return;
-      offset = start;
-      syncReaders.clear();
-      syncRunId = page.runId;
-      syncAll.hidden = !page.zoteroSyncAvailable;
-      const cards = page.items.map(item => cardFor(item, page.runId));
-      list.replaceChildren(...(cards.length ? cards : [el('p', '暂无可评级文献。', 'empty-state')]));
-      if (locateManual) {
-        const index = page.items.findIndex(item => item.id === page.focusPaperId && item.manualReviewPending);
-        review.routeTarget = cards[index]?.querySelector('.paper-title') ?? null;
-        if (review.routeTarget) review.routeTarget.tabIndex = -1;
-      }
-      if (!syncAll.hidden) await refreshBatch();
-      else batchStatus.hidden = true;
-      total = page.total; shown = page.items.length;
-      status.textContent = locateManual && !review.routeTarget ? '当前没有可定位的待人工复核文献。' : '';
-      loaded = true;
-    } catch (error) {
-      if (!isCurrent()) return;
-      if (trigger) {
-        status.textContent = '';
-        pageStatus.hidden = false;
-        pageStatus.textContent = '翻页失败，仍显示当前页。请重试。';
-      } else {
-        list.replaceChildren(button('重新读取', () => load(0, { locateManual })));
-        status.textContent = error.message;
-      }
-    } finally {
-      list.setAttribute('aria-busy', 'false');
-      state.busy = false;
-      syncPage();
+  const batchStart = position => Math.floor(position / limit) * limit;
+  const itemAt = position => batches.get(batchStart(position))?.[position % limit];
+  function showNavigationError(message) {
+    navigationError.textContent = message;
+    navigationError.hidden = false;
+  }
+  function showCompletion() {
+    status.textContent = current && !unratedTotal ? '本次文献评级已完成。' : '';
+  }
+  function applyRating(item, result) {
+    const previousRated = Boolean(item.manualGrade);
+    Object.assign(item, { zoteroSync: undefined }, result);
+    unratedTotal = Math.max(0, unratedTotal + Number(previousRated) - Number(Boolean(item.manualGrade)));
+    showCompletion();
+  }
+  async function getBatch(offset, focus) {
+    const result = await api(`/api/weekly?view=all&offset=${offset}&limit=${limit}&orderAt=${orderAt}${focus ? `&focus=${focus}` : ''}`);
+    if (!isCurrent()) return null;
+    if (orderAt !== 'latest' && (runId !== result.runId || scopeRunId !== result.scopeRunId || total !== result.total || orderAt !== result.orderAt)) {
+      throw new Error('文献范围已更新，请重新打开反馈页。');
     }
-    if (isCurrent()) {
-      if (loaded && trigger) focusReviewResult(list);
-      else if (loaded && locateManual && !main.matches('[aria-busy=true]') && review.routeTarget) focusReviewResult(review.routeTarget);
-      else if (!loaded && restoreFocus && document.activeElement === document.body) trigger.focus({ preventScroll: true });
+    orderAt = result.orderAt;
+    runId = result.runId;
+    scopeRunId = result.scopeRunId;
+    total = result.total;
+    unratedTotal = result.unratedTotal;
+    const start = focus ? result.offset : offset;
+    const cached = batches.get(start);
+    const items = result.items.map((item, index) => {
+      const previous = cached?.[index];
+      if (!previous) return item;
+      if (previous.id !== item.id) throw new Error('文献范围已更新，请重新打开反馈页。');
+      return (previous.decisionRevision ?? 0) > (item.decisionRevision ?? 0) ? previous : item;
+    });
+    batches.set(start, items);
+    const index = focus ? items.findIndex(item => item.id === result.focusPaperId) : 0;
+    return { position: start + Math.max(0, index), found: !focus || index >= 0, canSync: result.zoteroSyncAvailable };
+  }
+  const rendered = new Set();
+  function show(position, { initial = false } = {}) {
+    const item = itemAt(position);
+    if (!item) return;
+    current = { item, position };
+    const { card, refreshZotero } = cardFor(item, runId);
+    const title = card.querySelector('.paper-title');
+    list.replaceChildren(card);
+    if (rendered.has(item.id) && item.zoteroSync && !['pending','syncing'].includes(item.zoteroSync.status)) {
+      void refreshZotero('status');
+    }
+    rendered.add(item.id);
+    syncNavigation();
+    showCompletion();
+    const target = initial && !unratedTotal ? status : title;
+    target.tabIndex = -1;
+    if (initial && main.getAttribute('aria-busy') === 'true') review.routeTarget = target;
+    else focusReviewResult(target);
+  }
+  async function move(direction, trigger) {
+    const position = current.position + direction;
+    if (state.busy || position < 0 || position >= total) return;
+    const restoreFocus = document.activeElement === trigger;
+    state.busy = true;
+    syncNavigation();
+    navigationError.hidden = true;
+    try {
+      if (!itemAt(position)) await getBatch(batchStart(position));
+      if (isCurrent() && itemAt(position)) show(position);
+    } catch (error) {
+      if (isCurrent()) showNavigationError(`无法切换文献。${error.message}`);
+    } finally {
+      state.busy = false;
+      syncNavigation();
+      if (restoreFocus && document.activeElement === document.body) trigger.focus({ preventScroll: true });
     }
   }
-  await load(0, { locateManual: focusManual });
+  async function advance() {
+    if (!unratedTotal) return;
+    // Walk only cached batches. At the first gap let the server locate the next
+    // unrated identity in the pinned order, including skipped earlier papers.
+    for (let step = 1; step < total; step++) {
+      const position = (current.position + step) % total;
+      const item = itemAt(position);
+      if (!item) {
+        const target = await getBatch(position, 'unrated');
+        if (target?.found && isCurrent()) show(target.position);
+        else showCompletion();
+        return;
+      }
+      if (!item.manualGrade) { show(position); return; }
+    }
+  }
+  async function open() {
+    state.busy = true;
+    syncNavigation();
+    status.textContent = '正在读取文献…';
+    try {
+      const first = await getBatch(0, focusManual ? 'manual' : 'unrated');
+      if (!first) return;
+      syncAll.hidden = !first.canSync;
+      if (total) {
+        show(first.position, { initial: true });
+        if (focusManual && !first.found && unratedTotal) status.textContent = '当前没有待人工复核文献。';
+      } else {
+        status.textContent = '';
+        list.replaceChildren(el('p', '暂无可评级文献。', 'empty-state'));
+      }
+      if (!syncAll.hidden) await refreshBatch();
+    } catch (error) {
+      if (!isCurrent()) return;
+      list.replaceChildren(button('重新读取', open));
+      status.textContent = error.message;
+    } finally {
+      state.busy = false;
+      syncNavigation();
+    }
+  }
+  await open();
 }
+
 async function research(showIntro = true) {
   if (showIntro) main.append(pageIntro('研究方向反馈', '告诉 PaperEcho 最近推荐结果哪里与你的研究需求不一致。'));
   const form = el('section', undefined, 'research-form page-content document-column');

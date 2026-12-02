@@ -230,7 +230,7 @@ test('UI renders untrusted content through text nodes and keeps credentials writ
   assert.match(app, /连接测试尚未开放/);
 });
 test('UI feedback and responsive contracts retain fail-closed messaging and accessible state', () => {
-  assert.match(app, /aria-label', '文献评级分页'/);
+  assert.match(app, /aria-label', '逐篇文献导航'/);
   assert.match(app, /此前的接受意向未应用/);
   assert.match(app, /接受成功后立即写入正式规则/);
   assert.match(app, /humanApproval: true/);

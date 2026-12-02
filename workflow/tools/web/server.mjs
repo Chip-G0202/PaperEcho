@@ -113,6 +113,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
           limit: Number(url.searchParams.get('limit') || 50),
           view: url.searchParams.get('view') ?? 'weekly',
           focus: url.searchParams.get('focus'),
+          orderAt: url.searchParams.get('orderAt'),
         }));
         if (decoded === '/api/feedback/zotero/batch') return send(200, await services.zoteroSync?.batchStatus() || { available:false });
         if (decoded === '/api/pending-summary') return send(200, await services.review.pendingSummary());

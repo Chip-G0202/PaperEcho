@@ -280,4 +280,15 @@ export class FeedbackService {
     });
   }
   async current() { return currentPaperFeedback(await readCanonicalFeedback(this.reviewRoot)); }
+  async reviewOrder(at) {
+    const state = await readCanonicalFeedback(this.reviewRoot);
+    const current = currentPaperFeedback(state);
+    const revision = at ?? state.history.length;
+    if (!Number.isInteger(revision) || revision < 0 || revision > state.history.length) throw new Error('REVIEW_ORDER_CHANGED');
+    return {
+      revision,
+      current,
+      ordered: revision === state.history.length ? current : currentPaperFeedback({ history: state.history.slice(0, revision) }),
+    };
+  }
 }

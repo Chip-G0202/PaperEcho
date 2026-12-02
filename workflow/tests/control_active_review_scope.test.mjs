@@ -68,6 +68,9 @@ test('manual focus returns the first live review and its unified page from the s
   assert.equal(first.total, 50);
   assert.equal(first.focusPaperId, first.items[24].id);
   assert.equal(first.items[24].doi, manual[0].doi);
+  const session = await app.query.weekly({ ...focused, orderAt: 'latest' });
+  assert.equal(session.orderAt, 0);
+  assert.equal(session.unratedTotal, 50);
 
   // An intervening decision after the home count shifts the first pending item to the next page.
   await app.feedback.submit({ kind: 'manual_grade', paper: await app.query.resolvePaper(first.runId, first.focusPaperId),
@@ -77,6 +80,15 @@ test('manual focus returns the first live review and its unified page from the s
   assert.equal(second.focusPaperId, second.items[0].id);
   assert.equal(second.items[0].doi, manual[1].doi);
   assert.ok(second.items.every(item => item.manualReviewPending));
+  const continuation = await app.query.weekly({ ...focused, focus: 'unrated', offset: 25, orderAt: session.orderAt });
+  assert.equal(continuation.offset, 25);
+  assert.equal(continuation.focusPaperId, continuation.items[0].id);
+  assert.equal(continuation.items[0].doi, manual[1].doi);
+  assert.equal(continuation.unratedTotal, 49);
+  const back = await app.query.weekly({ view: 'all', limit: 25, orderAt: session.orderAt });
+  assert.equal(back.items[24].id, session.focusPaperId);
+  assert.equal(back.items[24].manualGrade, 'C');
+  assert.equal(back.items[24].manualReviewPending, false);
   const normalEntry = await app.query.weekly({ view: 'all', limit: 25 });
   assert.equal(normalEntry.items[0].doi, normal[0].doi);
   assert.equal(normalEntry.items[24].manualReviewPending, false);

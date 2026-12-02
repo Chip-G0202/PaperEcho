@@ -636,7 +636,14 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
   font-variant-numeric: tabular-nums;
 }
 .review-workspace .literature-range .field-error { display: block; }
-.review-workspace > .document-list, .review-workspace .paper-card { scroll-margin-block-start: 12px; }
+.workbench-view #content .rating-navigation {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: center;
+  text-align: center;
+}
+.rating-navigation > .literature-range { grid-column: 2; grid-row: 1; }
+.rating-navigation > button:last-child { grid-column: 3; grid-row: 1; }
+.review-workspace > .queue-receipt, .review-workspace .paper-card { scroll-margin-block-start: 12px; }
 .literature-pagination { justify-content: flex-end; }
 .workbench-view #content .literature-item .badge {
   min-width: 36px;
