@@ -197,7 +197,7 @@ function taskCard(plan) {
   else if (plan.currentRun?.state === 'running') copy.append(el('p', '运行中', 'plan-state'));
   return card;
 }
-function keyboardHelp(title, rows, note = '在输入框中输入文字时，快捷键会自动暂停。', workspace) {
+function keyboardHelp(title, rows, note = '在输入框中输入文字时，快捷键会自动暂停。') {
   const card = el('details', undefined, 'keyboard-help review-shortcuts');
   card.append(el('summary', title));
   card.addEventListener('keydown', event => {
@@ -208,17 +208,7 @@ function keyboardHelp(title, rows, note = '在输入框中输入文字时，快�
   });
   const list = el('dl');
   for (const [key, description] of rows) { const item = el('div'); const term = el('dt'); term.append(el('kbd', key)); item.append(term, el('dd', description)); list.append(item); }
-  if (workspace) {
-    const panel = el('div', undefined, 'rating-shortcut-panel');
-    panel.append(list, el('p', note, 'keyboard-note'));
-    card.append(panel);
-    workspace.addEventListener('pointerdown', event => {
-      if (card.open && !card.contains(event.target)) card.open = false;
-    });
-    card.addEventListener('focusout', event => {
-      if (!event.relatedTarget || !card.contains(event.relatedTarget)) card.open = false;
-    });
-  } else card.append(list, el('p', note, 'keyboard-note'));
+  card.append(list, el('p', note, 'keyboard-note'));
   return card;
 }
 async function api(url, value, { announce = true } = {}) {
@@ -1057,9 +1047,10 @@ async function paperReview(showIntro = true) {
       if (start) requestingBatch = false;
     }
   }
-  toolbar.append(syncAll, batchStatus);
-  toolbar.classList.add('rating-toolbar');
-  toolbar.append(keyboardHelp('快捷键', manualGrades.map((grade, i) => [String(i + 1), `评为 ${grade} 级`]), '文献卡片内可用主键盘或小键盘数字键。', workspace));
+  const shortcuts = keyboardHelp('快捷键', manualGrades.map((grade, i) => [String(i + 1), `评为 ${grade} 级`]),
+    '文献卡片内可用主键盘或小键盘数字键。');
+  shortcuts.classList.add('rating-shortcuts');
+  toolbar.append(syncAll, batchStatus, shortcuts);
   workspace.append(toolbar, status, list, pagination);
   main.append(workspace);
 

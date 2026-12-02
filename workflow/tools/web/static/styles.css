@@ -613,26 +613,12 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 }
 .review-shortcuts dl { margin: 4px 0; }
 .review-shortcuts .keyboard-note { margin: 0 0 6px; }
-.rating-toolbar { position: relative; }
-.rating-toolbar details[open] > summary { margin-bottom: 0; }
-.rating-shortcut-panel {
-  position: absolute;
-  z-index: 3;
-  inset-block-start: 100%;
-  inset-inline-start: 0;
-  max-width: 100%;
-  padding: 10px 12px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 4px 14px #17392e14;
-}
-.rating-shortcut-panel dl { grid-template-columns: repeat(4, max-content); gap: 6px 12px; margin: 0; }
-.rating-shortcut-panel dl > div { grid-template-columns: auto 1fr; gap: 6px; }
-.rating-shortcut-panel .keyboard-note { margin: 8px 0 0 !important; padding: 0; border: 0; }
-@media (max-width: 760px) {
-  .rating-shortcut-panel dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
+.rating-shortcuts[open] { flex-basis: 100%; }
+.rating-shortcuts[open] > summary { margin-bottom: 4px; }
+.rating-shortcuts > dl { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; }
+.rating-shortcuts > dl > div { grid-template-columns: auto 1fr; gap: 6px; white-space: nowrap; }
+.rating-shortcuts kbd { min-width: 26px; min-height: 26px; font-size: 13px; }
+.rating-shortcuts .keyboard-note { margin: 4px 0 0 !important; padding: 0; border: 0; }
 
 
 .workbench-view #content .literature-toolbar {
