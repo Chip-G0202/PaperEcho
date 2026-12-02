@@ -827,7 +827,7 @@ async function system() {
 }
 async function feedback() {
   main.append(pageIntro({ rating: '文献评级', research: '研究方向反馈', rules: '规则建议' }[feedbackView]));
-  if (feedbackView === 'rating') await paperReview(false);
+  if (feedbackView === 'rating') await paperReview(location.hash === '#feedback/rating/manual');
   else await (feedbackView === 'research' ? research(false) : suggestions(false));
 }
 async function weekly() {
@@ -949,8 +949,11 @@ function reviewToolbar(workspace, shortcuts, note) {
   main.append(toolbar, workspace);
   return progress;
 }
-async function paperReview(showIntro = true) {
-  if (showIntro) main.append(pageIntro('文献评级'));
+function focusReviewResult(target) {
+  target.focus({ preventScroll: true });
+  (target.closest('.paper-card') || target).scrollIntoView({ block: 'start', behavior: 'instant' });
+}
+async function paperReview(focusManual) {
   const workspace = el('section', undefined, 'review-workspace page-content document-column');
   workspace.tabIndex = -1;
   workspace.setAttribute('aria-label', '文献审阅工作区');
@@ -958,21 +961,32 @@ async function paperReview(showIntro = true) {
   const status = el('p', '', 'receipt queue-receipt');
   status.setAttribute('role', 'status');
   const list = el('div', undefined, 'document-list');
+  list.tabIndex = -1;
+  list.setAttribute('role', 'region');
+  list.setAttribute('aria-label', '文献评级结果');
   const pagination = el('nav', undefined, 'actions review-navigation');
   pagination.setAttribute('aria-label', '文献评级分页');
   pagination.hidden = true;
   const range = el('span', '', 'literature-range');
+  const pageNumber = el('span');
+  const pageStatus = el('span', '', 'field-error');
+  pageStatus.setAttribute('role', 'status');
+  pageStatus.hidden = true;
+  range.append(pageNumber, pageStatus);
   const state = { busy: false };
-  activeReview = { workspace, queue: state };
+  const review = { workspace, queue: state, routeTarget: null };
+  activeReview = review;
   let offset = 0;
   const limit = 25;
   let total = 0;
   let shown = 0;
-  const previous = button('上一页', () => load(Math.max(0, offset - limit)));
-  const next = button('下一页', () => load(offset + shown));
+  const previous = controlButton('上一页');
+  const next = controlButton('下一页');
+  previous.addEventListener('click', () => load(Math.max(0, offset - limit), { trigger: previous }));
+  next.addEventListener('click', () => load(offset + shown, { trigger: next }));
   const syncPage = () => {
     pagination.hidden = total <= limit;
-    range.textContent = `${shown ? offset + 1 : 0}–${offset + shown} / ${total}`;
+    pageNumber.textContent = `${shown ? offset + 1 : 0}–${offset + shown} / ${total}`;
     previous.disabled = offset === 0;
     next.disabled = offset + shown >= total;
   };
@@ -1220,38 +1234,65 @@ async function paperReview(showIntro = true) {
     return card;
   }
 
-  async function load(start) {
+  async function load(start, { trigger, locateManual = false } = {}) {
     if (state.busy) return;
+    const revision = navigationRevision;
+    const isCurrent = () => revision === navigationRevision && workspace.isConnected;
+    const restoreFocus = trigger && document.activeElement === trigger;
+    let loaded = false;
     state.busy = true;
     previous.disabled = next.disabled = true;
     list.setAttribute('aria-busy', 'true');
+    pageStatus.hidden = true;
     status.textContent = '正在读取文献…';
     try {
-      const query = (position) => api(`/api/weekly?view=all&offset=${position}&limit=${limit}`);
+      const query = (position) => api(`/api/weekly?view=all&offset=${position}&limit=${limit}${locateManual ? '&focus=manual' : ''}`);
       let page = await query(start);
-      if (start && start >= page.total) {
+      if (!isCurrent()) return;
+      if (locateManual) start = page.offset;
+      else if (start && start >= page.total) {
         start = Math.max(0, Math.floor((page.total - 1) / limit) * limit);
         page = await query(start);
       }
+      if (!isCurrent()) return;
       offset = start;
       syncReaders.clear();
       syncRunId = page.runId;
       syncAll.hidden = !page.zoteroSyncAvailable;
-      list.replaceChildren(...(page.items.length ? page.items.map(item => cardFor(item, page.runId))
-        : [el('p', '暂无可评级文献。', 'empty-state')]));
+      const cards = page.items.map(item => cardFor(item, page.runId));
+      list.replaceChildren(...(cards.length ? cards : [el('p', '暂无可评级文献。', 'empty-state')]));
+      if (locateManual) {
+        const index = page.items.findIndex(item => item.id === page.focusPaperId && item.manualReviewPending);
+        review.routeTarget = cards[index]?.querySelector('.paper-title') ?? null;
+        if (review.routeTarget) review.routeTarget.tabIndex = -1;
+      }
       if (!syncAll.hidden) await refreshBatch();
       else batchStatus.hidden = true;
-      total = page.total; shown = page.items.length; syncPage();
-      status.textContent = '';
+      total = page.total; shown = page.items.length;
+      status.textContent = locateManual && !review.routeTarget ? '当前没有可定位的待人工复核文献。' : '';
+      loaded = true;
     } catch (error) {
-      list.replaceChildren(button('重新读取', () => load(start)));
-      status.textContent = error.message;
+      if (!isCurrent()) return;
+      if (trigger) {
+        status.textContent = '';
+        pageStatus.hidden = false;
+        pageStatus.textContent = '翻页失败，仍显示当前页。请重试。';
+      } else {
+        list.replaceChildren(button('重新读取', () => load(0, { locateManual })));
+        status.textContent = error.message;
+      }
     } finally {
       list.setAttribute('aria-busy', 'false');
       state.busy = false;
+      syncPage();
+    }
+    if (isCurrent()) {
+      if (loaded && trigger) focusReviewResult(list);
+      else if (loaded && locateManual && !main.matches('[aria-busy=true]') && review.routeTarget) focusReviewResult(review.routeTarget);
+      else if (!loaded && restoreFocus && document.activeElement === document.body) trigger.focus({ preventScroll: true });
     }
   }
-  await load(0);
+  await load(0, { locateManual: focusManual });
 }
 async function research(showIntro = true) {
   if (showIntro) main.append(pageIntro('研究方向反馈', '告诉 PaperEcho 最近推荐结果哪里与你的研究需求不一致。'));
@@ -2491,8 +2532,11 @@ async function activateRoute(hash, revision) {
   notice.textContent = ''; setNavigationOpen(false);
   await render();
   if (revision !== navigationRevision) return;
-  window.scrollTo?.(0, 0);
-  (activeReview?.workspace || main).focus({ preventScroll: true });
+  if (activeReview?.routeTarget) focusReviewResult(activeReview.routeTarget);
+  else {
+    window.scrollTo?.(0, 0);
+    (activeReview?.workspace || main).focus({ preventScroll: true });
+  }
   focusSettingTarget();
 }
 const defaultRoutes = { feedback: 'feedback/rating/normal', settings: 'settings/general/databases' };

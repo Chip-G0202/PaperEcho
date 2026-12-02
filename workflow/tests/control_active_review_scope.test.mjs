@@ -50,6 +50,45 @@ test('review projection joins multiple identifiers once and rejects conflicting 
   await assert.rejects(app.query.reviewData(), /FEEDBACK_IDENTITY_AMBIGUOUS/);
 });
 
+test('manual focus returns the first live review and its unified page from the same sorted snapshot', async (t) => {
+  const app = await fixture(t);
+  const focused = { view: 'all', limit: 25, focus: 'manual' };
+  const empty = await app.query.weekly(focused);
+  assert.deepEqual(empty, { runId: null, total: 0, items: [], offset: 0, focusPaperId: null });
+  const normal = Array.from({ length: 24 }, (_, i) => paper(i, false));
+  const manual = Array.from({ length: 26 }, (_, i) => finalEligible(paper(100 + i)));
+  const run = await app.run('focus-current', '2026-10-01T05:00:00Z', [...normal, ...manual],
+    { weekly: true, report: { steps: { med_weekly_synthesis: { completed: true } } } });
+  await app.write(path.join(app.query.pipeline(run), 'desktop_daily_review_source.json'), { triaged: normal });
+  await app.write(path.join(app.query.pipeline(run), 'zotero_writeback_summary.json'),
+    { writeback_items: normal.map((item, i) => ({ ...item, itemKey: `FOCUS${i}` })) });
+
+  const first = await app.query.weekly(focused);
+  assert.equal(first.offset, 0);
+  assert.equal(first.total, 50);
+  assert.equal(first.focusPaperId, first.items[24].id);
+  assert.equal(first.items[24].doi, manual[0].doi);
+
+  // An intervening decision after the home count shifts the first pending item to the next page.
+  await app.feedback.submit({ kind: 'manual_grade', paper: await app.query.resolvePaper(first.runId, first.focusPaperId),
+    manualGrade: 'C', requestId: 'focus-intervening-decision' });
+  const second = await app.query.weekly(focused);
+  assert.equal(second.offset, 25);
+  assert.equal(second.focusPaperId, second.items[0].id);
+  assert.equal(second.items[0].doi, manual[1].doi);
+  assert.ok(second.items.every(item => item.manualReviewPending));
+  const normalEntry = await app.query.weekly({ view: 'all', limit: 25 });
+  assert.equal(normalEntry.items[0].doi, normal[0].doi);
+  assert.equal(normalEntry.items[24].manualReviewPending, false);
+  assert.ok(!Object.hasOwn(normalEntry, 'focusPaperId'));
+
+  await app.run('focus-cleared', '2026-10-02T05:00:00Z', []);
+  const cleared = await app.query.weekly(focused);
+  assert.equal(cleared.offset, 0);
+  assert.equal(cleared.focusPaperId, null);
+  assert.ok(cleared.items.every(item => !item.manualReviewPending));
+});
+
 test('current artifact and shared cache enrich historical Manual metadata without writing history', async (t) => {
   const app=await fixture(t);
   const old={...paper('display-history'),rule_grade:'D',llm_review_grade:'B',grade:'D',final_grade:'D',semantic_stage_status:'completed'};

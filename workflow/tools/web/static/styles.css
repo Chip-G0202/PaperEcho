@@ -635,6 +635,8 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
+.review-workspace .literature-range .field-error { display: block; }
+.review-workspace > .document-list, .review-workspace .paper-card { scroll-margin-block-start: 12px; }
 .literature-pagination { justify-content: flex-end; }
 .workbench-view #content .literature-item .badge {
   min-width: 36px;

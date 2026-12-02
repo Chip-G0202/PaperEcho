@@ -264,17 +264,24 @@ export class ReviewQueryService {
         lifecycle, feedbackAllowed: identityKeys(item).length > 0 && Boolean(lifecycle.reviewScopeBucket) };
     });
   }
-  async weekly({ offset = 0, limit = 50, view = 'weekly' } = {}) {
+  async weekly({ offset = 0, limit = 50, view = 'weekly', focus = null } = {}) {
     if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('PAGINATION_INVALID');
     if (!['weekly', 'all', 'pending', 'rated'].includes(view)) throw new Error('REVIEW_FILTER_INVALID');
+    if (focus !== null && (focus !== 'manual' || view !== 'all')) throw new Error('REVIEW_FILTER_INVALID');
     const capability = this.zoteroRatingApplicable && view === 'all' ? { zoteroSyncAvailable:true } : {};
     const data = await this.reviewData();
-    if (!data) return { runId: null, total: 0, items: [], ...capability };
+    if (!data) return { runId: null, total: 0, items: [], ...capability, ...(focus ? { offset: 0, focusPaperId: null } : {}) };
     const rows = await this.reviewRows(data);
     const selected = view === 'weekly' ? rows : rows
       .filter(({ feedbackAllowed, lifecycle }) => feedbackAllowed &&
         (view === 'all' || (view === 'pending' ? lifecycle.manualReviewPending : lifecycle.manualGrade)))
       .sort((a, b) => Number(a.lifecycle.manualReviewPending) - Number(b.lifecycle.manualReviewPending));
+    let focusPaperId = null;
+    if (focus) {
+      const index = selected.findIndex(({ lifecycle }) => lifecycle.manualReviewPending);
+      offset = index < 0 ? 0 : Math.floor(index / limit) * limit;
+      focusPaperId = selected[index]?.id ?? null;
+    }
     const rawCache = await this.read(path.join(this.researchRoot,'translation_cache.json'));
     const translationCache = new Map(Object.entries(rawCache || {}).filter(([,entry]) => entry?.ok === true).map(([title,entry]) => [normalizeTitleCacheKey(title),entry]));
     let rss;
@@ -295,7 +302,7 @@ export class ReviewQueryService {
         integrity: item.integrity_status || null,
       };
     });
-    return { runId: data.run.runId, total: selected.length, items, ...capability };
+    return { runId: data.run.runId, total: selected.length, items, ...capability, ...(focus ? { offset, focusPaperId } : {}) };
   }
   async resolvePaperRows(runId, ids) {
     const data = await this.reviewData();

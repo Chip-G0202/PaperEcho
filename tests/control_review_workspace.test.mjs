@@ -66,6 +66,7 @@ class Element {
   closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector) || null; }
   remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((node) => node !== this); this.parentElement = null; }
   focus() { this.focused = true; if (this.ownerDocument) this.ownerDocument.activeElement = this; }
+  scrollIntoView() { this.scrollCount = (this.scrollCount || 0) + 1; }
   checkValidity() { return true; }
   get isConnected() { return this.tagName === 'BODY' || this.parentElement?.isConnected === true; }
   async click() {
@@ -611,6 +612,70 @@ test('rating pagination appears only when the current review has more than one p
     assert.equal(pagination.hidden, count <= 25, `count=${count}`);
     if (count === 26) assert.equal(byText(pagination, '下一页').disabled, false);
   }
+});
+
+test('manual entry focuses the returned pending heading; pagination focuses the list only on success', async () => {
+  const app = ui();
+  const items = papers(28);
+  const requests = [];
+  let resolvePage;
+  let rejectPage;
+  app.setApi(async (url) => {
+    const params = new URL(url, 'http://local').searchParams;
+    requests.push(params);
+    if (params.has('focus')) return { items: items.slice(25), total: 28, offset: 25, focusPaperId: '27' };
+    return new Promise((resolve, reject) => { resolvePage = resolve; rejectPage = reject; });
+  });
+  await app.paperReview(true);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].get('focus'), 'manual');
+  const list = app.main.querySelector('.document-list');
+  const target = list.querySelectorAll('h3').at(-1);
+  assert.equal(app.document.activeElement, target);
+  assert.equal(target.parentElement.scrollCount, 1);
+
+  const pagination = app.main.querySelector('.review-navigation');
+  const previous = byText(pagination, '上一页');
+  const old = list.children[0];
+  previous.focus();
+  const failure = previous.click();
+  await previous.click();
+  assert.equal(requests.length, 2);
+  rejectPage(new Error('offline'));
+  await failure;
+  assert.equal(list.children[0], old);
+  assert.equal(previous.disabled, false);
+  assert.equal(list.scrollCount, undefined);
+  assert.match(app.main.textContent, /仍显示当前页/);
+
+  const retry = previous.click();
+  resolvePage({ items: items.slice(0, 25), total: 28 });
+  await retry;
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].get('offset'), '0');
+  assert.ok(!requests[2].has('focus'));
+  assert.notEqual(list.children[0], old);
+  assert.equal(app.document.activeElement, list);
+  assert.equal(list.scrollCount, 1);
+  assert.equal(previous.disabled, true);
+});
+
+test('manual entry can retry a failed lookup and keeps the normal first page when the target is gone', async () => {
+  const app = ui();
+  const items = papers(2).map(item => ({ ...item, manualReviewPending: false }));
+  let attempts = 0;
+  app.setApi(async (url) => {
+    assert.equal(new URL(url, 'http://local').searchParams.get('focus'), 'manual');
+    if (++attempts === 1) throw new Error('offline');
+    return { items, total: 2, offset: 0, focusPaperId: null };
+  });
+  await app.paperReview(true);
+  await byText(app.main, '重新读取').click();
+  assert.equal(attempts, 2);
+  assert.match(app.main.textContent, /当前没有可定位的待人工复核文献/);
+  assert.equal(app.main.querySelectorAll('article').length, 2);
+  assert.equal(app.main.querySelector('.review-navigation').hidden, true);
+  assert.equal(app.main.querySelector('.document-list').scrollCount, undefined);
 });
 
 test('unified list requests one page, revises direct grades in place and preserves evidence', async () => {

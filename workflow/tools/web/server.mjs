@@ -108,7 +108,12 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
         if (decoded === '/api/setup') return send(200, await services.setup.status());
         if (decoded === '/api/schedule-status') return send(200, { ...await services.schedule.status(), registration: await services.automation?.status() || { state: 'unknown' } });
         if (decoded === '/api/status') return send(200, await services.review.status());
-        if (decoded === '/api/weekly') return send(200, await services.review.weekly({ offset: Number(url.searchParams.get('offset') || 0), limit: Number(url.searchParams.get('limit') || 50), view: url.searchParams.get('view') ?? 'weekly' }));
+        if (decoded === '/api/weekly') return send(200, await services.review.weekly({
+          offset: Number(url.searchParams.get('offset') || 0),
+          limit: Number(url.searchParams.get('limit') || 50),
+          view: url.searchParams.get('view') ?? 'weekly',
+          focus: url.searchParams.get('focus'),
+        }));
         if (decoded === '/api/feedback/zotero/batch') return send(200, await services.zoteroSync?.batchStatus() || { available:false });
         if (decoded === '/api/pending-summary') return send(200, await services.review.pendingSummary());
         if (decoded === '/api/settings') return send(200, await services.config.list());

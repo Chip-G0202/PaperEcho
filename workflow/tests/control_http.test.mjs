@@ -234,6 +234,11 @@ test('latest Weekly: zero, 1000 items, long title, Chinese, missing DOI, paginat
   assert.equal((await app.get('/api/weekly?offset=950')).json.items.length, 50);
   assert.equal((await app.get('/api/weekly?offset=1000')).json.items.length, 0);
   assert.equal((await app.get('/api/weekly?limit=1000')).status, 400);
+  const focused = (await app.get('/api/weekly?view=all&limit=25&focus=manual')).json;
+  assert.equal(focused.offset, 0);
+  assert.equal(focused.focusPaperId, null);
+  assert.equal(focused.items.length, 25);
+  assert.equal((await app.get('/api/weekly?focus=manual')).status, 400);
   // The B/B article belongs to feedback despite its historical review flag.
   assert.deepEqual((await app.get('/api/pending-summary')).json, { normal: 1000, manual: 0, rules: 0 });
   const submit = { runId: weekly.runId, paperId: weekly.items[0].id, value: 'highly_relevant', requestId: 'http-feedback' };
