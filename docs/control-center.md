@@ -35,7 +35,7 @@ Shell GUI 验证与发行分开：源码依赖布局尚不能证明 packaged mod
 - **Windows：`PaperEcho.exe`**。GUI 启动器不显示控制台；服务就绪后打开默认浏览器。`PaperEcho.cmd` 仅用于故障排查，此时会显示终端。
 - **macOS：`PaperEcho.app`**。最薄的未签名应用包装，不含运行环境或用户数据；保留整个项目目录，不能单独搬走 `.app`。Git 中启动脚本为 executable、LF 换行。当前已检查 bundle/脚本契约，但尚未在 macOS Finder 实机验证；如果系统不能运行该包装，可双击 `PaperEcho.command` 诊断备用入口，此时仍会出现 Terminal，不能称为无终端启动。
 
-前置条件仍为 Node.js 18+ 与已安装的项目依赖。启动器不会下载、安装或升级运行环境。Windows 使用系统 PATH 中的 `node.exe`；macOS 检查 PATH 及标准 Homebrew/Node 安装位置。仅在终端初始化的版本管理器可能需要另行配置 GUI 可见的 Node 路径。
+前置条件仍为 Node.js 24/26 LTS 与已安装的项目依赖。启动器不会下载、安装或升级运行环境。Windows 使用系统 PATH 中的 `node.exe`；macOS 检查 PATH 及标准 Homebrew/Node 安装位置。仅在终端初始化的版本管理器可能需要另行配置 GUI 可见的 Node 路径。
 
 服务默认只监听 <http://127.0.0.1:8765>。共享 `workflow/tools/web/launcher.mjs` 调用原 server/bootstrap 与正式 Runner/runtime loader，不维护另一套路径配置。它检查产品、协议和不含原始路径的工作区指纹；同一实例就绪则直接打开，不重复启动。其他程序或另一工作区占用端口时明确报错，不强杀、不换端口。首次启动最多等待约 15 秒就绪，再调用系统默认浏览器。
 

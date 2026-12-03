@@ -21,7 +21,7 @@ async function execute(file, args) {
   });
 }
 export async function showError(code) {
-  const message = codes[code] || '工作台启动失败。请确认已安装 PaperEcho，或源码环境具备 Node.js 18+ 与项目依赖。';
+  const message = codes[code] || '工作台启动失败。请确认已安装 PaperEcho，或源码环境具备 Node.js 24/26 LTS 与项目依赖。';
   if(process.platform==='darwin') await execute('/usr/bin/osascript',['-e','on run argv\ndisplay alert "PaperEcho 浏览器工作台" message (item 1 of argv) giving up after 10\nend run',message]);
   else if(process.platform==='win32') await execute(path.join(process.env.SystemRoot||'C:\\Windows','System32/wscript.exe'),[path.join(here,'Workbench-Error.vbs'),code]);
 }

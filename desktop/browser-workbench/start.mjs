@@ -27,8 +27,9 @@ export async function browserEnvironment({ applicationRoot, env = process.env } 
   return next;
 }
 export async function startBrowserWorkbench({ applicationRoot, env = process.env, port = 8765, openBrowser = false, openBrowserImpl, statusOnly = false } = {}) {
-  if (Number(process.versions.node.split('.')[0]) < 18) throw new Error('NODE_18_REQUIRED');
   const { root, modules } = locations(applicationRoot, env);
+  const { isSupportedNodeVersion } = await load(modules, 'workflow/tools/lib/node_runtime_support.mjs');
+  if (!isSupportedNodeVersion()) throw new Error('RUNTIME_REQUIRED');
   const runtimeEnv = await browserEnvironment({ applicationRoot: root, env });
   // The existing dotenv module resolves its default path before checking skip.
   // Bind only the selected bootstrap paths during first import, never user secrets.
@@ -111,7 +112,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
       if (/^[A-Z][A-Z0-9_]{1,80}$/.test(diagnostic || '')) console.error(`错误代码：${diagnostic}`);
       const messages = { WORKBENCH_RESTART_REQUIRED: '此工作区的配置已改变，请从原入口停止现有服务后重开。',
         PORT_OCCUPIED: '候选端口被无法确认的程序占用，请检查端口占用后重试。' };
-      console.error(messages[diagnostic] || '工作台启动失败。请确认 PaperEcho 已安装，或源码环境具备 Node.js 18+ 与项目依赖。');
+      console.error(messages[diagnostic] || '工作台启动失败。请确认 PaperEcho 已安装，或源码环境具备 Node.js 24/26 LTS 与项目依赖。');
     }
     process.exitCode = 1;
   });

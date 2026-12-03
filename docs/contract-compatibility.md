@@ -4,7 +4,7 @@
 
 ## 运行时要求
 
-- **Node.js** >= 18.0.0
+- Node.js 24/26 LTS
 - **PowerShell 7 (pwsh)** >= 7.0.0
 
 ## 平台特定规则

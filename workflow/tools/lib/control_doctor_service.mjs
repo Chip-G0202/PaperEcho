@@ -1,3 +1,4 @@
+import { isSupportedNodeVersion } from "./node_runtime_support.mjs";
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
@@ -97,7 +98,7 @@ export class DoctorService {
         } catch { add(`runtime.${name}`, 'FAIL', `${{ application: '程序', data: '用户数据', cache: '缓存' }[name]}目录不存在或无法访问`, '检查目录位置和当前用户权限；Doctor 不创建目录或修改权限。', true); }
       }, true);
     }
-    add('runtime.node', Number(process.versions.node.split('.')[0]) >= 18 ? 'PASS' : 'FAIL', process.versions.electron ? '当前使用 Electron 内置 Node 运行时' : '当前使用 Node 运行时', '需要 Node >= 18；打包版不要求 PATH 中存在系统 Node。', true);
+    add('runtime.node', isSupportedNodeVersion() ? 'PASS' : 'FAIL', process.versions.electron ? '当前使用 Electron 内置 Node 运行时' : '当前使用 Node 运行时', '需要 Node.js 24 或 26 LTS；打包版不要求 PATH 中存在系统 Node。', true);
     add('runtime.platform', process.platform === 'darwin' ? 'UNKNOWN' : process.platform === 'win32' ? 'PASS' : 'UNKNOWN', process.platform === 'win32' ? '当前为 Windows 运行时' : '此平台尚未完成发行验收', '平台发行验收与本次本地健康检查分别记录。');
     await inspect('runtime.resources', async () => {
       if (!paths) { add('runtime.resources', 'UNKNOWN', '资源根尚未确定', '先检查目录边界。', true); return; }
@@ -129,7 +130,7 @@ export class DoctorService {
         report.featureMissing.length + report.optionalMissing.length ? '部分可选服务未配置，不阻止主要工作流' : '可选服务本地配置齐全', '需要相应功能时在设置中补充；不会连接服务验证密钥。');
       for (const item of report.requiredMissing) {
         // Names are owned by preflight, never supplied by configuration or a provider.
-        const names = new Set(['local.input', 'local.outputRoot', 'readable Local input', 'supported Local input', 'safe Local output root', 'writable Local output root', 'readable Local feedback JSONL', 'Zotero Desktop', 'Zotero Desktop CLI bridge', 'ZOTERO_API_KEY', 'ZOTERO_USER_ID', 'production entry', 'Node.js >= 18']);
+        const names = new Set(['local.input', 'local.outputRoot', 'readable Local input', 'supported Local input', 'safe Local output root', 'writable Local output root', 'readable Local feedback JSONL', 'Zotero Desktop', 'Zotero Desktop CLI bridge', 'ZOTERO_API_KEY', 'ZOTERO_USER_ID', 'production entry', 'Node.js 24/26 LTS']);
         if (names.has(item.name)) add(`preflight.missing.${item.name.replace(/[^A-Za-z0-9]/g, '_')}`, 'FAIL', `缺少或无效：${item.name}`, '在设置中检查此项。', true);
       }
     }, true);

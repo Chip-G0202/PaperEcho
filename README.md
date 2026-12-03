@@ -151,7 +151,7 @@ Desktop、Web、Local 三条路径和 XLSX / DOCX 兼容入口继续保留。概
 
 ### 1. 准备环境
 
-安装 Node.js >= 18、npm 和 PowerShell 7 (`pwsh`)。如果选择 Desktop 路径，还需要 Zotero Desktop；如果选择 Web 路径，需要 Zotero API key；Local 路径无需 Zotero。
+源码及 CLI 支持 Node.js 26 LTS（推荐）和 24 LTS，需 npm 与 PowerShell 7 (`pwsh`)。打包版 Electron 使用内置 Node.js 24。如果选择 Desktop 路径，还需要 Zotero Desktop；如果选择 Web 路径，需要 Zotero API key；Local 路径无需 Zotero。
 
 ### 2. 下载并安装依赖
 
@@ -414,7 +414,7 @@ The browser workbench uses a separate launcher folder. See the [browser workbenc
 
 For source use:
 
-1. Install Node.js 18+, npm, and PowerShell 7+. Desktop also requires Zotero Desktop; Web requires a Zotero API key; Local requires no Zotero installation.
+1. For source and CLI use, install Node.js 26 LTS (recommended) or 24 LTS, npm, and PowerShell 7+. Packaged Electron uses its bundled Node.js 24. Desktop also requires Zotero Desktop; Web requires a Zotero API key; Local requires no Zotero installation.
 2. Get the v2.6 source with `git clone --branch v2.6 https://github.com/Chip-G0202/PaperEcho.git`, enter the repository, and run `npm install`.
 3. Copy `config/paperecho.config.example.json` to `config/paperecho.config.json` and `.env.example` to `.env`, then run `node workflow/tools/maintenance/migrate_application_config.mjs --root .` to upgrade the compatibility template. Use Settings or the main configuration file to choose a runtime path, literature sources, models, and notification channels. Keep credentials in Credentials, the local `.env`, or an external environment; keep long-term screening standards in `screening_standards.md`. Installed desktop applications use their selected workspace data directory; do not overwrite that configuration with source-tree files.
 4. In the desktop workbench, configure Desktop or Web and use “Run now” from Overview. For Codex use, choose `$paperecho-zotero-desktop`, `$paperecho-zotero-web`, or `$paperecho-local`. Source users can also run the selected launcher with `--check`, then change it to `--run` after the check passes.

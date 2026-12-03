@@ -11,6 +11,6 @@ if [[ -x "$runtime" && "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier'
 elif command -v node >/dev/null 2>&1; then
   exec node "$folder/quiet-workbench.mjs" "$@"
 else
-  /usr/bin/osascript -e 'display alert "PaperEcho 浏览器工作台" message "请先安装 PaperEcho，或配置 Node.js 18+ 与项目依赖。" giving up after 10' >/dev/null
+  /usr/bin/osascript -e 'display alert "PaperEcho 浏览器工作台" message "请先安装 PaperEcho，或配置 Node.js 24/26 LTS 与项目依赖。" giving up after 10' >/dev/null
   exit 1
 fi

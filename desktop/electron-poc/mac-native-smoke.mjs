@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { isSupportedNodeVersion } from '../../workflow/tools/lib/node_runtime_support.mjs';
 
 export async function nativeSmoke(bundle, parent, { execute = spawnSync, platform = process.platform, electronVersion } = {}) {
   if (platform !== 'darwin') throw new Error('MACOS_NATIVE_SMOKE_REQUIRED');
@@ -39,7 +40,7 @@ export async function nativeSmoke(bundle, parent, { execute = spawnSync, platfor
     const runtime = JSON.parse(command('runtime', executable, ['-e', probe], { ELECTRON_RUN_AS_NODE: '1' }));
     assert.equal(runtime.arch, 'arm64'); assert.ok(runtime.electron);
     if (electronVersion) assert.equal(runtime.electron, electronVersion);
-    assert.ok(Number(runtime.node?.split('.')[0]) >= 18);
+    assert.ok(runtime.node && isSupportedNodeVersion(runtime.node));
     assert.deepEqual(runtime.dependencies, Object.keys(metadata.dependencies).sort());
     report.runtime.versions = runtime;
     // Native app entry, not system Node or a direct import of the Runner.

@@ -1,3 +1,4 @@
+import { isSupportedNodeVersion } from "../lib/node_runtime_support.mjs";
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -8,7 +9,7 @@ import { startControlCenter, resolveControlCenterStartup, controlCenterInstance,
 
 const launcherPath = fileURLToPath(import.meta.url);
 export const LAUNCH_ERRORS = {
-  RUNTIME_REQUIRED: [2, '未检测到所需运行环境。请安装或配置 Node.js 18 及以上版本；启动器不会自动安装运行环境。'],
+  RUNTIME_REQUIRED: [2, '未检测到所需运行环境。请安装或配置 Node.js 24 或 26 LTS；启动器不会自动安装运行环境。'],
   PORT_OCCUPIED: [3, 'Control Center 候选端口已被未知或无法验证的程序占用，或安全候选已用尽。请使用诊断入口检查；启动器不会强杀已有进程。'],
   READY_TIMEOUT: [4, 'Control Center 未在规定时间内就绪。请使用诊断入口检查运行环境和配置。'],
   START_FAILED: [5, 'Control Center 无法启动。请检查项目配置、Node.js 版本与依赖；原数据未修改。'],
@@ -102,7 +103,7 @@ export async function openDefaultBrowser(url, { spawnImpl = spawn, platform = pr
   });
 }
 export async function launchControlCenter({ root = CONTROL_CENTER_ROOT, env = process.env, argv = [], port = CONTROL_CENTER_PORT, stop = false, resolveStartup = resolveControlCenterStartup, spawnImpl = spawn, openBrowser = openDefaultBrowser, probe, timeoutMs = 15000 } = {}) {
-  if (Number(process.versions.node.split('.')[0]) < 18) throw new Error('RUNTIME_REQUIRED');
+  if (!isSupportedNodeVersion()) throw new Error('RUNTIME_REQUIRED');
   const startup = await resolveStartup({ root, env, argv });
   const instance = controlCenterInstance(startup.root, startup.context);
   const workspace = controlCenterWorkspace(startup.root, startup.context);

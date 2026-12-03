@@ -9,7 +9,7 @@
 
 ## 真实 HTML 工作台
 
-`npm run workbench` 启动真实本地服务，在浏览器打开输出的 `http://127.0.0.1:8765`；返回终端按 Ctrl+C 停止，关闭浏览器窗口不会停止服务。需 Node.js >=18 和项目已有依赖；这是源码运行入口，本轮没有制作包含运行时的免安装分发包。
+`npm run workbench` 启动真实本地服务，在浏览器打开输出的 `http://127.0.0.1:8765`；返回终端按 Ctrl+C 停止，关闭浏览器窗口不会停止服务。需 Node.js 24/26 LTS 和项目已有依赖；这是源码运行入口，本轮没有制作包含运行时的免安装分发包。
 Mac 可使用 `desktop/browser-workbench/Start-Workbench.command`，Windows 可使用同目录 `Start-Workbench.cmd`（需要 PowerShell 7 Core）；不修改执行策略，不自动安装依赖。
 默认使用与安装版一致的 Installed/default 工作空间。自定义数据目录时用 `npm run workbench -- --user-data-root <绝对路径>`；Windows 脚本可传 `-UserDataRoot <绝对路径>`，须与桌面版选择同一目录。Windows 复用已有受保护的启动位置记录；不要把 Portable 工作空间误当 Installed/default。
 同一工作空间的配置格式、SecretService、锁和原子保存均与桌面版共用，无 localStorage 数据副本。切换前关闭桌面版或当前服务；端口已占用时不会接管其他实例。已有源码目录含旧数据时保留原有边界阻断，须显式指定正确的用户数据目录。

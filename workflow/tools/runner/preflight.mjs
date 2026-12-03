@@ -1,3 +1,4 @@
+import { isSupportedNodeVersion } from "../lib/node_runtime_support.mjs";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -173,7 +174,7 @@ export async function runPreflight(options, dependencies = {}) {
   const entry = path.resolve(entries[options.mode]);
   const radarProfile = options.profile === "radar";
 
-  if (Number(process.versions.node.split(".")[0]) < 18) requiredMissing.push(missing("Node.js >= 18", "运行 PaperEcho", "安装受支持的 Node.js", "dependency"));
+  if (!isSupportedNodeVersion()) requiredMissing.push(missing("Node.js 24/26 LTS", "运行 PaperEcho", "安装受支持的 Node.js", "dependency"));
   if (!existsSync(entry)) requiredMissing.push(missing("production entry", "启动当前路径", `恢复 ${safePath(entry, repoRoot)}`, "dependency"));
   else readiness.push({ name: "production_entry", status: "ready" });
 

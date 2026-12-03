@@ -96,7 +96,7 @@ Cadence defaults:
 
 ## Reproducibility Baseline
 
-- Required runtime: **Node.js >= 18.0.0** and **PowerShell 7 (pwsh) >= 7.0.0**.
+- Required runtime: **Node.js 24/26 LTS** and **PowerShell 7 (pwsh) >= 7.0.0**.
 - This repository has committed `package.json` and `package-lock.json`; run `npm install` in a fresh environment before workflow execution.
 - Repository launchers and checks run with the Node binary, for example `node skills/paperecho-zotero-desktop/scripts/run.mjs --check` or `node --test workflow/tests/*.test.mjs`.
 - If local tests are runnable, the narrow default verification command is `node --test workflow/tests/*.test.mjs`.

@@ -73,7 +73,7 @@ cp .env.example .env
 ### 前置要求
 
 - **Shell**：PowerShell 7+（`pwsh`），不支持 Windows PowerShell 5.1
-- **Node.js**：>= 18.0.0，从 [nodejs.org](https://nodejs.org) 安装
+- Node.js 24/26 LTS，从 [nodejs.org](https://nodejs.org) 安装
 - **路径注意**：仓库路径包含空格（`Zotero MCP`），命令中需用引号包裹
 
 ### 验证步骤
@@ -125,7 +125,7 @@ node workflow/tools/maintenance/cleanup_runs.mjs --json
 ### 前置要求
 
 - **Shell**：zsh 或 bash
-- **Node.js**：>= 18.0.0，推荐用 `nvm` 或 Homebrew 安装
+- Node.js 24/26 LTS，推荐用 `nvm` 或 Homebrew 安装
 - **Zotero Desktop**：默认路径 `/Applications/Zotero.app`
 
 ### 验证步骤
