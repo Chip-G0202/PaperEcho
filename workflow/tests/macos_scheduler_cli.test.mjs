@@ -74,7 +74,7 @@ test('only safe lifecycle result fields reach CLI; default startup has no implic
   const result = await cli(['--schedule-register'], report(), async operation => ({ status: 'loaded', operation, taskId: spec.taskId, secret: 'private-token', args: ['private-token'], pid: 123, lastExit: -15 }));
   assert.doesNotMatch(result.output, /private-token|secret|args/); assert.equal(result.value.pid, 123); assert.equal(result.value.lastExit, -15);
   assert.deepEqual(schedulerCommands.filter(command => /register|query|update|delete/.test(command)), ['--schedule-register', '--schedule-query', '--schedule-update', '--schedule-delete']);
-  for (const file of ['../../desktop/electron-poc/main.mjs', '../../desktop/electron-poc/runtime.mjs']) {
+  for (const file of ['../../desktop/electron/main.mjs', '../../desktop/electron/runtime.mjs']) {
     const source = await fs.readFile(new URL(file, import.meta.url), 'utf8');
     assert.doesNotMatch(source, /new MacLaunchAgent|manageOsSchedule\(/);
   }

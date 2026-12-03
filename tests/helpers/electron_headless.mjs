@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import ExcelJS from 'exceljs';
 import { XMLParser } from 'fast-xml-parser';
 import nodemailer from 'nodemailer';
-import { sandboxWorkspace, sandboxBase, repo } from '../../desktop/electron-poc/shell.mjs';
+import { sandboxWorkspace, sandboxBase, repo } from '../../desktop/electron/shell.mjs';
 process.env.PAPERECHO_SKIP_DOTENV = '1';
 assert.equal(process.env.PATH, ''); assert.ok(process.versions.electron);
 const root = await sandboxWorkspace(path.join(sandboxBase, 'headless'));

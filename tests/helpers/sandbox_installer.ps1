@@ -466,7 +466,7 @@ try {
     $stage = 'install'
     $installed = Run $msiexec ('/i "' + $msi + '" /qn /norestart')
     Require ($installed.code -eq 0 -and $installer.ProductState($product) -eq 5) 'INSTALL_FAILED'
-    $exe = Join-Path $app 'PaperEcho.exe'; $core = Join-Path $app 'resources\core'; $headless = Join-Path $core 'desktop\electron-poc\headless.mjs'
+    $exe = Join-Path $app 'PaperEcho.exe'; $core = Join-Path $app 'resources\core'; $headless = Join-Path $core 'desktop\electron\headless.mjs'
     Require ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -eq '2.6.0') 'INSTALLED_VERSION_INVALID'
     foreach ($entry in $manifest.payload) {
         Require ((Get-FileHash -LiteralPath (Join-Path $app $entry.path) -Algorithm SHA256).Hash -ieq $entry.sha256) 'INSTALLED_PAYLOAD_HASH_INVALID'

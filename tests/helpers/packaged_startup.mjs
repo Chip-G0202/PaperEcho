@@ -13,7 +13,7 @@ const load = (core, file) => import(pathToFileURL(path.join(core, file)).href);
 if (['--crash', '--recover'].includes(mode)) {
   const core = process.argv[3];
   assert.equal(process.versions.electron, '44.7.2'); assert.equal(process.type, undefined); assert.equal(process.env.PATH, '');
-  const { preparePackagedRuntime } = await load(core, 'desktop/electron-poc/runtime.mjs');
+  const { preparePackagedRuntime } = await load(core, 'desktop/electron/runtime.mjs');
   const paths = preparePackagedRuntime({ readOnly: true }); assert.equal(path.resolve(paths.resourceRoot), path.resolve(core));
   const runRoot = path.join(paths.userDataRoot, 'local/runs'), runId = process.argv[4];
   const { acquireWorkflowLease, releaseRunLease } = await load(core, 'workflow/tools/recovery/operation_ledger.mjs');
@@ -85,7 +85,7 @@ if (['--crash', '--recover'].includes(mode)) {
     const exe = path.join(app, 'PaperEcho.exe'), core = path.join(app, 'resources/core');
     const temp = path.join(layout === 'portable' ? app : data, '.cache/tmp'); await fs.mkdir(temp, { recursive: true });
     const env = { ...safeEnv, TEMP: temp, TMP: temp, ELECTRON_RUN_AS_NODE: '1', PAPERECHO_LAYOUT: layout, PAPERECHO_DATA_ROOT: data };
-    const headless = path.join(core, 'desktop/electron-poc/headless.mjs');
+    const headless = path.join(core, 'desktop/electron/headless.mjs');
     const cold = await run(exe, [headless, '--check'], env); assert.equal(cold.code, 0, 'COLD_HEADLESS_CHECK');
     if (mode === '--cold-only') {
       await fs.writeFile(path.join(data, '.startup-cold-smoke-fixture'), 'dummy-only');

@@ -32,7 +32,7 @@ MSI 安装前拒绝的已验证范围：保留 UpgradeCode，FindRelatedProducts
 
 ```powershell
 $env:PWSH_PATH = Join-Path $PSHOME 'pwsh.exe'
-node desktop/electron-poc/installer-win.mjs
+node desktop/electron/installer-win.mjs
 node --test tests/helpers/installer.test.mjs tests/helpers/sandbox_lab.test.mjs
 ```
 
@@ -44,13 +44,13 @@ node --test tests/helpers/installer.test.mjs tests/helpers/sandbox_lab.test.mjs
 
 ## Phase 11 离线发行准备
 
-现有 Electron Packager 是唯一 builder。`npm run package:win --prefix desktop/electron-poc` 在 fuses 修改和 ASAR 校验后生成 `release-manifest.json`（schema v1）：真实 UTC 构建时间、应用版本、输入 Git commit/dirty、Windows x64/unpacked、Electron/Packager/fuses 版本、构建 package 版本、入口、Runtime Root owner、源文件/production module 清单，以及每个产物文件的字节数和 SHA256。应用版本 2.6.0 与私有构建工程版本 0.0.0 分别记录。manifest 不自哈希；artifactId 是除 artifactId 外清单内容的 SHA256。清单及普通 SHA256 都不证明发行者身份；源码 dirty 的产物只能供测试，commit 本身不能追溯证明未提交输入。
+现有 Electron Packager 是唯一 builder。`npm run package:win --prefix desktop/electron` 在 fuses 修改和 ASAR 校验后生成 `release-manifest.json`（schema v1）：真实 UTC 构建时间、应用版本、输入 Git commit/dirty、Windows x64/unpacked、Electron/Packager/fuses 版本、构建 package 版本、入口、Runtime Root owner、源文件/production module 清单，以及每个产物文件的字节数和 SHA256。应用版本 2.6.0 与私有构建工程版本 0.0.0 分别记录。manifest 不自哈希；artifactId 是除 artifactId 外清单内容的 SHA256。清单及普通 SHA256 都不证明发行者身份；源码 dirty 的产物只能供测试，commit 本身不能追溯证明未提交输入。
 
 清单只包含相对路径。验证器限定显式 artifact parent，拒绝路径越界、链接/多硬链接、意外文件、Secret/用户配置/日志/备份、缺失资源、哈希/版本/commit 不符；完整枚举包括 production dependencies，最多 20,000 文件、2 GiB 总量、8 MiB manifest。ASAR 只允许 Shell 三文件，核对 EXE 内嵌 ASAR header hash、PE x64、实际版本资源、官方 Electron version、所有实际 fuses。`resources/core` 由逐文件哈希覆盖，仍须保护程序目录写权限；没有第二套 Runtime Root 或迁移逻辑。RunAsNode 保持启用，供内置 Headless/Node 子进程使用，任意 Node 代码执行能力仍然存在，不以新 Gate 掩盖此取舍。
 
 ```powershell
 node --test tests/helpers/release_readiness.test.mjs tests/helpers/packaging.test.mjs tests/helpers/electron_poc.test.mjs
-npm run release:preflight --prefix desktop/electron-poc
+npm run release:preflight --prefix desktop/electron
 ```
 
 `release:preflight` 只读 latest-build 指向的工作区构建，也接受 `-- --artifact <绝对路径>`（必须在工作区 `tests/runs/phase2b` 内）；构建 commit 必须匹配当前 HEAD，因此提交后旧 dirty 构建会被拒绝，正式候选必须从已提交输入重建。退出码 3 表示发行 BLOCKED；2 表示校验失败。输出只含安全状态/版本/哈希，不含绝对路径、凭据或证书身份；不生成配置或更改产物。构建清单变动后应重新运行；未来真实签名改变二进制，必须在验证签名后重算最终清单，不能拿签名前哈希验证签名后产物。不得通过编辑清单绕过验证；能同时改 payload 和 manifest 的攻击者不在哈希真实性保障内，必须由可信签名及发行渠道解决。

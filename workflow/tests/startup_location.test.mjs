@@ -78,9 +78,9 @@ test('damaged, unsafe and missing-target records fail closed instead of selectin
   await secureCredentialFile(file, { checkOnly: true });
 });
 test('native GUI and Headless enter the same bootstrap before initializing log or service owners', async () => {
-  const gui = await fs.readFile('desktop/electron-poc/main.mjs', 'utf8');
-  const cli = await fs.readFile('desktop/electron-poc/headless.mjs', 'utf8');
-  const runtime = await fs.readFile('desktop/electron-poc/runtime.mjs', 'utf8');
+  const gui = await fs.readFile('desktop/electron/main.mjs', 'utf8');
+  const cli = await fs.readFile('desktop/electron/headless.mjs', 'utf8');
+  const runtime = await fs.readFile('desktop/electron/runtime.mjs', 'utf8');
   assert.ok(gui.indexOf('await preparePackagedStartup()') < gui.indexOf("runtimeLog = new RuntimeLog"));
   assert.ok(cli.indexOf('await preparePackagedStartup(') < cli.indexOf("new RuntimeLog("));
   assert.ok(runtime.indexOf('await resolveStartupEnvironment(') < runtime.indexOf('return preparePackagedRuntime(options)'));

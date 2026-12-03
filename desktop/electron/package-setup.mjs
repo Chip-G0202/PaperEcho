@@ -25,7 +25,7 @@ export async function buildSetup() {
   // The reused runtime builder verifies its bundled PowerShell by executing pwsh.exe.
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('WINDOWS_RUNNER_REQUIRED');
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
-  const dirty = execFileSync('git', ['status', '--porcelain', '--', 'package.json', 'package-lock.json', 'workflow/tools', 'config', 'skills', 'desktop/electron-poc', '.github/workflows'], { cwd: repo }).length > 0;
+  const dirty = execFileSync('git', ['status', '--porcelain', '--', 'package.json', 'package-lock.json', 'workflow/tools', 'config', 'skills', 'desktop/electron', '.github/workflows'], { cwd: repo }).length > 0;
   if (dirty || (process.env.GITHUB_SHA && process.env.GITHUB_SHA !== commit)) throw new Error('COMMITTED_BUILD_INPUTS_REQUIRED');
   const runtime = await buildRuntime();
   const identity = await verifyReleaseArtifact({ root: runtime, parent: path.dirname(runtime), expectedCommit: commit });

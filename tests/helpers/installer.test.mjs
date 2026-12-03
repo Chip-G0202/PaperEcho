@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { installerTables } from '../../desktop/electron-poc/installer-win.mjs';
+import { installerTables } from '../../desktop/electron/installer-win.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';

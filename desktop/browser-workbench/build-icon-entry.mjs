@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
-const icons = path.resolve(here, '../electron-poc/icons');
+const icons = path.resolve(here, '../electron/icons');
 export async function buildMacIconEntry(destination) {
   const output = path.resolve(destination);
   await fs.mkdir(output); // Exclusive delivery directory; never overwrite a user's entry.

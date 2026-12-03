@@ -1,7 +1,7 @@
 param([Parameter(Mandatory)][string]$Specification)
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'POWERSHELL_7_REQUIRED' }
-& (Join-Path $PSScriptRoot '../../desktop/electron-poc/installer-database.ps1') -Specification $Specification
+& (Join-Path $PSScriptRoot '../../desktop/electron/installer-database.ps1') -Specification $Specification
 $spec = Get-Content -LiteralPath $Specification -Raw | ConvertFrom-Json -AsHashtable
 $installer = New-Object -ComObject WindowsInstaller.Installer
 try { $database = $installer.OpenDatabase($spec.msi, 0) }

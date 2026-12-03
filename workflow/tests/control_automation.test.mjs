@@ -141,8 +141,8 @@ test('packaged Mac inspection binds Contents/MacOS and Contents/Resources rather
   const { inspectOsSchedule } = await import('../tools/lib/os_scheduler.mjs');
   const f=await fixture(t); const app=path.join(f.config.root,'app/PaperEcho.app/Contents');
   const data=path.join(f.config.root,'data'),cache=path.join(f.config.root,'cache'),resource=path.join(app,'Resources/core');
-  for(const dir of [path.join(app,'MacOS'),path.join(data,'config'),cache,path.join(resource,'desktop/electron-poc'),path.join(resource,'workflow/tools/runner')])await fs.mkdir(dir,{recursive:true});
-  for(const file of [path.join(app,'MacOS/PaperEcho'),path.join(app,'Resources/app.asar'),path.join(resource,'desktop/electron-poc/headless.mjs'),path.join(resource,'workflow/tools/runner/main.mjs')])await fs.writeFile(file,'fixture-only',{mode:0o700});
+  for(const dir of [path.join(app,'MacOS'),path.join(data,'config'),cache,path.join(resource,'desktop/electron'),path.join(resource,'workflow/tools/runner')])await fs.mkdir(dir,{recursive:true});
+  for(const file of [path.join(app,'MacOS/PaperEcho'),path.join(app,'Resources/app.asar'),path.join(resource,'desktop/electron/headless.mjs'),path.join(resource,'workflow/tools/runner/main.mjs')])await fs.writeFile(file,'fixture-only',{mode:0o700});
   const owner={schemaVersion:6,mode:'web',profile:'standard',common:{llm:{enabled:false,mode:'disabled'},email:{enabled:false},radar:{enabled:true}},web:{userId:'123'},scheduler:{schemaVersion:1,enabled:true,time:'15:00',timezone:'Asia/Shanghai'}};
   await fs.writeFile(path.join(data,'config/paperecho.config.json'),JSON.stringify(owner));
   const env={PAPERECHO_SKIP_DOTENV:'1',PAPERECHO_LAYOUT:'installed',PAPERECHO_APPLICATION_ROOT:app,PAPERECHO_RESOURCE_ROOT:resource,PAPERECHO_DATA_ROOT:data,PAPERECHO_CACHE_ROOT:cache,PATH:''};

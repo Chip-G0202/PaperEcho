@@ -6,8 +6,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
-import { getCurrentFuseWire, FuseState } from '../../desktop/electron-poc/node_modules/@electron/fuses/dist/index.js';
-import { fuseConfig } from '../../desktop/electron-poc/package-win.mjs';
+import { getCurrentFuseWire, FuseState } from '../../desktop/electron/node_modules/@electron/fuses/dist/index.js';
+import { fuseConfig } from '../../desktop/electron/package-win.mjs';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const base = path.join(repo, 'tests/runs/phase2b');
@@ -57,7 +57,7 @@ async function inventory(root) {
 const before = await inventory(application);
 const wire = await getCurrentFuseWire(exe);
 for (const key of Object.keys(fuseConfig).filter(x => /^\d+$/.test(x))) assert.equal(wire[key], fuseConfig[key] ? FuseState.ENABLE : FuseState.DISABLE);
-const require = createRequire(new URL('../../desktop/electron-poc/package-win.mjs', import.meta.url));
+const require = createRequire(new URL('../../desktop/electron/package-win.mjs', import.meta.url));
 const { NtExecutable, NtExecutableResource } = await import(pathToFileURL(require.resolve('resedit')).href);
 const { getRawHeader } = await import(pathToFileURL(require.resolve('@electron/asar')).href);
 const entries = NtExecutableResource.from(NtExecutable.from(await fs.readFile(exe))).entries;
@@ -192,7 +192,7 @@ for (const process of [backup, verify, restored, restoredDoctor, restoredCheck])
 // Explicit confirmation is injected into the real packaged CLI entry, never via
 // a production env switch or --force. All inputs are this dummy-only fixture.
 const runnerUrl = pathToFileURL(path.join(application, 'resources/core/workflow/tools/runner/main.mjs')).href;
-const runtimeUrl = pathToFileURL(path.join(application, 'resources/core/desktop/electron-poc/runtime.mjs')).href;
+const runtimeUrl = pathToFileURL(path.join(application, 'resources/core/desktop/electron/runtime.mjs')).href;
 const transactionCache = path.join(fixture, '独立 事务缓存'); await fs.mkdir(path.join(transactionCache, 'tmp'), { recursive: true });
 async function transactionCli(args, input = '') {
   const code = `if(!process.versions.electron)throw Error('PACKAGED_RUNTIME_REQUIRED');const args=${JSON.stringify(args)};process.argv=[process.execPath,'packaged-confirmation-test',...args];const {preparePackagedRuntime}=await import(${JSON.stringify(runtimeUrl)});preparePackagedRuntime({readOnly:true});const {main}=await import(${JSON.stringify(runnerUrl)});process.exitCode=await main(args,{confirmRestore:async()=>true});`;

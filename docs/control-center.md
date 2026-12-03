@@ -4,7 +4,7 @@ v2.6 的首次配置入口为欢迎 → 数据位置确认 → 基础配置 → 
 
 ## Electron 技术 PoC（独立实验入口）
 
-`desktop/electron-poc/` 固定 Electron 版本，只加载现有 Control Center 静态资源与 HTTP/application services。服务复用原 workspace 指纹、候选端口及 foreign listener 检查；同 workspace 复用，退出仅关闭本窗口持有的服务对象。renderer 禁用 Node 并启用 context isolation、sandbox 和 webSecurity。preload 只公开登录启动及受支持的首次数据目录选择操作，IPC 验证来源窗口与页面。非本实例导航和新窗口请求由壳拦截，获准的官方外部链接交由系统浏览器打开。
+`desktop/electron/` 固定 Electron 版本，只加载现有 Control Center 静态资源与 HTTP/application services。服务复用原 workspace 指纹、候选端口及 foreign listener 检查；同 workspace 复用，退出仅关闭本窗口持有的服务对象。renderer 禁用 Node 并启用 context isolation、sandbox 和 webSecurity。preload 只公开登录启动及受支持的首次数据目录选择操作，IPC 验证来源窗口与页面。非本实例导航和新窗口请求由壳拦截，获准的官方外部链接交由系统浏览器打开。
 
 PoC 仅使用 `tests/runs/electron-poc/` 下隔离数据，Electron profile/session/logs 也位于该目录，不加载开发 `.env` 或继承 provider 凭据。它不替换根目录 Windows/macOS 启动器，不执行真实 workflow。安装依赖需要开发 Node >= 22.12；依赖完整时，窗口与下述 smoke 的 Electron 子进程可在空 PATH 下启动。
 
@@ -15,8 +15,8 @@ $env:TEMP = Join-Path $PWD 'tests/runs/electron-poc/tmp'
 $env:TMP = $env:TEMP
 $env:electron_config_cache = Join-Path $PWD 'tests/runs/electron-cache'
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
-npm ci --prefix desktop/electron-poc --cache tests/runs/electron-npm-cache --no-audit --no-fund
-node desktop/electron-poc/node_modules/electron/install.js
+npm ci --prefix desktop/electron --cache tests/runs/electron-npm-cache --no-audit --no-fund
+node desktop/electron/node_modules/electron/install.js
 node tests/helpers/electron_smoke_runner.mjs
 ```
 

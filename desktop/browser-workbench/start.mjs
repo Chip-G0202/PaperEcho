@@ -7,7 +7,7 @@ function installedRuntime() {
   if (!process.versions.electron) return null;
   const root = process.platform === 'darwin' ? path.resolve(process.execPath, '../..') : path.dirname(process.execPath);
   const resources = path.join(root, process.platform === 'darwin' ? 'Resources/core' : 'resources/core');
-  return fs.existsSync(path.join(resources, 'desktop/electron-poc/headless.mjs')) ? { root, resources } : null;
+  return ['desktop/electron/headless.mjs', 'desktop/electron-poc/headless.mjs'].some(file => fs.existsSync(path.join(resources, file))) ? { root, resources } : null;
 }
 function locations(applicationRoot, env) {
   const installed = installedRuntime();

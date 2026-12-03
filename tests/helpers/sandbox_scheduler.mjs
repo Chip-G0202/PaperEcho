@@ -5,7 +5,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { verifyReleaseArtifact } from '../../desktop/electron-poc/release.mjs';
+import { verifyReleaseArtifact } from '../../desktop/electron/release.mjs';
 
 const repo=fileURLToPath(new URL('../../',import.meta.url)), base=path.join(repo,'tests/runs/phase5b');
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');

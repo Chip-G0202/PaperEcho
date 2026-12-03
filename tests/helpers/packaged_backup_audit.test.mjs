@@ -7,7 +7,7 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { upgradeFixture, upgradePassword, upgradeFileHashes } from './upgrade_fixture.mjs';
-import { verifyReleaseArtifact } from '../../desktop/electron-poc/release.mjs';
+import { verifyReleaseArtifact } from '../../desktop/electron/release.mjs';
 
 test('packaged read-only backup data audit preserves data and rejects mismatches with empty PATH outside repository cwd', async t => {
   assert.equal(process.platform, 'win32');
@@ -15,7 +15,7 @@ test('packaged read-only backup data audit preserves data and rejects mismatches
   const application = process.env.PAPERECHO_TEST_PACKAGED_ROOT;
   assert.ok(path.isAbsolute(application || ''), 'TEST_PACKAGED_ROOT_REQUIRED');
   await verifyReleaseArtifact({ root: application, parent: path.join(repo, 'tests/runs/phase2b') });
-  for (const source of ['workflow/tools/lib/backup_service.mjs', 'workflow/tools/runner/backup.mjs', 'workflow/tools/runner/main.mjs', 'desktop/electron-poc/headless.mjs']) {
+  for (const source of ['workflow/tools/lib/backup_service.mjs', 'workflow/tools/runner/backup.mjs', 'workflow/tools/runner/main.mjs', 'desktop/electron/headless.mjs']) {
     assert.deepEqual(await fs.readFile(path.join(application, 'resources/core', source)), await fs.readFile(path.join(repo, source)), 'STALE_PACKAGED_AUDIT_SOURCE');
   }
   const f = await upgradeFixture(t, { layout: 'installed', legacy: false });
@@ -25,7 +25,7 @@ test('packaged read-only backup data audit preserves data and rejects mismatches
     LOCALAPPDATA: process.env.LOCALAPPDATA, PWSH_PATH: process.env.PWSH_PATH, ELECTRON_RUN_AS_NODE: '1',
     PAPERECHO_LAYOUT: 'installed', PAPERECHO_DATA_ROOT: f.data, PAPERECHO_SKIP_DOTENV: '1', TEMP: temp, TMP: temp };
   const invoke = () => new Promise((resolve, reject) => {
-    const child = spawn(exe, [path.join(application, 'resources/core/desktop/electron-poc/headless.mjs'), '--verify-backup-data', f.backup, '--password-stdin'],
+    const child = spawn(exe, [path.join(application, 'resources/core/desktop/electron/headless.mjs'), '--verify-backup-data', f.backup, '--password-stdin'],
       { cwd: os.tmpdir(), env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let output = ''; const timer = setTimeout(() => { child.kill(); reject(new Error('PACKAGED_AUDIT_TIMEOUT')); }, 60000);
     child.stdout.on('data', bytes => { output += bytes; }); child.stderr.on('data', bytes => { output += bytes; });

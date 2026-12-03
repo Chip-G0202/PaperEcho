@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runtimeEntry, powershell } from '../../desktop/electron-poc/powershell-runtime.mjs';
+import { runtimeEntry, powershell } from '../../desktop/electron/powershell-runtime.mjs';
 
 test('runtime source is pinned to the official self-contained asset; archive names fail closed', () => {
   assert.equal(powershell.url, `https://github.com/PowerShell/PowerShell/releases/download/v${powershell.version}/PowerShell-${powershell.version}-win-x64.zip`);

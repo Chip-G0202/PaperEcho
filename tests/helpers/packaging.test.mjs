@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sourceAllowed } from '../../desktop/electron-poc/package-win.mjs';
+import { sourceAllowed } from '../../desktop/electron/package-win.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { assertPackagedModulePath } from './packaged_probe.mjs';
 test('packaging sources exclude credentials, local state and build inputs', () => {
-  for (const file of ['.env', 'config/paperecho.config.json', 'README.md', 'review_results/runtime_state.json', 'tests/runs/log.json', 'desktop/electron-poc/package-lock.json']) assert.equal(sourceAllowed(file), false, file);
+  for (const file of ['.env', 'config/paperecho.config.json', 'README.md', 'review_results/runtime_state.json', 'tests/runs/log.json', 'desktop/electron/package-lock.json']) assert.equal(sourceAllowed(file), false, file);
   for (const file of ['workflow/tools/runner/main.mjs', 'workflow/tools/web/static/app.js', 'skills/paperecho-local/scripts/run.mjs', 'config/paperecho.config.example.json']) assert.equal(sourceAllowed(file), true, file);
 });
 

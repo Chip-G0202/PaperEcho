@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { installerTables } from '../../desktop/electron-poc/installer-win.mjs';
+import { installerTables } from '../../desktop/electron/installer-win.mjs';
 
 const product = '{7395EC5E-338E-4E71-92A2-579BD64EE6E4}';
 const tables = () => installerTables([{ path: 'PaperEcho.exe', size: 1 }], product);
@@ -28,7 +28,7 @@ try{$null=$view.Execute($record);if($view.Fetch()){throw 'RAW_LOCATOR_HAS_FILE_S
 finally{$null=$view.Close();foreach($object in @($record,$view,$db,$engine)){[Runtime.InteropServices.Marshal]::FinalReleaseComObject($object)|Out-Null}}
 `;
   const output = execFileSync(process.env.PWSH_PATH, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    { encoding: 'utf8', timeout: 30000, env: { ...process.env, TEST_SPEC: specification, TEST_AUTHOR: path.resolve('desktop/electron-poc/installer-database.ps1') } });
+    { encoding: 'utf8', timeout: 30000, env: { ...process.env, TEST_SPEC: specification, TEST_AUTHOR: path.resolve('desktop/electron/installer-database.ps1') } });
   assert.match(output, /NATIVE_EMPTY_SIGNATURE_LOOKUP_PASS/);
 });
 

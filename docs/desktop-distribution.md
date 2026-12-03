@@ -9,14 +9,14 @@ Mac 管理开发、构建和 GitHub Releases；Windows 用户只负责下载安�
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
-npm ci --ignore-scripts --no-audit --no-fund --prefix desktop/electron-poc
-npm run package:dmg --prefix desktop/electron-poc
+npm ci --ignore-scripts --no-audit --no-fund --prefix desktop/electron
+npm run package:dmg --prefix desktop/electron
 ```
 
 DMG 仅支持当前 Apple Silicon arm64，输出到 `tests/runs/mac-dmg/build-*/artifact/`。不启动应用、不读取用户配置；执行 ad-hoc 签名验证、DMG 校验和只读挂载核对。
 正常构建拒绝未提交的构建输入。仅本地预览可加 `-- --allow-dirty`，文件名标记 `UNCOMMITTED`，内置身份包含基准提交、dirty 和源文件哈希；此产物不应用作某个提交的发行包。
 
-Windows runtime 需要执行 Windows `pwsh.exe` 验证内置运行时，因此不在 Mac 安装 Wine 或搭建远程 PC；使用 `.github/workflows/windows-setup-manual.yml` 的 Windows x64 runner。其命令为 `npm run package:setup:win --prefix desktop/electron-poc`，输出 `tests/runs/phase2b/setup-*/artifact/`。
+Windows runtime 需要执行 Windows `pwsh.exe` 验证内置运行时，因此不在 Mac 安装 Wine 或搭建远程 PC；使用 `.github/workflows/windows-setup-manual.yml` 的 Windows x64 runner。其命令为 `npm run package:setup:win --prefix desktop/electron`，输出 `tests/runs/phase2b/setup-*/artifact/`。
 NSIS 只包裹原 Packager runtime，不替换业务逻辑；用户级安装、有卸载入口、不自动启动应用、不删除独立用户数据、不提供自动更新。
 原 MSI 实现和证据保留。NSIS 不提供 MSI ProductCode、修复、事务回滚及原 MSI 重装预检；遇到当前用户 MSI 登记时拒绝安装。已有 MSI 用户须先备份数据，手动卸载原 MSI，再安装 EXE；安装格式迁移和实际卸载行为尚需人工验证。
 

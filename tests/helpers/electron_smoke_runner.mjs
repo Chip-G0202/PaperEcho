@@ -12,7 +12,7 @@ for (const name of ['smoke-report.json', 'smoke-failure.json', 'smoke-1366.png',
 }
 const env = { ...process.env, PATH: '', PAPERECHO_SKIP_DOTENV: '1', TEMP: path.join(base, 'tmp'), TMP: path.join(base, 'tmp') };
 delete env.ELECTRON_RUN_AS_NODE;
-const child = spawn(path.join(repo, 'desktop/electron-poc/node_modules/electron/dist/electron.exe'), [path.join(repo, 'tests/helpers/electron_smoke.mjs')], { cwd: repo, env, stdio: 'inherit', windowsHide: false, shell: false });
+const child = spawn(path.join(repo, 'desktop/electron/node_modules/electron/dist/electron.exe'), [path.join(repo, 'tests/helpers/electron_smoke.mjs')], { cwd: repo, env, stdio: 'inherit', windowsHide: false, shell: false });
 const timer = setTimeout(() => { child.kill(); process.exitCode = 1; }, 45000);
 child.once('error', () => { clearTimeout(timer); console.error('ELECTRON_GUI_SPAWN_FAILED'); process.exitCode = 1; });
 child.once('close', code => {

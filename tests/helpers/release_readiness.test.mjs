@@ -5,16 +5,16 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createReleaseManifest, verifyReleaseArtifact, signingPreflight, notarizationPreflight, releaseGate,
-  peIdentity, verifyFuseWire, limits } from '../../desktop/electron-poc/release.mjs';
-import { fuseConfig, sourceAllowed } from '../../desktop/electron-poc/package-policy.mjs';
-import { FuseState } from '../../desktop/electron-poc/node_modules/@electron/fuses/dist/index.js';
+  peIdentity, verifyFuseWire, limits } from '../../desktop/electron/release.mjs';
+import { fuseConfig, sourceAllowed } from '../../desktop/electron/package-policy.mjs';
+import { FuseState } from '../../desktop/electron/node_modules/@electron/fuses/dist/index.js';
 
 const commit = 'a'.repeat(40), inspect = async () => ({ arch: 'x64', signature: 'NOT_SIGNED', fuses: 'MOCK', asar: 'MOCK' });
 async function fixture(t) {
   const parent = path.resolve('tests/runs/phase11'); await fs.mkdir(parent, { recursive: true });
   const owned = await fs.mkdtemp(path.join(parent, '发行 校验-')), root = path.join(owned, '程序 & 空间');
   t.after(() => fs.rm(owned, { recursive: true, force: true }));
-  const sources = ['desktop/electron-poc/headless.mjs', 'workflow/tools/lib/runtime_config.mjs', 'workflow/tools/runner/main.mjs', 'config/paperecho.config.example.json'];
+  const sources = ['desktop/electron/headless.mjs', 'workflow/tools/lib/runtime_config.mjs', 'workflow/tools/runner/main.mjs', 'config/paperecho.config.example.json'];
   const contents = { 'PaperEcho.exe': 'dummy executable', 'PaperEcho-headless.cmd': 'dummy launcher', 'resources/app.asar': 'dummy ASAR',
     version: '44.7.2', 'resources/core/package.json': JSON.stringify({ name: 'paperecho-core', version: '2.6.0', type: 'module', dependencies: {} }) };
   for (const source of sources) contents['resources/core/' + source] = 'export const dummy = true;';

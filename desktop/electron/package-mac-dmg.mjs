@@ -75,14 +75,14 @@ export async function buildTestDmg() {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('MACOS_ARM64_BUILD_REQUIRED');
   const gitCommit = run('git', ['rev-parse', 'HEAD'], { cwd: repo });
   if (process.env.GITHUB_SHA) assert.equal(gitCommit, process.env.GITHUB_SHA);
-  const dirty = Boolean(run('git', ['status', '--porcelain', '--', 'package.json', 'package-lock.json', 'workflow/tools', 'config', 'skills', 'desktop/electron-poc', '.github/workflows'], { cwd: repo }));
+  const dirty = Boolean(run('git', ['status', '--porcelain', '--', 'package.json', 'package-lock.json', 'workflow/tools', 'config', 'skills', 'desktop/electron', '.github/workflows'], { cwd: repo }));
   if (dirty && !process.argv.includes('--allow-dirty')) throw new Error('COMMITTED_BUILD_INPUTS_REQUIRED');
   const distribution = process.argv.includes('--distribution');
   const buildIdentity = { version: appVersion, platform: 'darwin', architecture: 'arm64', gitCommit, dirty };
   const base = path.join(repo, 'tests/runs/mac-dmg'); await fs.mkdir(base, { recursive: true });
   const stage = await fs.mkdtemp(path.join(base, 'build-'));
   const shell = path.join(stage, 'shell'), core = path.join(stage, 'core'); await fs.mkdir(shell); await fs.mkdir(core);
-  const tracked = run('git', ['ls-files', '-z', 'workflow/tools', 'skills', 'config', 'desktop/electron-poc'], { cwd: repo }).split('\0').filter(Boolean);
+  const tracked = run('git', ['ls-files', '-z', 'workflow/tools', 'skills', 'config', 'desktop/electron'], { cwd: repo }).split('\0').filter(Boolean);
   const sources = tracked.filter(macSourceAllowed);
   for (const source of sources) {
     const file = path.join(repo, source), stat = await fs.lstat(file);
@@ -102,7 +102,7 @@ export async function buildTestDmg() {
     assert.ok(directory.startsWith(path.join(repo, 'node_modules') + path.sep)); assert.equal(await fs.realpath(directory), directory);
     await fs.cp(directory, path.join(core, path.relative(repo, directory)), { recursive: true, dereference: false, filter: file => dependencyFileAllowed(path.relative(repo, file)) });
   }
-  for (const file of ['main.mjs', 'shell.mjs', 'preload.cjs']) await fs.copyFile(path.join(repo, 'desktop/electron-poc', file), path.join(shell, file));
+  for (const file of ['main.mjs', 'shell.mjs', 'preload.cjs']) await fs.copyFile(path.join(repo, 'desktop/electron', file), path.join(shell, file));
   await fs.writeFile(path.join(shell, 'package.json'), JSON.stringify({ name: 'paperecho', productName: name, author: 'PaperEcho contributors', version: appVersion, private: true, type: 'module', main: 'main.mjs' }));
   const electron = JSON.parse(await fs.readFile(new URL('./node_modules/electron/package.json', import.meta.url), 'utf8'));
   const declared = JSON.parse(await fs.readFile(new URL('./package.json', import.meta.url), 'utf8')).devDependencies.electron;
@@ -116,7 +116,7 @@ export async function buildTestDmg() {
   } } : {});
   const wire = await getCurrentFuseWire(bundle);
   for (const key of Object.values(F).filter(x => typeof x === 'number')) assert.equal(wire[key], fuseConfig[key] ? FuseState.ENABLE : FuseState.DISABLE);
-  for (const required of ['Contents/Resources/app.asar', 'Contents/Resources/core/package.json', 'Contents/Resources/core/workflow/tools/runner/main.mjs', 'Contents/Resources/core/desktop/electron-poc/headless.mjs']) await fs.access(path.join(bundle, required));
+  for (const required of ['Contents/Resources/app.asar', 'Contents/Resources/core/package.json', 'Contents/Resources/core/workflow/tools/runner/main.mjs', 'Contents/Resources/core/desktop/electron/headless.mjs']) await fs.access(path.join(bundle, required));
   const info = appMetadata(bundle);
   const before = await bundleInventory(bundle);
   const disk = path.join(stage, 'disk'); await fs.mkdir(disk);

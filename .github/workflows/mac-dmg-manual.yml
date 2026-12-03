@@ -22,9 +22,9 @@ jobs:
       - name: Install locked build dependencies
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
-          npm ci --ignore-scripts --no-audit --no-fund --prefix desktop/electron-poc
+          npm ci --ignore-scripts --no-audit --no-fund --prefix desktop/electron
       - name: Build and verify arm64 DMG (ad-hoc only, no application execution)
-        run: npm run package:dmg --prefix desktop/electron-poc
+        run: npm run package:dmg --prefix desktop/electron
       - name: Upload only verified DMG and summary
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

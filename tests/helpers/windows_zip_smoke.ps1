@@ -93,7 +93,7 @@ $prefix = [IO.Path]::GetFileNameWithoutExtension($summary.filename)
 Expand-TestZip $zip $lab $prefix
 $app = Join-Path $lab $prefix
 $manifest = Assert-TestManifest $app $summary $ExpectedCommit
-foreach ($required in @('PaperEcho.exe', 'resources/app.asar', 'resources/powershell/pwsh.exe', 'resources/powershell/pwsh.dll', 'resources/powershell/System.Management.Automation.dll', 'resources/core/desktop/electron-poc/headless.mjs')) {
+foreach ($required in @('PaperEcho.exe', 'resources/app.asar', 'resources/powershell/pwsh.exe', 'resources/powershell/pwsh.dll', 'resources/powershell/System.Management.Automation.dll', 'resources/core/desktop/electron/headless.mjs')) {
     if (-not (Test-Path -LiteralPath (Join-Path $app $required) -PathType Leaf)) { throw 'ZIP_RUNTIME_MISSING' }
 }
 $data = Join-Path $lab '合成 数据'; $syntheticHome = Join-Path $lab 'home'; $temp = Join-Path $lab 'temp'

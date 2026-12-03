@@ -5,11 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { pngPixels } from '../../desktop/electron-poc/generate-icons.mjs';
-import { sourceAllowed, dependencyFileAllowed, appVersion } from '../../desktop/electron-poc/package-policy.mjs';
-import { macOptions, macBundleId } from '../../desktop/electron-poc/package-mac-dmg.mjs';
-import { setupConfiguration } from '../../desktop/electron-poc/package-setup.mjs';
-const repo=fileURLToPath(new URL('../../',import.meta.url)), icons=path.join(repo,'desktop/electron-poc/icons');
+import { pngPixels } from '../../desktop/electron/generate-icons.mjs';
+import { sourceAllowed, dependencyFileAllowed, appVersion } from '../../desktop/electron/package-policy.mjs';
+import { macOptions, macBundleId } from '../../desktop/electron/package-mac-dmg.mjs';
+import { setupConfiguration } from '../../desktop/electron/package-setup.mjs';
+const repo=fileURLToPath(new URL('../../',import.meta.url)), icons=path.join(repo,'desktop/electron/icons');
 
 test('native icons derive from the canonical SVG, preserve alpha and provide common sizes',async()=>{
  const source=await fs.readFile(path.join(repo,'workflow/tools/web/static/paperecho-mark.svg'));
@@ -37,8 +37,8 @@ test('Mac, EXE, window and NSIS icon paths preserve the existing application ide
  assert.equal(mac.icon,path.join(icons,'paperecho.icns'));assert.equal(mac.appVersion,'2.6.0');assert.equal(appVersion,'2.6.0');assert.equal(macBundleId,'com.electron.paperecho');
  assert.equal(win.appId,macBundleId);assert.equal(win.win.icon,path.join(icons,'paperecho.ico'));
  assert.equal(win.nsis.installerIcon,win.win.icon);assert.equal(win.nsis.uninstallerIcon,win.win.icon);assert.equal(win.nsis.oneClick,false);assert.equal(win.nsis.perMachine,false);assert.equal(win.nsis.allowElevation,false);assert.equal(win.nsis.allowToChangeInstallationDirectory,true);
- const main=await fs.readFile(path.join(repo,'desktop/electron-poc/main.mjs'),'utf8');assert.match(main,/icon: app.isPackaged \? path.join\(process.resourcesPath, 'core\/desktop\/electron-poc\/icons\/paperecho.png'\)/);
- for(const file of ['desktop/electron-poc/icons/paperecho.png','desktop/electron-poc/headless.mjs','workflow/tools/stage0/main.mjs','workflow/tools/lib/control_automation_service.mjs','workflow/tools/lib/macos_launchagent.mjs','workflow/tools/lib/windows_task_scheduler.mjs','workflow/tools/web/static/index.html'])assert.equal(sourceAllowed(file),true,file);
+ const main=await fs.readFile(path.join(repo,'desktop/electron/main.mjs'),'utf8');assert.match(main,/icon: app.isPackaged \? path.join\(process.resourcesPath, 'core\/desktop\/electron\/icons\/paperecho.png'\)/);
+ for(const file of ['desktop/electron/icons/paperecho.png','desktop/electron/headless.mjs','workflow/tools/stage0/main.mjs','workflow/tools/lib/control_automation_service.mjs','workflow/tools/lib/macos_launchagent.mjs','workflow/tools/lib/windows_task_scheduler.mjs','workflow/tools/web/static/index.html'])assert.equal(sourceAllowed(file),true,file);
  const workflow=await fs.readFile(path.join(repo,'.github/workflows/windows-setup-manual.yml'),'utf8');assert.match(workflow,/workflow_dispatch:/);assert.match(workflow,/contents: read/);assert.match(workflow,/windows-2025/);assert.match(workflow,/npm run package:setup:win/);assert.doesNotMatch(workflow,/release create|secrets\.|^\s+push:/m);
 });
 

@@ -10,7 +10,7 @@ let packagedPaths; let startupEnv;
 export async function prepareShell({ workspace } = {}) {
   if (app.isPackaged) {
     startupEnv = { ...process.env };
-    const { preparePackagedStartup } = await import(pathToFileURL(path.join(process.resourcesPath, 'core/desktop/electron-poc/runtime.mjs')).href);
+    const { preparePackagedStartup } = await import(pathToFileURL(path.join(process.resourcesPath, 'core/desktop/electron/runtime.mjs')).href);
     const paths = await preparePackagedStartup();
     packagedPaths = paths;
     for (const [key, directory] of [['userData', 'electron-profile'], ['sessionData', 'electron-session'], ['crashDumps', 'crashes']]) {
@@ -65,7 +65,7 @@ export async function startShell({ root, show = true } = {}) {
     if (!allowed) { event.preventDefault(); return; }
     item.setSaveDialogOptions({ title: '保存 PaperEcho 诊断包', filters: [{ name: 'ZIP 诊断包', extensions: ['zip'] }] });
   });
-  window = new BrowserWindow({ width: 1366, height: 768, minWidth: 390, minHeight: 600, show, autoHideMenuBar: true, icon: app.isPackaged ? path.join(process.resourcesPath, 'core/desktop/electron-poc/icons/paperecho.png') : path.join(app.getAppPath(), 'icons/paperecho.png'), webPreferences: { ...preferences, session: partition, preload: path.join(app.getAppPath(), 'preload.cjs') } });
+  window = new BrowserWindow({ width: 1366, height: 768, minWidth: 390, minHeight: 600, show, autoHideMenuBar: true, icon: app.isPackaged ? path.join(process.resourcesPath, 'core/desktop/electron/icons/paperecho.png') : path.join(app.getAppPath(), 'icons/paperecho.png'), webPreferences: { ...preferences, session: partition, preload: path.join(app.getAppPath(), 'preload.cjs') } });
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (origin && allowedExternalLink(url, window.webContents.getURL(), origin)) {
       void shell.openExternal(url).catch(() => dialog.showErrorBox('无法打开浏览器', '请稍后重试，或在浏览器中打开 PaperEcho 的 GitHub 页面。'));
@@ -132,7 +132,7 @@ if (import.meta.url.startsWith(pathToFileURL(app.getAppPath()).href + '/') || pr
     delete env.NODE_OPTIONS; delete env.NODE_PATH;
     // Block the browser event loop until the embedded Node entry exits, before
     // Electron reaches ready. Runner owns workflow timeouts and child cleanup.
-    const child = spawnSync(process.execPath, [path.join(process.resourcesPath, 'core/desktop/electron-poc/headless.mjs'), ...process.argv.slice(2)], { env, shell: false, windowsHide: true, stdio: 'inherit' });
+    const child = spawnSync(process.execPath, [path.join(process.resourcesPath, 'core/desktop/electron/headless.mjs'), ...process.argv.slice(2)], { env, shell: false, windowsHide: true, stdio: 'inherit' });
     app.exit(child.status ?? 2);
   } else {
   const root = await prepareShell();

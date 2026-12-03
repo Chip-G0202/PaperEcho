@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { credentialAclFailure, secureCredentialFile, windowsCredentialAclScript } from '../tools/lib/credential_file_security.mjs';
-import { bindPackagedPowerShell } from '../../desktop/electron-poc/runtime.mjs';
+import { bindPackagedPowerShell } from '../../desktop/electron/runtime.mjs';
 
 test('ACL errors distinguish unavailable runtime, verified unsafe ACL and unverifiable execution', () => {
   for (const code of ['ENOENT', 'EACCES', 'EPERM', 'ENOEXEC']) assert.equal(credentialAclFailure({ code }), 'CREDENTIAL_ACL_RUNTIME_UNAVAILABLE');

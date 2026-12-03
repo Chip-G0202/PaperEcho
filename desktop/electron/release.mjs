@@ -14,7 +14,7 @@ const fail = code => { throw new Error(code); };
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const canonical = value => JSON.stringify(value);
 const required = ['PaperEcho.exe', 'PaperEcho-headless.cmd', 'resources/app.asar', 'version',
-  'resources/core/package.json', 'resources/core/desktop/electron-poc/headless.mjs',
+  'resources/core/package.json', 'resources/core/desktop/electron/headless.mjs',
   'resources/core/workflow/tools/lib/runtime_config.mjs', 'resources/core/workflow/tools/runner/main.mjs'];
 const native = new Set(['PaperEcho.exe', 'PaperEcho-headless.cmd', 'chrome_100_percent.pak', 'chrome_200_percent.pak',
   'd3dcompiler_47.dll', 'dxcompiler.dll', 'dxil.dll', 'ffmpeg.dll', 'icudtl.dat', 'LICENSE', 'LICENSES.chromium.html',
@@ -126,7 +126,7 @@ export async function inspectElectron(root) {
   if (canonical(asarFiles) !== canonical(['main.mjs', 'package.json', 'preload.cjs', 'shell.mjs'])) fail('RELEASE_ASAR_CONTENT');
   const shell = JSON.parse(extractFile(asar, 'package.json'));
   if (shell.version !== appVersion || shell.main !== 'main.mjs') fail('RELEASE_VERSION_MISMATCH');
-  for (const file of ['main.mjs', 'shell.mjs', 'preload.cjs']) if (hash(extractFile(asar, file)) !== (await fingerprint(path.join(root, 'resources/core/desktop/electron-poc', file))).sha256) fail('RELEASE_SHELL_MISMATCH');
+  for (const file of ['main.mjs', 'shell.mjs', 'preload.cjs']) if (hash(extractFile(asar, file)) !== (await fingerprint(path.join(root, 'resources/core/desktop/electron', file))).sha256) fail('RELEASE_SHELL_MISMATCH');
   return { ...identity, fuses: 'VERIFIED', asar: 'VERIFIED' };
 }
 export function verifyFuseWire(wire) {
@@ -145,7 +145,7 @@ async function metadata(root, sources, modules, gitCommit, dirty, builtAt) {
   return { schemaVersion: 1, product: 'PaperEcho', appVersion, gitCommit, dirty, builtAt, platform: 'win32', arch: 'x64', buildMode: 'unpacked',
     electronVersion: await tool('electron'), packagerVersion: await tool('@electron/packager'), fusesVersion: await tool('@electron/fuses'),
     packageVersion: (await boundedJSON(fileURLToPath(new URL('./package.json', import.meta.url)))).version,
-    entrypoints: { gui: 'resources/app.asar', headless: 'resources/core/desktop/electron-poc/headless.mjs' },
+    entrypoints: { gui: 'resources/app.asar', headless: 'resources/core/desktop/electron/headless.mjs' },
     runtime: { owner: 'resources/core/workflow/tools/lib/runtime_config.mjs', layouts: ['installed', 'portable'],
       installed: 'OS_USER_DATA', portable: 'APPLICATION_DATA_SUBDIRECTORY', cache: 'RUNTIME_ROOT_OWNER',
       powershell: { ...powershell, executable: 'resources/powershell/pwsh.exe' } },

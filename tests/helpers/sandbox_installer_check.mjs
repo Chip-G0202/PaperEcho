@@ -33,7 +33,7 @@ assert.equal(process.env.PATH, '');
 assert.equal(path.resolve(process.argv[1]).toLowerCase(), 'c:\\paperecholab\\input\\installer-check.mjs');
 const app = path.dirname(process.execPath), core = path.join(app, 'resources/core');
 assert.equal(app.toLowerCase(), path.join(process.env.LOCALAPPDATA, 'Programs/PaperEcho').toLowerCase());
-const { preparePackagedRuntime } = await import(pathToFileURL(path.join(core, 'desktop/electron-poc/runtime.mjs')).href);
+const { preparePackagedRuntime } = await import(pathToFileURL(path.join(core, 'desktop/electron/runtime.mjs')).href);
 const paths = preparePackagedRuntime({ readOnly: true });
 assert.equal(paths.layout, 'installed');
 assert.equal(paths.userDataRoot, path.join(process.env.LOCALAPPDATA, 'PaperEcho/workspaces/default'));

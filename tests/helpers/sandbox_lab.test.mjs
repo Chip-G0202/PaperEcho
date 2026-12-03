@@ -4,8 +4,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { XMLParser } from 'fast-xml-parser';
-import { sandboxConfiguration } from '../../desktop/electron-poc/sandbox-lab.mjs';
-import { sourceAllowed } from '../../desktop/electron-poc/package-policy.mjs';
+import { sandboxConfiguration } from '../../desktop/electron/sandbox-lab.mjs';
+import { sourceAllowed } from '../../desktop/electron/package-policy.mjs';
 
 const repo = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
 const input = path.win32.join(repo, '.sandbox-lab/input'), output = path.win32.join(repo, '.sandbox-lab/output');
@@ -21,7 +21,7 @@ test('Sandbox XML exposes only dedicated handoff and disables host integration f
 test('arbitrary roots, overlapping directories, traversal and shell interpolation are refused', () => {
   for (const value of ['C:\\', repo, path.win32.join(repo, '..'), output, input + '\\..', input + '\\%USERNAME%', input + '"', input + '\n']) assert.throws(() => sandboxConfiguration(value, output), /SANDBOX_MAPPING_INVALID/);
   assert.throws(() => sandboxConfiguration(input, input), /SANDBOX_MAPPING_INVALID/);
-  for (const file of ['.sandbox-lab/input/challenge.txt', '.sandbox-lab/output/boundary-result.json', 'desktop/electron-poc/sandbox-boundary.js']) assert.equal(sourceAllowed(file), false);
+  for (const file of ['.sandbox-lab/input/challenge.txt', '.sandbox-lab/output/boundary-result.json', 'desktop/electron/sandbox-boundary.js']) assert.equal(sourceAllowed(file), false);
 });
 test('installer Sandbox gets a fresh isolated run with the same host restrictions', () => {
   const run = 'c2e5d9e0-fd19-4771-9316-eaeb80889c00';
@@ -34,7 +34,7 @@ test('installer Sandbox gets a fresh isolated run with the same host restriction
   assert.throws(() => sandboxConfiguration(input, output, { entrypoint: 'anything.cmd' }), /SANDBOX_MAPPING_INVALID/);
 });
 test('boundary probe has no install, scheduler or PowerShell 5.1 execution capability', async () => {
-  const source = await fs.readFile(new URL('../../desktop/electron-poc/sandbox-boundary.js', import.meta.url), 'utf8');
+  const source = await fs.readFile(new URL('../../desktop/electron/sandbox-boundary.js', import.meta.url), 'utf8');
   for (const required of ['WDAG', 'CExecSvc', 'Win32_ComputerSystem', 'ScriptFullName', 'READY_FOR_TEST', 'BLOCKED']) assert.ok(source.toLowerCase().includes(required.toLowerCase()));
   assert.equal(/\.(Run|Exec|RegWrite|RegDelete)\s*\(|msiexec|schtasks|powershell\.exe|launchctl/i.test(source), false);
 });

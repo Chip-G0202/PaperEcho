@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createUpdateChecker, readUpdateBuild } from '../tools/web/update_check.mjs';
-import { allowedExternalLink } from '../../desktop/electron-poc/shell.mjs';
+import { allowedExternalLink } from '../../desktop/electron/shell.mjs';
 
 const repo = 'https://github.com/Chip-G0202/PaperEcho';
 const published_at = '2026-10-01T12:00:00Z';

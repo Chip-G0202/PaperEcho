@@ -32,11 +32,11 @@ jobs:
           if ($PSVersionTable.PSVersion.Major -lt 7 -or $PSVersionTable.PSEdition -ne 'Core') { throw 'PS7_REQUIRED' }
           npm ci --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm ci --ignore-scripts --no-audit --no-fund --prefix desktop/electron-poc
+          npm ci --ignore-scripts --no-audit --no-fund --prefix desktop/electron
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run package:win --prefix desktop/electron-poc
+          npm run package:win --prefix desktop/electron
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $report = npm --silent run package:zip:win --prefix desktop/electron-poc -- --test-only
+          $report = npm --silent run package:zip:win --prefix desktop/electron -- --test-only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $report | Set-Content -LiteralPath "$env:RUNNER_TEMP/zip-report.json" -Encoding utf8
       - name: Verify and stage only ZIP and summary

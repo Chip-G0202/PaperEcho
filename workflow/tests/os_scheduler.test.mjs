@@ -9,7 +9,7 @@ import { scheduleSpec, scheduleDefinition, inspectOsSchedule, windowsArgument } 
 import { validateRunnerConfigObject } from '../tools/runner/config_loader.mjs';
 import { resolveRuntimePaths, resolveApplicationRuntimeContext } from '../tools/lib/runtime_config.mjs';
 import { main } from '../tools/runner/main.mjs';
-import { applyHeadlessRuntimeArguments } from '../../desktop/electron-poc/runtime.mjs';
+import { applyHeadlessRuntimeArguments } from '../../desktop/electron/runtime.mjs';
 import { restoreTransactionRoot } from '../tools/recovery/restore_transaction_status.mjs';
 import { resolvePlannedSlotAt, plannedSlotCalendarDateKey, scheduleDayDecisionPath } from '../tools/lib/schedule_support.mjs';
 import { SecretService } from '../tools/lib/control_credentials_service.mjs';
@@ -35,7 +35,7 @@ async function fixture(t, layout = 'installed') {
   const resources = macHost ? 'Resources' : 'resources';
   const resource = path.join(app, resources, 'core');
   const executable = path.join(app, macHost ? 'MacOS/PaperEcho' : 'PaperEcho.exe');
-  for (const name of ['workflow/tools/runner/main.mjs', 'workflow/tools/web/static/index.html', 'desktop/electron-poc/headless.mjs']) await write(path.join(resource, name), 'fixture-only');
+  for (const name of ['workflow/tools/runner/main.mjs', 'workflow/tools/web/static/index.html', 'desktop/electron/headless.mjs']) await write(path.join(resource, name), 'fixture-only');
   for (const name of ['Zotero.exe', 'bridge.exe', `${resources}/app.asar`]) await write(path.join(app, name), 'MZ-dummy-only');
   await write(executable, macHost ? '#!/bin/sh\nexit 0\n' : 'MZ-dummy-only');
   if (macHost) await fs.chmod(executable, 0o700);

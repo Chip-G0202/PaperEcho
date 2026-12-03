@@ -138,7 +138,7 @@ test('four disciplines and six source records retain grading, report projection 
 
 test('packaging allowlist includes all source adapters, request policies, owners, UI and defaults without including secrets',async()=>{
   // Evaluate the actual pure whitelist, without loading unrelated Electron fuse tooling.
-  const policy=await fs.readFile('desktop/electron-poc/package-policy.mjs','utf8');
+  const policy=await fs.readFile('desktop/electron/package-policy.mjs','utf8');
   const pure=policy.slice(policy.indexOf('// Only maintained'),policy.indexOf('// These packages')).replace('export function sourceAllowed','function sourceAllowed');
   const sourceAllowed=vm.runInNewContext(pure+'; sourceAllowed');
   for(const file of ['workflow/tools/stage1/retrieval_sources.mjs','workflow/tools/stage1/retrieval_step.mjs','workflow/tools/stage1/source_selection_step.mjs','workflow/tools/stage1/arxiv_source.mjs','workflow/tools/stage1/source_state.mjs','workflow/tools/lib/literature_identity.mjs','workflow/tools/lib/literature_metadata.mjs','workflow/tools/lib/openalex_request_policy.mjs','workflow/tools/lib/crossref_request_policy.mjs','workflow/tools/lib/arxiv_request_policy.mjs','workflow/tools/lib/semantic_scholar_request_policy.mjs','workflow/tools/lib/control_config_service.mjs','workflow/tools/lib/control_credentials_service.mjs','workflow/tools/web/server.mjs','workflow/tools/web/static/app.js','config/source_selection.json','config/openalex_search.json']){

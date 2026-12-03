@@ -153,7 +153,7 @@ export async function buildInstaller() {
   await fs.writeFile(spec, JSON.stringify({ tables, msi, payload, packageCode }));
   const pwsh = process.env.PWSH_PATH;
   if (!pwsh || !path.isAbsolute(pwsh)) throw new Error('INSTALLER_PWSH_7_REQUIRED');
-  execFileSync(pwsh, ['-NoProfile', '-NonInteractive', '-File', path.join(repo, 'desktop/electron-poc/installer-database.ps1'), '-Specification', spec], { cwd: stage, timeout: 180000, stdio: 'pipe' });
+  execFileSync(pwsh, ['-NoProfile', '-NonInteractive', '-File', path.join(repo, 'desktop/electron/installer-database.ps1'), '-Specification', spec], { cwd: stage, timeout: 180000, stdio: 'pipe' });
   const result = { schemaVersion: 1, testOnly: true, productCode, version: appVersion, msi, sha256: digest(await fs.readFile(msi)), artifactId: artifact.artifactId, fileCount: files.length };
   await fs.writeFile(path.join(stage, 'installer-report.json'), JSON.stringify(result));
   await fs.writeFile(path.join(base, 'latest-installer.json'), JSON.stringify(result));

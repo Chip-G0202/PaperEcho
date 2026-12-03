@@ -9,7 +9,12 @@ try {
         $candidates += (Join-Path $env:PAPERECHO_DESKTOP_APP 'PaperEcho.exe')
     }
     if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\PaperEcho\PaperEcho.exe') }
-    $runtime = $candidates | Where-Object { (Test-Path -LiteralPath $_ -PathType Leaf) -and $_.EndsWith('PaperEcho.exe', [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $_) 'resources\core\desktop\electron-poc\headless.mjs') -PathType Leaf) } | Select-Object -First 1
+    $runtime = $candidates | Where-Object {
+        if (-not (Test-Path -LiteralPath $_ -PathType Leaf) -or -not $_.EndsWith('PaperEcho.exe', [StringComparison]::OrdinalIgnoreCase)) { return $false }
+        $core = Join-Path (Split-Path -Parent $_) 'resources\core\desktop'
+        (Test-Path -LiteralPath (Join-Path $core 'electron\headless.mjs') -PathType Leaf) -or
+            (Test-Path -LiteralPath (Join-Path $core 'electron-poc\headless.mjs') -PathType Leaf)
+    } | Select-Object -First 1
     $embedded = [bool]$runtime
     if (-not $runtime) { $runtime = (Get-Command node -CommandType Application -ErrorAction Stop).Source }
     $info = [Diagnostics.ProcessStartInfo]::new()

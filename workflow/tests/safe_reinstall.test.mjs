@@ -27,7 +27,7 @@ test('native installer inspection reads an uninstalled test database without cha
   const spec = path.join(root, 'database.json');
   await fs.writeFile(spec, JSON.stringify({ tables: { Property: { columns: 'Property CHAR(72) NOT NULL, Value CHAR(0)', key: 'Property', rows } }, msi: file, payload, packageCode: `{${randomUUID().toUpperCase()}}` }));
   // Database authoring only: this fixture has no installation sequence or files.
-  execFileSync(process.env.PWSH_PATH, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', path.resolve('desktop/electron-poc/installer-database.ps1'), '-Specification', spec], { timeout: 30000, stdio: 'pipe' });
+  execFileSync(process.env.PWSH_PATH, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', path.resolve('desktop/electron/installer-database.ps1'), '-Specification', spec], { timeout: 30000, stdio: 'pipe' });
   const before = sha256(await fs.readFile(file));
   for (let i = 0; i < 2; i++) {
     const result = await inspectWindowsInstaller(file, { applicationRoot: path.join(root, 'uninstalled-app') });

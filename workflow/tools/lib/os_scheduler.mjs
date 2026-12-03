@@ -90,7 +90,7 @@ export async function inspectOsSchedule({ env = process.env, applicationRoot, pl
     // physical archive and its link count, without changing global noAsar state.
     const physicalFs = process.versions.electron ? (await import('original-fs')).default.promises : fs;
     for (const file of [spec.executable, path.join(paths.applicationRoot, resources, 'app.asar'),
-      path.join(paths.resourceRoot, 'desktop/electron-poc/headless.mjs'), path.join(paths.resourceRoot, 'workflow/tools/runner/main.mjs')]) await trustedFile(file, physicalFs, platform === 'darwin' && file === spec.executable);
+      path.join(paths.resourceRoot, 'desktop/electron/headless.mjs'), path.join(paths.resourceRoot, 'workflow/tools/runner/main.mjs')]) await trustedFile(file, physicalFs, platform === 'darwin' && file === spec.executable);
     if (platform === 'win32') {
       const handle = await fs.open(spec.executable, 'r');
       try { const header = Buffer.alloc(2); await handle.read(header, 0, 2, 0); if (header.toString('ascii') !== 'MZ') fail('SCHEDULER_EXECUTABLE_INVALID'); }

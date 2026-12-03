@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
-import { sandboxWorkspace, sandboxBase, acquireServer, allowedDocument, allowedExternalLink, allowedSupportDownload, preferences } from '../../desktop/electron-poc/shell.mjs';
+import { sandboxWorkspace, sandboxBase, acquireServer, allowedDocument, allowedExternalLink, allowedSupportDownload, preferences } from '../../desktop/electron/shell.mjs';
 process.env.PAPERECHO_SKIP_DOTENV = '1';
 test('only bounded same-origin support ZIP blobs may use the desktop save dialog', () => {
   const origin = 'http://127.0.0.1:8765';

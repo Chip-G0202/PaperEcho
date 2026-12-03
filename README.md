@@ -109,7 +109,7 @@ Desktop、Web、Local 三条路径和 XLSX / DOCX 兼容入口继续保留。概
 │   └── paperecho-update/
 │       └── scripts/update.mjs
 ├── desktop/
-│   ├── electron-poc/
+│   ├── electron/
 │   └── browser-workbench/
 ├── tests/
 │   ├── full_workflow_benchmark/

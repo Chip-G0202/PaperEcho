@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
-import { preparePackagedRuntime } from '../../desktop/electron-poc/runtime.mjs';
+import { preparePackagedRuntime } from '../../desktop/electron/runtime.mjs';
 
 export async function assertPackagedModulePath(root, value) {
   const relative = path.relative(await fs.realpath(root), await fs.realpath(value));

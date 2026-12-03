@@ -4,7 +4,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { getCurrentFuseWire, FuseState, FuseV1Options as F } from '../../desktop/electron-poc/node_modules/@electron/fuses/dist/index.js';
+import { getCurrentFuseWire, FuseState, FuseV1Options as F } from '../../desktop/electron/node_modules/@electron/fuses/dist/index.js';
 import { windowsArgument } from '../../workflow/tools/lib/os_scheduler.mjs';
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const base = path.join(repo, 'tests/runs/scheduler'); await fs.mkdir(base, { recursive: true });

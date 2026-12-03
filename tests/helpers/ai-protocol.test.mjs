@@ -47,7 +47,7 @@ test('active connection test is one bounded request with sanitized errors, never
 });
 
 test('desktop source policy includes the shared browser/request capability module only', async () => {
-  const { sourceAllowed } = await import('../../desktop/electron-poc/package-policy.mjs');
+  const { sourceAllowed } = await import('../../desktop/electron/package-policy.mjs');
   assert.equal(sourceAllowed('workflow/tools/lib/ai_capabilities.cjs'), true);
   assert.equal(sourceAllowed('workflow/tools/lib/unrelated.cjs'), false);
 });

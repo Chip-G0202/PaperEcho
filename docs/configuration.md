@@ -35,19 +35,19 @@ v2.5 的 schema v3 收敛非敏感配置，v4 增加 Radar/Weekly 通知偏好�
 
 ## Windows unpacked runtime
 
-已安装根目录及 `desktop/electron-poc` 的锁定依赖后，在 Dev 仓库运行：
+已安装根目录及 `desktop/electron` 的锁定依赖后，在 Dev 仓库运行：
 
 ```powershell
-npm run package:win --prefix desktop/electron-poc
+npm run package:win --prefix desktop/electron
 node --test tests/helpers/packaging.test.mjs
-npm run smoke:packaged --prefix desktop/electron-poc
+npm run smoke:packaged --prefix desktop/electron
 ```
 
 唯一打包工具为 Electron Packager。构建按代码/模板 allowlist 和 npm production dependency tree 组装一次 `resources/core`；Electron Shell 放入 `app.asar`。物理 workflow、静态资源和依赖只保留一份，供 Electron 与独立 Node 子进程共同读取。产物及报告在 `tests/runs/phase2b/`，不进入 Git。打包使用锁定 Electron npm 包的官方 `checksums.json` 验证 ZIP；`tests/runs/electron-cache/` 中由官方安装器或 `@electron/get` 填充的匹配缓存可离线复用，无需再次获取远程校验表。缺少资产时仍走官方下载和校验，不关闭 TLS/checksum。
 
-Windows ZIP 交付：在有当前 HEAD 的 clean unpacked 构建后运行 `npm run package:zip:win --prefix desktop/electron-poc`。此命令不重建 Electron；复用 Release manifest 的文件、边界、私有内容、ASAR 和 fuse 校验，并拒绝与当前工作树源码不一致的产物。PS7/.NET 按清单创建 ZIP，再逐项解压读取核对长度和 SHA256；输出至独立 `tests/runs/phase2b/zip-*`，含 ZIP、`.sha256` 与 `zip-report.json`。不覆盖旧包，不含用户数据，不上传或放行 Release。
+Windows ZIP 交付：在有当前 HEAD 的 clean unpacked 构建后运行 `npm run package:zip:win --prefix desktop/electron`。此命令不重建 Electron；复用 Release manifest 的文件、边界、私有内容、ASAR 和 fuse 校验，并拒绝与当前工作树源码不一致的产物。PS7/.NET 按清单创建 ZIP，再逐项解压读取核对长度和 SHA256；输出至独立 `tests/runs/phase2b/zip-*`，含 ZIP、`.sha256` 与 `zip-report.json`。不覆盖旧包，不含用户数据，不上传或放行 Release。
 
-Windows 构建将官方自包含 PowerShell ZIP 放入 `resources/powershell`，无需用户安装 PS7、.NET 或设置 PATH。版本、官方 URL 与 SHA256 固定在 `desktop/electron-poc/powershell-runtime.mjs`；构建核对归档哈希、路径、关键文件及实际 Core 版本，保留 MIT LICENSE 与 ThirdPartyNotices。GUI/Headless 的同一 bootstrap 在读取启动位置记录前绑定包内 `pwsh.exe`，覆盖外部 PWSH_PATH；开发脚本仍使用原有显式 PWSH_PATH/PATH。启动失败分类为 `CREDENTIAL_ACL_RUNTIME_UNAVAILABLE`，非预期退出、超时或不可验证结果为 `CREDENTIAL_ACL_CHECK_FAILED`；只有实际 Owner/DACL 断言失败才为 `CREDENTIAL_ACL_UNSAFE`。这些错误均拒绝写入，不迁移数据、不修改全局环境。
+Windows 构建将官方自包含 PowerShell ZIP 放入 `resources/powershell`，无需用户安装 PS7、.NET 或设置 PATH。版本、官方 URL 与 SHA256 固定在 `desktop/electron/powershell-runtime.mjs`；构建核对归档哈希、路径、关键文件及实际 Core 版本，保留 MIT LICENSE 与 ThirdPartyNotices。GUI/Headless 的同一 bootstrap 在读取启动位置记录前绑定包内 `pwsh.exe`，覆盖外部 PWSH_PATH；开发脚本仍使用原有显式 PWSH_PATH/PATH。启动失败分类为 `CREDENTIAL_ACL_RUNTIME_UNAVAILABLE`，非预期退出、超时或不可验证结果为 `CREDENTIAL_ACL_CHECK_FAILED`；只有实际 Owner/DACL 断言失败才为 `CREDENTIAL_ACL_UNSAFE`。这些错误均拒绝写入，不迁移数据、不修改全局环境。
 提交前隔离验收可在同一 ZIP 命令追加 `-- --test-only`，生成明确命名的 TEST-ONLY 候选包；仍验证完整清单、源码、哈希、ASAR及fuses，保留 dirty 状态和 Release BLOCKED。默认命令继续拒绝未提交产物，候选包不作为正式发行包。
 Windows 资源管理器解压较深路径可能报 `0x80010135`；请选择较短且全新的用户可写目标目录，避免同名长目录重复嵌套。不得跳过运行时 DLL 继续启动，也不需要修改系统长路径或安全策略。
 
@@ -77,7 +77,7 @@ schedule spec v1 的任务标识来自规范化数据根 hash，同根重复标�
 
 两条只读命令均不创建日志、目录、任务或临时定义文件；PASS 退出 0、FAIL 退出 2、UNKNOWN 退出 3（参数错误退出 3）。CLI 只返回安全检查 ID/状态、任务策略和以 `__APPLICATION_ROOT__` / `__USER_DATA_ROOT__` / `__CACHE_ROOT__` 代替实际路径的定义模板；非 PASS 不返回定义。模板不能直接当作已注册任务或真实 OS 验收证据。
 
-验证：`node --test workflow/tests/os_scheduler.test.mjs`，加 scheduled-daily、Runner/config/runtime、Secret、Doctor、claim/ledger/recovery 与 Restore gate 回归。已有离线缓存构建：`npm run package:win --prefix desktop/electron-poc`；`node tests/helpers/packaged_scheduler.mjs` 在独立 dummy 根验证真实 native executable、内置 Node、空 PATH、仓库外 cwd、原生参数引用、只读快照、UNKNOWN/恢复阻塞、fuses 与进程清理。原生 raw argv 测试必须同时正确引用 executable argv[0] 和每个参数。最终使用原样 `npm run check`、`npm test`，不降低并行度。
+验证：`node --test workflow/tests/os_scheduler.test.mjs`，加 scheduled-daily、Runner/config/runtime、Secret、Doctor、claim/ledger/recovery 与 Restore gate 回归。已有离线缓存构建：`npm run package:win --prefix desktop/electron`；`node tests/helpers/packaged_scheduler.mjs` 在独立 dummy 根验证真实 native executable、内置 Node、空 PATH、仓库外 cwd、原生参数引用、只读快照、UNKNOWN/恢复阻塞、fuses 与进程清理。原生 raw argv 测试必须同时正确引用 executable argv[0] 和每个参数。最终使用原样 `npm run check`、`npm test`，不降低并行度。
 
 Phase 5A 的结果仅为离线/模拟验证，不代表真实 OS 注册通过。Windows 的 Phase 5B 验证范围见下节；休眠重启、未登录运行和 macOS 实机行为仍未验证。
 
@@ -132,7 +132,7 @@ PaperEcho.exe --headless --runtime-layout installed --user-data-root "<host data
 
 `--upgrade-preflight` 返回相同安全摘要和简化步骤；与 `--upgrade-dry-run`、workflow 参数互斥。密码沿用 Backup 的隐藏终端或显式 stdin，不接受 argv/env 密码。退出码 PASS/WARN 为 0，BLOCKED 为 2，UNKNOWN/参数错误为 3。源布局可选 dev/portable/installed，目标可选 portable/installed；Portable 仍受统一程序内数据子目录边界约束。源码入口为 `node workflow/tools/runner/main.mjs` 加相同 Upgrade 参数，目标程序证据不充分时不能得到 PASS。
 
-验证：`node --test workflow/tests/upgrade_preflight.test.mjs`，配合 Config、Runtime、Secret、Backup/Verify、Restore transaction、Stage0/ledger/recovery、Scheduler 和 Doctor 回归。`tests/helpers/upgrade-v2.5-runtime-contract.txt` 是上述 tag 的公开源文件 fixture，不作为代码执行。离线缓存构建 `npm run package:win --prefix desktop/electron-poc` 后，`node tests/helpers/packaged_upgrade.mjs` 核对最终源码、真实 native executable/内置 Node、空 PATH、仓库外 cwd、Portable/Installed、源文件 hash 不变、目标不存在与进程退出。最终运行默认 `npm test`、`npm run check` 和 diff check，不降低并行度。所有测试数据虚构，不访问 Production。
+验证：`node --test workflow/tests/upgrade_preflight.test.mjs`，配合 Config、Runtime、Secret、Backup/Verify、Restore transaction、Stage0/ledger/recovery、Scheduler 和 Doctor 回归。`tests/helpers/upgrade-v2.5-runtime-contract.txt` 是上述 tag 的公开源文件 fixture，不作为代码执行。离线缓存构建 `npm run package:win --prefix desktop/electron` 后，`node tests/helpers/packaged_upgrade.mjs` 核对最终源码、真实 native executable/内置 Node、空 PATH、仓库外 cwd、Portable/Installed、源文件 hash 不变、目标不存在与进程退出。最终运行默认 `npm test`、`npm run check` 和 diff check，不降低并行度。所有测试数据虚构，不访问 Production。
 
 Phase 6B 的合成工作区执行见下一节；Phase 6C 的真实安装升级尚未实现。Phase 3A Installer 仍 Blocked，Phase 5B 真实 OS 注册仍待可信 VM，macOS 未实测。契约识别不替代完整安装资产完整性、签名或发行 Gate。
 
@@ -193,7 +193,7 @@ Headless 不导入向导，也不弹窗等待配置；缺少配置或必要依�
 
 Secret 最终 ACL 校验失败后的原子回滚复用 `atomic_json.mjs` 的有界瞬时重命名重试；持久失败仍保留受保护的 rollback 旧值并报告 `CREDENTIAL_RECOVERY_REQUIRED`，不能冒报保存成功。对应安全回归在 `control_credentials.test.mjs`。
 
-验证入口：`node --test workflow/tests/control_setup.test.mjs`，加 ConfigService/SecretService/runtime/preflight/HTTP/UI 回归；`npm run smoke:packaged --prefix desktop/electron-poc` 在隔离假 AppData、空 PATH、只读程序目录验证三尺寸首次向导、保存失败恢复、Secret、重复进入及独立 Headless。原 Electron smoke 同时保留导航/renderer/ownership/fuses 检查；截图需真实绘制并拒绝空白图。最终运行 `npm run check`、`npm test` 和 diff check。Windows Installer Phase 3A 仍因缺少可信隔离安装环境而 Blocked；本向导不改变该 Gate。
+验证入口：`node --test workflow/tests/control_setup.test.mjs`，加 ConfigService/SecretService/runtime/preflight/HTTP/UI 回归；`npm run smoke:packaged --prefix desktop/electron` 在隔离假 AppData、空 PATH、只读程序目录验证三尺寸首次向导、保存失败恢复、Secret、重复进入及独立 Headless。原 Electron smoke 同时保留导航/renderer/ownership/fuses 检查；截图需真实绘制并拒绝空白图。最终运行 `npm run check`、`npm test` 和 diff check。Windows Installer Phase 3A 仍因缺少可信隔离安装环境而 Blocked；本向导不改变该 Gate。
 
 ## Doctor / System Health
 
@@ -209,7 +209,7 @@ Control Center 的“系统”页提供显式的“检查 / 刷新健康状态�
 
 检查单项默认上限 2.5 秒，凭据检查 20 秒；最多检查 100 个顶层运行条目、100 个反馈条目和当前运行 8 个通知回执，单 JSON 默认 1 MiB，反馈事件 128 KiB。超过限制返回 UNKNOWN，不递归扫描历史、论文或日志。超时只终止诊断等待，不取消或更改业务状态。
 
-验证：`node --test workflow/tests/control_doctor.test.mjs`，加 preflight、runtime、Secret、安全、ledger/recovery、研究反馈和 HTTP/UI 回归；打包 GUI/Headless 使用 `npm run smoke:packaged --prefix desktop/electron-poc`，检查显式刷新、三尺寸、空 PATH 和 Doctor 前后数据快照不变。Windows Installer Phase 3A 仍为 Blocked；Phase 5 仅完成上节离线契约，Phase 5B/6 未实施。
+验证：`node --test workflow/tests/control_doctor.test.mjs`，加 preflight、runtime、Secret、安全、ledger/recovery、研究反馈和 HTTP/UI 回归；打包 GUI/Headless 使用 `npm run smoke:packaged --prefix desktop/electron`，检查显式刷新、三尺寸、空 PATH 和 Doctor 前后数据快照不变。Windows Installer Phase 3A 仍为 Blocked；Phase 5 仅完成上节离线契约，Phase 5B/6 未实施。
 
 ## 用户数据备份与 Verify
 
@@ -239,7 +239,7 @@ Verify 不解析现有数据根、不加载 `.env`、不创建目录或解密副
 
 断网普通用户 Guest 已验证 TEST ONLY 2.6.0→2.6.1 正常手动重装：预检及模拟确认/取消、未授权和过期计划拒绝通过，卸载与新装均退出 0；安装后旧/新 ProductState 为 -1/5、版本为 2.6.1，无活动 MSI 事务。同一状态下的独立只读 audit 退出 0，九类 owner、数据和备份哈希、Secret ACL、Doctor 及 Scheduler 检查通过。此证据仅覆盖正常流程；完整安装 GUI、失败恢复、MSP 技术路径和历史 MSI 原子回滚仍未通过，不能据此宣布完整方案 B 或 Release 完成。
 
-验证：`node --test workflow/tests/backup.test.mjs`，配合 Local、Secret、Runtime Root、Runner 与 ledger/recovery 回归。Local fixture 必须符合真实 Import 的“标题 + 稳定身份”契约，标题单独存在仍应被拒绝。Windows 使用已校验的本地 Electron ZIP 执行 `npm run package:win --prefix desktop/electron-poc`，随后 `npm run smoke:packaged --prefix desktop/electron-poc`，验证空 PATH、仓库外 cwd 下的真实 packaged Backup/Verify、源数据快照和独立 Headless。macOS 未实测；Phase 3A 仍为 Blocked。
+验证：`node --test workflow/tests/backup.test.mjs`，配合 Local、Secret、Runtime Root、Runner 与 ledger/recovery 回归。Local fixture 必须符合真实 Import 的“标题 + 稳定身份”契约，标题单独存在仍应被拒绝。Windows 使用已校验的本地 Electron ZIP 执行 `npm run package:win --prefix desktop/electron`，随后 `npm run smoke:packaged --prefix desktop/electron`，验证空 PATH、仓库外 cwd 下的真实 packaged Backup/Verify、源数据快照和独立 Headless。macOS 未实测；Phase 3A 仍为 Blocked。
 
 ## 恢复到全新 User Data Root
 
@@ -249,7 +249,7 @@ Verify 不解析现有数据根、不加载 `.env`、不创建目录或解密副
 
 恢复保留历史文件字节，另写 `.paperecho-restore.json`，标记 `restored-history-only`、`requiresStateReview:true`、`reactivateClaims:false`。成功恢复不等于可以运行 workflow：preflight 阻止普通、scheduled 和 `--check` 自动激活历史状态；Doctor 可确认配置和 Secret，同时报告 `canRun:false`。本入口不提供解除历史审阅门槛或覆盖已有根；已有根必须使用下述显式事务入口。发布前失败只清理本次身份核对通过的 staging；清理失败为 `RESTORE_CLEANUP_REQUIRED`，发布后检查失败为 `RESTORE_PUBLISHED_INSPECTION_REQUIRED`，均不得冒报成功。
 
-验证入口：`node --test workflow/tests/restore.test.mjs workflow/tests/backup.test.mjs`，配合 Secret、runtime、ledger/recovery、Doctor 与 Runner 回归；离线构建后用 `npm run smoke:packaged --prefix desktop/electron-poc` 验证真实内置运行时的 Backup→Verify→Restore→Doctor、逐文件 hash、历史执行阻断、源数据不变和进程退出。Doctor 业务快照只排除正式 resolver 给出的 Temporary Root，并要求诊断后其中无残留文件；PowerShell ACL 检查的临时编译文件不算业务状态。最后运行默认 `npm test`、`npm run check` 与 diff check。
+验证入口：`node --test workflow/tests/restore.test.mjs workflow/tests/backup.test.mjs`，配合 Secret、runtime、ledger/recovery、Doctor 与 Runner 回归；离线构建后用 `npm run smoke:packaged --prefix desktop/electron` 验证真实内置运行时的 Backup→Verify→Restore→Doctor、逐文件 hash、历史执行阻断、源数据不变和进程退出。Doctor 业务快照只排除正式 resolver 给出的 Temporary Root，并要求诊断后其中无残留文件；PowerShell ACL 检查的临时编译文件不算业务状态。最后运行默认 `npm test`、`npm run check` 与 diff check。
 
 Windows ACL 负例在隔离 staging 的测试 `.env` 上使用 `.NET FileSystemAclExtensions.GetAccessControl(file, AccessControlSections.Access)` 和 `SetAccessControl`，只增加不安全 DACL ACE。重新读取 Access 验证 Everyone ReadData Allow 确实存在且无对应 Deny，另读 Owner 确认未改变，再调用正式 Restore 并断言 `CREDENTIAL_ACL_UNSAFE`、未发布及清理完成。此方法无需管理员或 `SeSecurityPrivilege`，不读取或改写 SACL；不能用通用 `Set-Acl` 的权限异常代替正式安全拒绝断言。
 
@@ -263,7 +263,7 @@ Windows NTFS / PowerShell 7 下，Shared Runner 与 `PaperEcho-headless.cmd` 共
 
 提交后旧根继续私有保留；回滚也不删除未知文件。当前不提供自动清理旧根，已有保留事务会阻止下一次替换。恢复仍保留历史字节与 `requiresStateReview`，不自动激活 workflow、claim、通知或外部操作。
 
-验证：`node --test workflow/tests/restore_transaction.test.mjs workflow/tests/restore_transaction_crash.test.mjs workflow/tests/restore_transaction_security.test.mjs`，配合 Backup/Verify、Secret、NTFS、runtime、ledger/recovery 与 Doctor 回归。`npm run smoke:packaged --prefix desktop/electron-poc` 使用真实内置运行时和隔离 fixture 验证替换、回滚、中断恢复及三尺寸阻塞页面；默认 `npm test` 不覆盖文件并行度。macOS 未实测，Phase 3A Installer 仍为 Blocked。
+验证：`node --test workflow/tests/restore_transaction.test.mjs workflow/tests/restore_transaction_crash.test.mjs workflow/tests/restore_transaction_security.test.mjs`，配合 Backup/Verify、Secret、NTFS、runtime、ledger/recovery 与 Doctor 回归。`npm run smoke:packaged --prefix desktop/electron` 使用真实内置运行时和隔离 fixture 验证替换、回滚、中断恢复及三尺寸阻塞页面；默认 `npm test` 不覆盖文件并行度。macOS 未实测，Phase 3A Installer 仍为 Blocked。
 
 ## Support Bundle
 
@@ -273,7 +273,7 @@ schema v1 固定四个 UTF-8 JSON：`manifest.json`、`doctor-summary.json`、`r
 
 限制：4 个文件，单文件 32 KiB，总解压内容与 ZIP 各 64 KiB，最多 100 项 Doctor 检查和最近 200 条日志事件，导出响应时限 10 秒。每个服务实例仅允许一个在途导出；取消或超时后，正在进行的只读检查结束前不释放名额。日志读取失败或轮转期间无法取得完整记录时明确 omitted，不修改或轮转日志。manifest 记录导出时间、限制及三个内容文件的大小和 SHA256；manifest 不自哈希，包未签名，SHA256 仅用于内容完整性检查，不证明来源。
 
-验证：`node --test workflow/tests/control_support_bundle.test.mjs`，配合 Doctor、RuntimeLog、Secret、HTTP、runtime 与 UI 回归；`npm run smoke:packaged --prefix desktop/electron-poc` 验证真实三尺寸 POST、原生下载、ZIP 解包/hash、键盘焦点及独立 Headless。Electron smoke 跨进程求值只返回可序列化值；修改函数属性的测试脚本以 `void 0` 结束。异步导出等待下载事件和页面状态，不用固定延时猜测完成。按钮禁用后只在原控件仍连接且焦点退回 body 时恢复焦点，不抢走用户已选择的其它控件。macOS 未实测，Phase 3A 仍为 Blocked。
+验证：`node --test workflow/tests/control_support_bundle.test.mjs`，配合 Doctor、RuntimeLog、Secret、HTTP、runtime 与 UI 回归；`npm run smoke:packaged --prefix desktop/electron` 验证真实三尺寸 POST、原生下载、ZIP 解包/hash、键盘焦点及独立 Headless。Electron smoke 跨进程求值只返回可序列化值；修改函数属性的测试脚本以 `void 0` 结束。异步导出等待下载事件和页面状态，不用固定延时猜测完成。按钮禁用后只在原控件仍连接且焦点退回 body 时恢复焦点，不抢走用户已选择的其它控件。macOS 未实测，Phase 3A 仍为 Blocked。
 
 ## RuntimeLog 与日志轮转
 
@@ -285,7 +285,7 @@ schema v1 固定四个 UTF-8 JSON：`manifest.json`、`doctor-summary.json`、`r
 
 链接、hardlink、未知 ownership 与越界路径安全拒绝；不扩大目录权限。锁等待有上限，只允许回收本机已确认死亡且未被替换的陈旧锁，不接管远程或存活进程。Doctor 只读检查目录权限元数据、大小、ownership 和锁状态；不创建探针、不清理、不轮转。最近日志错误只报告当前进程确知的证据，不推断其他进程历史；权限元数据检查不等于实际写入已成功。
 
-验证：`node --test workflow/tests/runtime_logging.test.mjs workflow/tests/control_doctor.test.mjs`，覆盖跨进程成功事件完整性、容量轮转、故障释放/恢复、正文脱敏、业务文件保护和只读诊断；再运行相关 Runner/Secret/runtime/workspace 回归、`npm run check`、`npm test`。`npm run smoke:packaged --prefix desktop/electron-poc` 检查真实三尺寸 GUI、Headless、四个隔离日志根、只读程序目录、无残留锁及 Doctor 前后快照。Packaged smoke 必须复用已初始化的 ASAR shell 入口，避免测试加载另一份模块实例。macOS 未实测；Phase 3A 仍为 Blocked。
+验证：`node --test workflow/tests/runtime_logging.test.mjs workflow/tests/control_doctor.test.mjs`，覆盖跨进程成功事件完整性、容量轮转、故障释放/恢复、正文脱敏、业务文件保护和只读诊断；再运行相关 Runner/Secret/runtime/workspace 回归、`npm run check`、`npm test`。`npm run smoke:packaged --prefix desktop/electron` 检查真实三尺寸 GUI、Headless、四个隔离日志根、只读程序目录、无残留锁及 Doctor 前后快照。Packaged smoke 必须复用已初始化的 ASAR shell 入口，避免测试加载另一份模块实例。macOS 未实测；Phase 3A 仍为 Blocked。
 
 RuntimeLog 并发定向检查可运行 `node --test --test-name-pattern="concurrent instances and processes|concurrent processes rotate bounded" workflow/tests/runtime_logging.test.mjs`。测试等待所有子进程的 `close` 后才清理独立 fixture；安全诊断区分同进程实例与子进程阶段，仅记录操作、flags、PID 和锁资源状态。单项或全量通过不能证明历史 Windows EPERM 根因已经修复。
 

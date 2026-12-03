@@ -5,15 +5,15 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import JSZip from 'jszip';
-import { createReleaseManifest } from '../../desktop/electron-poc/release.mjs';
-import { packageZip } from '../../desktop/electron-poc/package-zip.mjs';
+import { createReleaseManifest } from '../../desktop/electron/release.mjs';
+import { packageZip } from '../../desktop/electron/package-zip.mjs';
 
 const commit = 'a'.repeat(40), inspect = async () => ({ arch: 'x64', signature: 'NOT_SIGNED', fuses: 'MOCK', asar: 'MOCK' });
 async function fixture(t, dirty = false) {
   const base = path.resolve('tests/runs/zip-tests'); await fs.mkdir(base, { recursive: true });
   const parent = await fs.mkdtemp(path.join(base, '包 空间-')), root = path.join(parent, 'application');
   t.after(() => fs.rm(parent, { recursive: true, force: true }));
-  const sources = ['desktop/electron-poc/headless.mjs', 'workflow/tools/lib/runtime_config.mjs', 'workflow/tools/runner/main.mjs'];
+  const sources = ['desktop/electron/headless.mjs', 'workflow/tools/lib/runtime_config.mjs', 'workflow/tools/runner/main.mjs'];
   const files = { 'PaperEcho.exe': 'dummy executable', 'PaperEcho-headless.cmd': 'dummy launcher', 'resources/app.asar': 'dummy ASAR',
     version: '44.7.2', 'resources/core/package.json': JSON.stringify({ name: 'paperecho-core', version: '2.6.0', type: 'module', dependencies: { dummy: '1.0.0' } }),
     'resources/core/node_modules/dummy/package.json': '{"name":"dummy","version":"1.0.0"}', 'resources/core/node_modules/dummy/native.node': 'native dummy bytes' };
@@ -58,7 +58,7 @@ test('native ZIP writer rejects traversal and aliases, and never overwrites an e
   await fs.writeFile(destination, 'protected');
   for (const names of [['../escape'], ['C:/escape'], ['/escape'], ['a\\escape'], ['A', 'a'], ['PaperEcho.exe']]) {
     await fs.writeFile(plan, JSON.stringify({ root: f.root, prefix: 'PaperEcho', files: names.map(name => ({ path: name, size: 0, sha256: '0'.repeat(64) })) }));
-    assert.throws(() => execFileSync(process.env.PWSH_PATH || 'pwsh.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', path.resolve('desktop/electron-poc/zip-win.ps1'), '-Plan', plan, '-Destination', destination], { windowsHide: true, stdio: 'pipe' }));
+    assert.throws(() => execFileSync(process.env.PWSH_PATH || 'pwsh.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', path.resolve('desktop/electron/zip-win.ps1'), '-Plan', plan, '-Destination', destination], { windowsHide: true, stdio: 'pipe' }));
     assert.equal(await fs.readFile(destination, 'utf8'), 'protected');
   }
 });

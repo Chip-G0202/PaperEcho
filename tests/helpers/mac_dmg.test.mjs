@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { macOptions, macFuseConfig, macSourceAllowed, macBundleId, buildTestDmg, finalizeMacBundle, macSigningStatus } from '../../desktop/electron-poc/package-mac-dmg.mjs';
-import { appVersion, fuseConfig } from '../../desktop/electron-poc/package-policy.mjs';
-import { nativeSmoke } from '../../desktop/electron-poc/mac-native-smoke.mjs';
+import { macOptions, macFuseConfig, macSourceAllowed, macBundleId, buildTestDmg, finalizeMacBundle, macSigningStatus } from '../../desktop/electron/package-mac-dmg.mjs';
+import { appVersion, fuseConfig } from '../../desktop/electron/package-policy.mjs';
+import { nativeSmoke } from '../../desktop/electron/mac-native-smoke.mjs';
 
 test('Mac TEST-ONLY package reuses version, resources and fuses, single architecture, without implicit signing', () => {
   const options = macOptions('/synthetic/build', { fixture: 'checksum' }, '44.7.2');
@@ -17,17 +17,17 @@ test('Mac TEST-ONLY package reuses version, resources and fuses, single architec
 });
 test('Mac source policy excludes secrets, user state, build inputs and packaged test probes', () => {
   for (const file of ['.env', 'config/paperecho.config.json', 'tests/runs/data.json', 'tests/helpers/packaged_probe.mjs', 'README.md', '.github/workflows/mac-dmg-manual.yml']) assert.equal(macSourceAllowed(file), false, file);
-  for (const file of ['workflow/tools/lib/macos_launchagent.mjs', 'workflow/tools/web/static/app.js', 'desktop/electron-poc/headless.mjs', 'config/paperecho.config.example.json']) assert.equal(macSourceAllowed(file), true, file);
+  for (const file of ['workflow/tools/lib/macos_launchagent.mjs', 'workflow/tools/web/static/app.js', 'desktop/electron/headless.mjs', 'config/paperecho.config.example.json']) assert.equal(macSourceAllowed(file), true, file);
 });
 test('Mac build fails before any build or system command on an unsupported host', async () => {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') await assert.rejects(buildTestDmg(), /MACOS_ARM64_BUILD_REQUIRED/);
 });
 test('manual workflow uses the existing distribution command and uploads only verified DMG output', async () => {
-  const pkg = JSON.parse(await fs.readFile(new URL('../../desktop/electron-poc/package.json', import.meta.url)));
+  const pkg = JSON.parse(await fs.readFile(new URL('../../desktop/electron/package.json', import.meta.url)));
   assert.equal(pkg.scripts['package:dmg:mac'], 'node package-mac-dmg.mjs');
   const workflow = await fs.readFile(new URL('../../.github/workflows/mac-dmg-manual.yml', import.meta.url), 'utf8');
   assert.equal(pkg.scripts['package:dmg'], 'node package-mac-dmg.mjs --distribution');
-  assert.match(workflow, /npm run package:dmg --prefix desktop\/electron-poc/);
+  assert.match(workflow, /npm run package:dmg --prefix desktop\/electron/);
   assert.doesNotMatch(workflow, /secrets\.|self-hosted|macos-.*-large|always\(|continue-on-error|schedule:|pull_request:|push:|^\s*cache:|npm test|release create/m);
   assert.match(workflow, /package-manager-cache: false/);
   assert.match(workflow, /retention-days: 3/); assert.match(workflow, /persist-credentials: false/);
@@ -70,7 +70,7 @@ test('native smoke verifies signature then bundled dependencies and the formal i
   }
   assert.equal(report.headless.preflight.productionExecuted, false);
   assert.equal(report.gui, 'NOT_TESTED'); assert.equal(report.gatekeeper, 'NOT_TESTED');
-  const builder = await fs.readFile(new URL('../../desktop/electron-poc/package-mac-dmg.mjs', import.meta.url), 'utf8');
+  const builder = await fs.readFile(new URL('../../desktop/electron/package-mac-dmg.mjs', import.meta.url), 'utf8');
   assert.ok(builder.indexOf('await finalizeMacBundle(bundle') < builder.indexOf("['create', '-volname'"));
 });
 test('invalid codesign stops before launch, retaining the actual error and no signature repair', async () => {
@@ -111,9 +111,9 @@ test('final TEST-ONLY signature follows fuse changes and precedes strict native 
   assert.equal(result, 'verified'); assert.deepEqual(calls, ['flip', 'sign', 'smoke']);
   assert.deepEqual(macSigningStatus, { runtimeSignatureAfterFuseChanges: 'AD_HOC_TEST_ONLY',
     developerIdSigning: 'DEVELOPER_ID_NOT_PERFORMED', notarization: 'NOTARIZATION_NOT_PERFORMED' });
-  const builder = await fs.readFile(new URL('../../desktop/electron-poc/package-mac-dmg.mjs', import.meta.url), 'utf8');
+  const builder = await fs.readFile(new URL('../../desktop/electron/package-mac-dmg.mjs', import.meta.url), 'utf8');
   assert.match(builder, /\.\.\.macSigningStatus, signatureValidity: 'VERIFIED'/);
-  const windows = await fs.readFile(new URL('../../desktop/electron-poc/package-win.mjs', import.meta.url), 'utf8');
+  const windows = await fs.readFile(new URL('../../desktop/electron/package-win.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(windows, /finalizeMacBundle|macSigningStatus|osx-sign/);
 });
 test('a failed final signature cannot reach native headless smoke or artifact construction', async () => {

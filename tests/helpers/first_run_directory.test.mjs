@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { trustedFirstRunFrame, selectFirstRunDirectory } from '../../desktop/electron-poc/shell.mjs';
+import { trustedFirstRunFrame, selectFirstRunDirectory } from '../../desktop/electron/shell.mjs';
 import * as owner from '../../workflow/tools/lib/startup_location.mjs';
 import { resolveRuntimePaths, prepareRuntimePaths } from '../../workflow/tools/lib/runtime_config.mjs';
 import vm from 'node:vm';
@@ -95,11 +95,11 @@ test('restart failure reports restart-required, retains record and old root, and
   assert.equal(JSON.parse(await fs.readFile(f.record, 'utf8')).dataRoot, f.target);
 });
 test('preload exposes no caller-chosen paths, generic IPC or Node API and packaged integrity covers it', async () => {
-  const preload = await fs.readFile('desktop/electron-poc/preload.cjs', 'utf8');
+  const preload = await fs.readFile('desktop/electron/preload.cjs', 'utf8');
   assert.match(preload, /status: \(\) => ipcRenderer.invoke\('first-run-directory', 'status'\)/);
   assert.match(preload, /choose: \(\) => ipcRenderer.invoke\('first-run-directory', 'choose'\)/);
   assert.equal(preload.includes('node:fs'), false);
-  for (const file of ['package-win.mjs', 'release.mjs', 'package-policy.mjs']) assert.match(await fs.readFile(path.join('desktop/electron-poc', file), 'utf8'), /preload.cjs/);
+  for (const file of ['package-win.mjs', 'release.mjs', 'package-policy.mjs']) assert.match(await fs.readFile(path.join('desktop/electron', file), 'utf8'), /preload.cjs/);
 });
 test('Wizard blocks competing edits while selecting, restores cancel/error state and never unlocks after save', async () => {
   const script = await fs.readFile('workflow/tools/web/static/app.js', 'utf8');
