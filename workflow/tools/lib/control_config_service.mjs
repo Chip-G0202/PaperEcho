@@ -6,7 +6,7 @@ import { isIP } from 'node:net';
 import { writeAtomicJson, withAtomicJsonLock } from './atomic_json.mjs';
 import { validateRunnerConfigObject } from '../runner/config_loader.mjs';
 import { buildPubMedQueryFromKeywordGroups, loadSourceSelectionConfig } from './literature_config.mjs';
-import { readApplicationConfig, applicationConfigPath, DOMAIN_SECTIONS, isValidRssPublicationTitle } from './application_config.mjs';
+import { readApplicationConfig, applicationConfigPath, APPLICATION_SCHEMA_VERSION, DOMAIN_SECTIONS, isValidRssPublicationTitle } from './application_config.mjs';
 import { sanitizeSourceUrl } from '../stage1/source_state.mjs';
 import { migrateApplicationConfig, upgradeNotificationConfig, upgradeNotificationChannelsConfig, upgradeOutboundChannelsConfig } from './application_config_migration.mjs';
 import { isValidSmtpHost } from '../stage5/email_sender.mjs';
@@ -214,14 +214,31 @@ export class ConfigService {
     if (canonical) return file === 'paperecho.config.json' ? canonical : structuredClone(canonical[DOMAIN_SECTIONS[file]] || {});
     return JSON.parse(await fs.readFile(this.ownerPath(file), 'utf8'));
   }
+  async readTemplate() {
+    const paths = resolveRuntimePaths({ applicationRoot: this.root, env: this.env });
+    const templates = paths.layout === 'dev' ? this.root : paths.resourceRoot;
+    return JSON.parse(await fs.readFile(path.join(templates, 'config', 'paperecho.config.example.json'), 'utf8'));
+  }
+  async hasSavedOwner(file) {
+    const target = file === 'paperecho.config.json'
+      ? applicationConfigPath({ root: this.root, env: this.env, configPath: this.configPath })
+      : this.ownerPath(file);
+    try { await fs.lstat(target); return true; }
+    catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  }
   async readOwnerOrTemplate(file) {
     try { return { value: await this.readOwner(file), present: true }; }
     catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      if (file === 'paperecho.config.json') {
-        const paths = resolveRuntimePaths({ applicationRoot: this.root, env: this.env });
-        const templates = paths.layout === 'dev' ? this.root : paths.resourceRoot;
-        return { value: JSON.parse(await fs.readFile(path.join(templates, 'config', 'paperecho.config.example.json'), 'utf8')), present: false };
+      if (file === 'paperecho.config.json') return { value: await this.readTemplate(), present: false };
+      if (!await this.hasSavedOwner('paperecho.config.json')) {
+        const template = await this.readTemplate().catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+          return null;
+        });
+        if (template?.schemaVersion === APPLICATION_SCHEMA_VERSION) {
+          return { value: template[DOMAIN_SECTIONS[file]] || {}, present: false };
+        }
       }
       if (Object.hasOwn(INITIAL_OWNER_VALUES, file)) return { value: structuredClone(INITIAL_OWNER_VALUES[file]), present: false };
       throw error;
@@ -353,6 +370,31 @@ export class ConfigService {
       await this.atomicOptions?.validateTemporary?.(temporary);
     };
     const receipt = () => ({ saved: true, results: resolved.map(({ id, definition }) => ({ id, saved: true, reload: definition.reload })) });
+    if (!await this.hasSavedOwner('paperecho.config.json')) {
+      const template = await this.readTemplate().catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      if (template?.schemaVersion === APPLICATION_SCHEMA_VERSION) {
+        const legacyOwners = await Promise.all(Object.keys(DOMAIN_SECTIONS).map(file => this.hasSavedOwner(file)));
+        if (!legacyOwners.some(Boolean)) {
+          const target = applicationConfigPath({ root: this.root, env: this.env, configPath: this.configPath });
+          return withAtomicJsonLock(target, async () => {
+            const current = readApplicationConfig({ root: this.root, env: this.env, configPath: target });
+            if (!current && await this.hasSavedOwner('paperecho.config.json')) throw new Error('CONFIG_MIGRATION_REQUIRED');
+            const candidate = current || template;
+            await prepareCanonical(candidate);
+            await writeAtomicJson(target, candidate, { ...this.atomicOptions, validateTemporary: verifyCanonical });
+            return receipt();
+          });
+        }
+        if (ownerFiles.includes('paperecho.config.json')) {
+          await migrateApplicationConfig({ root: this.root, env: this.env, configPath: this.configPath, prepare: prepareCanonical,
+            atomicOptions: { ...this.atomicOptions, validateTemporary: verifyCanonical } });
+          return receipt();
+        }
+      }
+    }
     if ((notificationEdit || automationEdit) && (readApplicationConfig({ root: this.root, env: this.env, configPath: this.configPath })?.schemaVersion || 0) < 6) {
       // First migration and the requested edit share one lock and one verified publication.
       await migrateApplicationConfig({ root: this.root, env: this.env, configPath: applicationConfigPath({ root: this.root, env: this.env, configPath: this.configPath }), prepare: prepareCanonical,

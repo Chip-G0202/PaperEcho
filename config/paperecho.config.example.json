@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 6,
   "mode": null,
   "profile": "standard",
   "common": {
@@ -10,9 +10,7 @@
       "mode": null,
       "requireRealModel": false,
       "preferenceApiKeyEnv": "PREFERENCE_LEARNING_API_KEY",
-      "translationApiKeyEnv": "TITLE_TRANSLATION_API_KEY",
-      "preferenceConfig": "preference_learning.config.json",
-      "translationConfig": "title_translation.config.json"
+      "translationApiKeyEnv": "TITLE_TRANSLATION_API_KEY"
     },
     "email": {
       "enabled": false,
@@ -45,6 +43,26 @@
         "root": "../review_results/notification_receipts",
         "retryFailed": true,
         "unknownPolicy": "hold"
+      },
+      "radar": {
+        "enabled": true
+      },
+      "weekly": {
+        "enabled": true
+      },
+      "channels": {
+        "qq": {
+          "enabled": false
+        },
+        "wechat": {
+          "enabled": false
+        },
+        "feishu": {
+          "enabled": false
+        },
+        "wecom": {
+          "enabled": false
+        }
       }
     },
     "radar": {
@@ -78,5 +96,389 @@
     "input": null,
     "outputRoot": null,
     "feedback": null
+  },
+  "weekly": {
+    "intervalDays": 7
+  },
+  "sources": {
+    "version": 1,
+    "description": "研究领域驱动的检索源选择配置。根据 research_domain 决定运行时启用哪些检索源，而不是默认所有源一起跑。",
+    "research_domain": "unknown",
+    "domain_options": {
+      "biomedical": {
+        "label": "生物医学 / 临床医学 / 药学 / 公共卫生 / 生物学",
+        "primary_sources": [
+          "pubmed_pmc"
+        ],
+        "supplemental_sources": [
+          "rss"
+        ],
+        "notes": "默认 PubMed/PMC 为主检索源，RSS 为补充，OpenAlex 默认不启用"
+      },
+      "non_biomedical_stem": {
+        "label": "传统理工 / 计算机 / 工程 / 材料 / 化学 / 物理 / 数学",
+        "primary_sources": [
+          "openalex",
+          "semantic_scholar"
+        ],
+        "supplemental_sources": [
+          "rss"
+        ],
+        "notes": "默认 OpenAlex 与 Semantic Scholar 为综合检索源，RSS 为补充，PubMed/PMC 默认不启用"
+      },
+      "education_social_science": {
+        "label": "教育 / 社科 / 管理 / 人文 / 经济 / 心理",
+        "primary_sources": [
+          "openalex",
+          "semantic_scholar"
+        ],
+        "supplemental_sources": [
+          "rss"
+        ],
+        "notes": "默认 OpenAlex 与 Semantic Scholar 为综合检索源，RSS 为补充，PubMed/PMC 默认不启用"
+      },
+      "mixed_biomedical_technical": {
+        "label": "混合领域 (medical AI / bioinformatics / health education / health informatics)",
+        "primary_sources": [
+          "pubmed_pmc",
+          "openalex"
+        ],
+        "supplemental_sources": [
+          "semantic_scholar",
+          "rss"
+        ],
+        "notes": "必须由配置显式声明 mixed，允许 PubMed/PMC + OpenAlex 混合检索"
+      },
+      "unknown": {
+        "label": "未知 / 信息不足 / 需人工确认",
+        "primary_sources": [],
+        "supplemental_sources": [
+          "rss"
+        ],
+        "notes": "不猜测调用源，require_manual_confirmation=true 时仅 RSS 补充可用"
+      }
+    },
+    "override_enabled_sources": null,
+    "require_manual_confirmation": true,
+    "retrieval": {
+      "diagnostics": {
+        "enabled": true,
+        "low_yield_threshold": 5,
+        "probe_budget": 6
+      },
+      "openalex": {
+        "request_budget": 8,
+        "semantic_rescue_enabled": true,
+        "semantic_rescue_max_results": 25
+      },
+      "semantic_scholar": {
+        "query": "",
+        "search_mode": "bulk",
+        "per_page": 25,
+        "max_pages": 8,
+        "max_results": 1000,
+        "days_back": 10,
+        "overlap_days": 3,
+        "request_budget": 4,
+        "concurrency": 1,
+        "max_encoded_url_length": 3800,
+        "max_query_characters": 3500
+      },
+      "crossref": {
+        "enabled": false,
+        "query": "",
+        "mailto": "",
+        "per_page": 50,
+        "max_pages": 8,
+        "max_results": 1000,
+        "days_back": 10,
+        "overlap_days": 2,
+        "rescue_enabled": true,
+        "request_budget": 4,
+        "query_budget": 3
+      },
+      "arxiv": {
+        "enabled": false,
+        "query": "",
+        "per_page": 25,
+        "request_budget": 5,
+        "max_pages": 6,
+        "max_results": 500,
+        "days_back": 10,
+        "overlap_days": 2,
+        "update_checks_enabled": true,
+        "update_id_limit": 10
+      },
+      "europe_pmc": {
+        "enabled": false,
+        "query": "",
+        "per_page": 50,
+        "max_pages": 8,
+        "max_results": 1000,
+        "days_back": 10,
+        "overlap_days": 2,
+        "rescue_enabled": true,
+        "validated_unique_recall": true,
+        "request_budget": 4,
+        "include_preprints": false,
+        "synonym": true
+      }
+    },
+    "notes": "Select and review sources for your own research domain."
+  },
+  "rss": {
+    "version": 1,
+    "description": "Public template with a disabled fictional source.",
+    "sources": [
+      {
+        "name": "Example Journal",
+        "url": "https://example.com/feed.xml",
+        "enabled": false
+      }
+    ]
+  },
+  "pubmed": {
+    "version": 1,
+    "description": "Public template for PubMed/PMC retrieval.",
+    "databases": [
+      "pubmed"
+    ],
+    "days_back": 10,
+    "retmax": 300,
+    "sort": "date",
+    "datetype": "pdat",
+    "query": "__YOUR_SEARCH_QUERY__",
+    "keyword_groups": {
+      "required": [
+        "example research term"
+      ],
+      "optional": [
+        "example method term"
+      ],
+      "negative": [
+        "example exclusion term"
+      ]
+    }
+  },
+  "openalex": {
+    "version": 1,
+    "description": "Public template for OpenAlex retrieval.",
+    "enabled": false,
+    "query": "__YOUR_SEARCH_QUERY__",
+    "keyword_groups": null,
+    "days_back": 10,
+    "per_page": 50,
+    "request_budget": 8,
+    "max_query_characters": 1400,
+    "diagnostic_probe_budget": 6,
+    "semantic_rescue_enabled": true,
+    "semantic_rescue_max_results": 25,
+    "mailto": "",
+    "filters": {
+      "type": "article",
+      "is_oa": null,
+      "from_publication_date": null,
+      "to_publication_date": null,
+      "concepts": [],
+      "default_search": "__YOUR_SEARCH_QUERY__"
+    },
+    "sort": "relevance_score:desc",
+    "select": "id,doi,title,publication_year,publication_date,authorships,primary_location,abstract_inverted_index,open_access,type",
+    "notes": "Disabled by default. Optional OPENALEX_API_KEY is managed by SecretService, never stored here. Anonymous retrieval is first-page only; free discovery uses publication-date overlap, not paid sync filters.",
+    "max_pages": 8,
+    "max_results": 1000,
+    "overlap_days": 3,
+    "timeout_ms": 15000
+  },
+  "review": {
+    "version": 2,
+    "description": "文献分级规则。主分级由人工定义的研究范围、机制深度、模型类型和排除规则决定；检索关键词只作为证据，不直接决定等级；feedback 只用于边界样本的轻量校准。长期筛选标准仍以 review_results/文献评价/screening_standards.md 为准。",
+    "triage": {
+      "version": "2026-05-28-v2-mechanism-focused",
+      "labels": {
+        "A": "A课题相关",
+        "B": "B专题相关",
+        "C": "C领域相关",
+        "D": "D无关"
+      },
+      "source_labels": {
+        "rss": "RSS",
+        "pubmed": "PubMed",
+        "pmc": "PMC",
+        "other": "other"
+      },
+      "research_focus": {
+        "primary_question": "",
+        "preferred_evidence": [],
+        "core_exposure_terms": [],
+        "core_biology_terms": [],
+        "mechanism_terms": []
+      },
+      "priority_rules": {
+        "strongly_prioritize": [],
+        "downgrade": [],
+        "strict_exclude": []
+      },
+      "grading_rules": {
+        "A": {
+          "action": "优先阅读"
+        },
+        "B": {
+          "action": "纳入阅读"
+        },
+        "C": {
+          "action": "拓展参考"
+        },
+        "D": {
+          "action": "暂不推荐，保留审计依据"
+        }
+      },
+      "keyword_policy": {
+        "principle": "词表命中提供证据。未命中时保留未知。",
+        "positive_keyword_groups": {},
+        "negative_keywords": []
+      },
+      "uncertain_boundaries": [],
+      "journal_quality_filter": {
+        "enabled": true,
+        "apply_to_sources": [
+          "pubmed",
+          "pmc"
+        ],
+        "min_impact_factor": 5,
+        "exclude_cas_small_partitions": [
+          "4区"
+        ],
+        "exempt_journals": [
+          "Example Journal"
+        ],
+        "missing_policy": "keep",
+        "rate_limit_per_second": 2,
+        "exclude_preprints": true,
+        "preprint_sources": [
+          "bioRxiv",
+          "medRxiv",
+          "arXiv",
+          "Research Square",
+          "SSRN"
+        ],
+        "exclude_non_research_records": true,
+        "non_research_title_prefixes": [
+          "Correction to:",
+          "Correction:",
+          "Erratum:",
+          "Retraction:",
+          "Withdrawn:"
+        ]
+      },
+      "relevance_rules": [],
+      "strict_exclusions": []
+    },
+    "llm_review": {
+      "enabled": true,
+      "preference_learning_enabled": true,
+      "grade_review_enabled": true,
+      "reuse_translation_api": true,
+      "batch_size": 20,
+      "batch_concurrency": 2,
+      "max_feedback_items": 100,
+      "max_grade_review_items": 0,
+      "max_grade_review_items_mode": "full_coverage_by_default",
+      "max_grade_review_items_note": "Use runtime --max-grade-review-items or review_results_MAX_GRADE_REVIEW_ITEMS only for debug or validation overrides.",
+      "cache_enabled": true,
+      "strict_json": false,
+      "eligible_rule_grades": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    "manual_standard_evaluation": {
+      "enabled": true,
+      "mode": "propose",
+      "allow_direct_apply": false,
+      "clear_evaluation_after_success": false,
+      "require_explicit_apply_marker": true
+    },
+    "feedback_learning": {
+      "enabled": true,
+      "principle": "feedback 用于校准边界样本和发现长期偏好，不直接推翻人工定义的筛选标准，不把语义相似文献当作伪标签。",
+      "article_feedback_values": [
+        "keep",
+        "drop",
+        "upgrade",
+        "downgrade"
+      ],
+      "comment_optional": true,
+      "how_to_use_feedback": {
+        "keep": "表示用户认可该文献有保留价值。未来相似文献可在 B/C 或 C/D 边界上适度上调，但不能把明显无关或命中 strict_exclude 的文献升为 A。",
+        "drop": "表示用户认为该文献不值得保留。未来相似文献可在 B/C 或 C/D 边界上适度下调，但不能自动排除直接命中用户核心范围和证据要求的文献。",
+        "upgrade": "表示当前规则低估了该文献。应记录升级原因，尤其是被低估的机制类型、模型类型、疾病背景或可迁移价值。",
+        "downgrade": "表示当前规则高估了该文献。应记录误判原因，尤其是关键词误导、机制不足、纯观察性、环境分析导向或范围外主题。"
+      },
+      "learning_policy": {
+        "auto_update_allowed": [
+          "记录高频 keep 或 upgrade 的主题模式",
+          "记录高频 drop 或 downgrade 的误判模式",
+          "建议新增、删除或调整关键词",
+          "建议补充 downgrade 或 strict_exclude 规则",
+          "建议把反复出现的边界情况加入 uncertain_boundaries"
+        ],
+        "auto_update_forbidden": [
+          "根据单次 feedback 永久改变 A/B/C/D 定义",
+          "自动重写 primary_question 或 research_focus",
+          "自动把语义相似文献标为正例或负例",
+          "自动删除人工定义的严格排除规则",
+          "自动把高影响因子期刊文献升为 A",
+          "自动把某一研究设计、方法或范围外主题一概排除"
+        ],
+        "manual_review_trigger": [
+          "同一原因连续出现 3 次 upgrade",
+          "同一原因连续出现 3 次 downgrade",
+          "A 类文献被用户多次 drop",
+          "D 类文献被用户多次 upgrade",
+          "某个负向关键词反复误杀有价值文献",
+          "某个正向关键词反复导致无关文献升高"
+        ]
+      }
+    }
+  },
+  "translation": {
+    "endpoint": "https://api.xiaomimimo.com/v1/chat/completions",
+    "model": "mimo-v2.5",
+    "temperature": 0,
+    "top_p": 0.95,
+    "stream": true,
+    "thinking": false,
+    "timeout_ms": 30000,
+    "max_retries": 2,
+    "batch_size": 64,
+    "concurrency_limit": 64,
+    "provider_concurrency_limit": 2500,
+    "user_id": "zotero-mcp-literature-workflow",
+    "fallback_to_english": true,
+    "rate_limit": {
+      "rpm": 100,
+      "tpm": 10000000
+    },
+    "prompt_file": "config/prompt-title-translation.md"
+  },
+  "preference": {
+    "endpoint": "https://api.xiaomimimo.com/v1/chat/completions",
+    "model": "mimo-v2.5",
+    "temperature": 0.1,
+    "top_p": 0.9,
+    "stream": false,
+    "thinking": false,
+    "timeout_ms": 120000,
+    "max_retries": 3,
+    "max_output_tokens": 4000,
+    "user_id": "zotero-mcp-literature-workflow",
+    "response_format": "json_schema",
+    "prompt_file": "config/prompt-preference-learning.md",
+    "api_key_env_fallback_order": [
+      "PREFERENCE_LEARNING_API_KEY",
+      "TITLE_TRANSLATION_API_KEY"
+    ]
   }
 }

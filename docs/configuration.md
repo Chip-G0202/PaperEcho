@@ -362,7 +362,7 @@ RuntimeLog 并发定向检查可运行 `node --test --test-name-pattern="concurr
 
 | 配置项 | 配置文件字段 | 环境变量 | 必需条件 | 默认值 | Secret | 说明 |
 |---|---|---|---|---|---|---|
-| schema | `schemaVersion` | - | 始终 | 兼容示例为 `2`；当前为 `6` | 否 | 支持整数 `1`–`6`；下列环境变量/旧参数路径以 compatibility 语义为准 |
+| schema | `schemaVersion` | - | 始终 | 公开示例和新工作区为 `6` | 否 | 支持整数 `1`–`6`；下列环境变量/旧参数路径以 compatibility 语义为准 |
 | profile | `profile` | - | 可选 | `standard` | 否 | `standard` 或 `complete` |
 | 项目/共享根 | `common.projectRoot` | `ZOTERO_PROJECT_ROOT` | Desktop/Web 输出或 Local 共享索引需要覆盖时 | 当前项目根 | 否 | JSON 值优先于环境变量 |
 | LLM 开关 | `common.llm.enabled` | - | 可选 | 路径现有默认 | 否 | `false` 强制禁用；Local 未声明时保持旧默认 `disabled` |

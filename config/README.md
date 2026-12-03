@@ -2,7 +2,7 @@
 
 日常配置推荐使用 [PaperEcho Control Center](../docs/control-center.md) 的 Settings。schemaVersion 3/4/5/6 的 `config/paperecho.config.json` 是非敏感 application configuration 的 canonical owner。Settings 的固定字段 registry 仍由 `workflow/tools/lib/control_config_service.mjs` 管理，共享解析层为 `workflow/tools/lib/application_config.mjs`；Runner 继续由 `workflow/tools/runner/config_loader.mjs` 解析运行路径。保存只更新 canonical owner，不同步写回旧领域 JSON。
 
-当前 schemaVersion 为 **6**。普通用户日常使用 Settings；需要手工编辑时，非敏感应用参数只维护 `config/paperecho.config.json`，密钥另由 Credentials / `.env` / external secret environment 管理。迁移后的安装无需手工同步七个旧领域 JSON。尚未迁移的 v1/v2 安装仍读取、保存旧领域文件；本指南不会自动执行迁移。
+当前 schemaVersion 为 **6**。新工作区首次保存 Settings 使用主配置示例的七个领域默认值，只生成主配置文件。普通用户日常使用 Settings；需要手工编辑时，非敏感应用参数只维护 `config/paperecho.config.json`，密钥另由 Credentials / `.env` / external secret environment 管理。迁移后的安装无需手工同步七个旧领域 JSON。尚未迁移的 v1/v2 安装仍读取、保存旧领域文件；本指南不会自动执行迁移。
 
 | 类别 | 正式职责 |
 |---|---|

@@ -62,6 +62,36 @@ test('fresh Installed/Portable/Dev setup saves through ConfigService and resumes
     const sink = { write() {} }; assert.equal(await runnerMain(['--check', '--config', f.file], { env: f.env, stdout: sink, stderr: sink }), 0);
   }
 });
+test('first domain edit publishes schema 6 with canonical defaults and no legacy files', async t => {
+  const f = await fixture(t);
+  const before = await f.services.config.list();
+  assert.equal(before.find(entry => entry.id === 'openalex.enabled').value, false);
+  await f.services.config.update('openalex.page_size', 20);
+  const saved = JSON.parse(await fs.readFile(f.file, 'utf8'));
+  assert.equal(saved.schemaVersion, 6);
+  assert.equal(saved.openalex.per_page, 20);
+  for (const section of ['sources', 'rss', 'pubmed', 'openalex', 'review', 'translation', 'preference']) {
+    assert.equal(typeof saved[section], 'object', section);
+  }
+  assert.deepEqual(await fs.readdir(path.dirname(f.file)), ['paperecho.config.json']);
+  await configure(f);
+  const active = await f.services.config.list();
+  assert.equal(active.find(entry => entry.id === 'openalex.page_size').value, 20);
+});
+
+test('first main config save preserves existing separate domain values', async t => {
+  const f = await fixture(t);
+  const source = path.join(path.dirname(f.file), 'openalex_search.json');
+  await fs.mkdir(path.dirname(source), { recursive: true });
+  const legacy = JSON.stringify({ enabled: false, days_back: 55 });
+  await fs.writeFile(source, legacy);
+  await f.services.config.update('runtime.mode', 'local');
+  const saved = JSON.parse(await fs.readFile(f.file, 'utf8'));
+  assert.equal(saved.schemaVersion, 6);
+  assert.equal(saved.openalex.days_back, 55);
+  assert.equal(await fs.readFile(source, 'utf8'), legacy);
+});
+
 test('old and unfinished configuration is readable without auto-overwrite; conflicts fail closed', async t => {
   const f = await fixture(t);
   await configure(f); const old = JSON.parse(await fs.readFile(f.file, 'utf8')); old.mode = null; old.common.email.enabled = false;
