@@ -16,7 +16,7 @@ const owners = ['config', 'secrets', 'research-feedback', 'rules', 'review-histo
 const inside = (root, file) => { const r = path.relative(root, file); return r !== '..' && !r.startsWith('..' + path.sep) && !path.isAbsolute(r); };
 const absent = async file => { try { await fs.lstat(file); return false; } catch (e) { if (e.code === 'ENOENT') return true; throw e; } };
 const category = name => name === '.env' ? 'secrets' : name.startsWith('config/') ? 'config' : /research_evaluations\//.test(name) ? 'research-feedback'
-  : /screening_standards|rule_suggestions/.test(name) ? 'rules' : /paper_feedback|feedback-admissions-|manual|feedback\//i.test(name) ? 'review-history'
+  : /screening_standards|rule_suggestions/.test(name) ? 'rules' : /paper_feedback|feedback-admissions-|semantic-recovery-|manual|feedback\//i.test(name) ? 'review-history'
     : /\/runs\/|run_manifests\/|source_state\/|runtime_state\.json|schedule_decisions\//.test(name) ? 'run-recovery' : /\/state\//.test(name) ? 'local-state' : name.startsWith('review_results/') ? 'results' : 'user-input';
 export const BACKUP_DATA_OWNERS = Object.freeze([...owners]);
 // One selection policy for Backup and read-only upgrade planning; no new store.
@@ -103,7 +103,8 @@ export async function backupWriterLockTargets(p, context, runRoots) {
   const reviewRoots = [...new Set([context.reviewRoot, path.join(p.userDataRoot, 'review_results/文献评价')])];
   const targets = [p.secretPath, context.configPath, ...reviewRoots.flatMap(review => [screeningStandardsPath(review), ruleSuggestionsLogPath(review),
     path.join(review, 'paper_feedback.json'), path.join(review, 'research_evaluations/events'),
-    path.join(review, 'feedback-admissions-desktop.json'), path.join(review, 'feedback-admissions-web.json')]), ...runRoots.map(r => path.join(r, '.runner.operation'))].filter(Boolean);
+    path.join(review, 'feedback-admissions-desktop.json'), path.join(review, 'feedback-admissions-web.json'),
+    path.join(review, 'semantic-recovery-desktop.json'), path.join(review, 'semantic-recovery-web.json')]), ...runRoots.map(r => path.join(r, '.runner.operation'))].filter(Boolean);
   for (const e of await boundedDirectory(path.join(p.userDataRoot, 'config'), BACKUP_LIMITS.files)) if (/\.(json|md)$/.test(e.name)) targets.push(path.join(p.userDataRoot, 'config', e.name));
   return [...new Set(targets)].sort();
 }

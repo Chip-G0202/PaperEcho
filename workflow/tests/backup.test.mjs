@@ -124,12 +124,16 @@ test('Dev/Portable/Installed real encrypted backup preserves all formal owners a
     const admission = 'review_results/文献评价/feedback-admissions-desktop.json';
     f.seed[admission] = '{"schemaVersion":1,"runs":["historic"],"records":[]}';
     await fs.writeFile(path.join(f.p.userDataRoot, admission), f.seed[admission]);
+    const semantic = 'review_results/文献评价/semantic-recovery-web.json';
+    f.seed[semantic] = '{"schemaVersion":1,"records":[["doi:10.1234/synthetic-failure",{"attempts":1}]]}';
+    await fs.writeFile(path.join(f.p.userDataRoot, semantic), f.seed[semantic]);
     const before = await snapshot(f.p.userDataRoot);
     const result = await f.make().create({ output: f.output, password: password() }); assert.equal(result.status, 'created');
     const bytes = await fs.readFile(f.output);
     for (const sensitive of ['dummy-local-secret', 'dummy-private', f.p.userDataRoot, 'SMTP_PASS', 'manifest.json']) assert.ok(!bytes.includes(Buffer.from(sensitive)));
     const { manifest, contents } = await decoded(f.output); assert.equal(manifest.status, 'complete'); assert.equal(manifest.layout, layout);
     assert.equal(manifest.files.find(entry => entry.path === admission)?.owner, 'review-history');
+    assert.equal(manifest.files.find(entry => entry.path === semantic)?.owner, 'review-history');
     for (const [name, value] of Object.entries(f.seed).filter(([name]) => !/^(logs|\.cache)\//.test(name) && !name.endsWith('translation_cache.json'))) assert.equal(contents.get(name)?.toString(), value, name);
     assert.ok([...contents.keys()].every(name => !/\.lock$|\.lease\.json$|\.tmp$/.test(name)));
     assert.ok(manifest.excluded.some(x => x.reason === 'never-reactivate')); assert.equal(manifest.restorePolicy.reactivateClaims, false);

@@ -40,6 +40,7 @@ import { runSourceSelectionAndFetch } from "./source_selection_step.mjs";
 import { runPreferenceLearningPhase } from "./preference_learning_step.mjs";
 import { runFeedbackActionsAndWriteback } from "./feedback_actions_step.mjs";
 import { preparePendingPaperReview, attachPendingPaperReview, finalizePendingPaperReview, manualDecisionForRecord } from "../lib/pending_paper_review.mjs";
+import { prepareSemanticRecovery, saveSemanticRecovery } from "../lib/semantic_recovery.mjs";
 import { enrichManualReviewTitles } from './manual_review_translation_step.mjs';
 import {
   finalizeRadarStage1,
@@ -397,8 +398,16 @@ export async function runResearchOsPipeline({
   const pendingPreparation = !radarProfile && !zoteroSkipped
     ? await preparePendingPaperReview({ reviewRoot: REVIEW_ROOT, candidates: currentCandidates })
     : null;
+  const semanticMode = !zoteroSkipped && !radarProfile && runId
+    ? ({ cli: 'desktop', web_api: 'web' })[String(process.env.ZOTERO_BACKEND || '').toLowerCase()] : null;
+  const semanticRecovery = semanticMode ? await prepareSemanticRecovery({
+    reviewRoot: REVIEW_ROOT, researchRoot: RESEARCH_ROOT, projectRoot: ROOT, mode: semanticMode,
+    current: pendingPreparation.current,
+    available: llmRuntime.llm_mode === 'real' && llmRuntime.apiKeyConfigured,
+  }) : null;
   const historicalRetries = zoteroSkipped && !radarProfile
-    ? semanticRetryCandidates.map(paper => ({ ...paper, local_semantic_retry: true })) : [];
+    ? semanticRetryCandidates.map(paper => ({ ...paper, local_semantic_retry: true }))
+    : (semanticRecovery?.papers || []).map(paper => ({ ...paper, semantic_recovery: true }));
   const dedupeInput = [...(pendingPreparation?.input || currentCandidates), ...historicalRetries];
   emitRunProgress('dedupe', 'running');
   const dedupeStarted = Date.now();
@@ -407,8 +416,13 @@ export async function runResearchOsPipeline({
   if (historicalRetries.length) {
     // Fresh copies win deduplication; within the normal model budget, give
     // otherwise unseen historical evidence a chance before fresh candidates.
-    merged.sort((a, b) => Number(Boolean(b.local_semantic_retry)) - Number(Boolean(a.local_semantic_retry)));
-    report.steps.local_semantic_recovery = { eligible: historicalRetries.length, selected: merged.filter(item => item.local_semantic_retry).length };
+    merged.sort((a, b) => Number(Boolean(b.local_semantic_retry || b.semantic_recovery)) - Number(Boolean(a.local_semantic_retry || a.semantic_recovery)));
+  }
+  if (semanticRecovery || historicalRetries.length) {
+    report.steps.semantic_recovery = { imported_runs: semanticRecovery?.imported || 0,
+      backlog: semanticRecovery?.records.size ?? historicalRetries.length,
+      eligible: historicalRetries.length,
+      selected: merged.filter(item => item.local_semantic_retry || item.semantic_recovery).length };
   }
   if (pendingPreparation) attachPendingPaperReview(merged, pendingPreparation);
   const dedupSummary = buildStage1DedupSummary({
@@ -448,7 +462,7 @@ export async function runResearchOsPipeline({
     if (item.pending_review_id) keys.push(`review:${item.pending_review_id}`);
     return new Set(keys.map(key => confirmedByKey.get(key)).filter(entry => entry !== undefined));
   };
-  let triagedAll = merged.filter(item => !item.local_semantic_retry || !ratingMatches(item).size).map((it) => {
+  let triagedAll = merged.filter(item => !(item.local_semantic_retry || item.semantic_recovery) || !ratingMatches(item).size).map((it) => {
     const scored = classifyItem(it, ratingSnapshot);
     const matches = ratingMatches(it);
     const priorDecision = matches.size === 1 ? [...matches][0] : null;
@@ -643,6 +657,12 @@ export async function runResearchOsPipeline({
     if (item.pre_llm_zotero_existing_duplicate && !item.semantic_stage_status) item.semantic_stage_status = 'existing_duplicate';
     Object.assign(item, projectLiteratureClassification(item));
   }
+  const deferredSemanticRetries = triagedAll.filter(item => item.semantic_recovery
+    && !['completed', 'insufficient', 'missing', 'failed'].includes(item.semantic_stage_status));
+  if (deferredSemanticRetries.length) {
+    const deferred = new Set(deferredSemanticRetries);
+    triagedAll = triagedAll.filter(item => !deferred.has(item));
+  }
   report.steps.rating_decisions = triagedAll.reduce((counts, item) => {
     const reason = classifyLiterature(item).classificationReason;
     counts[reason] = (counts[reason] || 0) + 1;
@@ -814,6 +834,8 @@ export async function runResearchOsPipeline({
     abcAllItems,
     preferenceAuditWithImpact,
   });
+  if (semanticRecovery) await saveSemanticRecovery(semanticRecovery, [...triagedAll, ...deferredSemanticRetries],
+    currentPaperFeedback(await readCanonicalFeedback(REVIEW_ROOT)), runId);
   if (!radarProfile && retrievalTransaction) await commitRetrievalTransaction(retrievalTransaction);
   const radarResult = radarProfile ? await finalizeRadarStage1({
     projectRoot: ROOT,

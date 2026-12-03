@@ -15,7 +15,7 @@ import { resolveStage5Request, runStage5Notification } from "../stage5/main.mjs"
 import { receiptPathFor, recipientHash } from "../stage5/email_receipt.mjs";
 import { getLiteratureIdentityKeys } from "../lib/literature_identity.mjs";
 import { currentPaperFeedback, readCanonicalFeedback } from "../lib/control_feedback_service.mjs";
-import { RATING_STANDARD_VERSION } from "../lib/grade_primitives.mjs";
+import { canRetrySemantic, SEMANTIC_RECOVERY_LIMIT, SEMANTIC_RECOVERY_ATTEMPTS } from "../lib/semantic_recovery.mjs";
 import { emailDeliveryPolicy } from '../notification/policy.mjs';
 import { canonicalQueryHash } from "../stage1/source_state.mjs";
 import { createRunRecoveryCoordinator, resumeRunFromLedger, acquireStartupWorkflowLease } from "../recovery/run_recovery.mjs";
@@ -30,17 +30,7 @@ import {
 } from "../lib/runtime_housekeeping.mjs";
 import { activateEphemeralRegistry, EphemeralRegistry, registerEphemeral } from "../lib/ephemeral_registry.mjs";
 
-const SEMANTIC_RECOVERY_LIMIT = 8;
-const SEMANTIC_RECOVERY_ATTEMPTS = 3;
-const RETRYABLE_SEMANTIC = new Set(["failed", "missing", "model_unconfigured", "budget_exhausted"]);
 const ATTEMPTED_SEMANTIC = new Set(["completed", "insufficient", "failed", "missing"]);
-
-function canRetrySemantic(paper) {
-  return paper?.rating_standard_version === RATING_STANDARD_VERSION && RETRYABLE_SEMANTIC.has(paper.semantic_stage_status)
-    && !paper.manual_confirmed_grade && !paper.strict_exclusion_rule && !paper.journal_quality_excluded
-    && paper.integrity_status !== "retraction" && !paper.review_required && !paper.reviewRequired
-    && !paper.semantic_review?.review_required;
-}
 
 const LOCAL_REPO_ROOT = path.resolve(new URL("../../..", import.meta.url).pathname.replace(/^\/(?:([A-Za-z]:))/, "$1"));
 
