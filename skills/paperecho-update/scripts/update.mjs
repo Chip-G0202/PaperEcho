@@ -7,7 +7,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const OFFICIAL_REPO = "https://github.com/Chip-G0202/PaperEcho.git";
 export const CONTRACT_REL = "skills/paperecho-update/references/update-contract.json";
@@ -148,6 +148,43 @@ async function readGitOrigin(root, runner = runCommand) {
   try { return git(["remote", "get-url", "origin"], root, runner); } catch { return ""; }
 }
 
+async function packagedCandidate(root) {
+  try {
+    if (await fs.realpath(root) !== root) return null;
+    const mac = path.extname(root) === ".app";
+    const core = mac ? "Contents/Resources/core" : "resources/core";
+    const executable = mac ? "Contents/MacOS/PaperEcho" : "PaperEcho.exe";
+    const file = async (relative, limit) => {
+      const target = await resolveInside(root, relative, { allowMissing: false });
+      if (await fs.realpath(target) !== target) throw new Error("INSTALL_MARKER_UNSAFE");
+      const stat = await fs.lstat(target);
+      if (!stat.isFile() || stat.size > limit) throw new Error("INSTALL_MARKER_INVALID");
+      return fs.readFile(target, "utf8");
+    };
+    const executablePath = await resolveInside(root, executable, { allowMissing: false });
+    if (await fs.realpath(executablePath) !== executablePath || !(await fs.lstat(executablePath)).isFile()) return null;
+    const pkg = JSON.parse(await file(core + "/package.json", 1048576));
+    if (pkg.name !== "paperecho-core" || !parseStableTag("v" + pkg.version)) return null;
+    if (mac) {
+      const plist = await file("Contents/Info.plist", 1048576);
+      if (!/<key>CFBundleIdentifier<\/key>\s*<string>com\.electron\.paperecho<\/string>/.test(plist)) return null;
+    } else {
+      const release = JSON.parse(await file("release-manifest.json", 8 * 1048576));
+      if (release.schemaVersion !== 1 || release.product !== "PaperEcho" || release.platform !== "win32" || release.appVersion !== pkg.version) return null;
+    }
+    return { kind: "packaged", version: pkg.version, evidence: [core + "/package.json", executable] };
+  } catch { return null; }
+}
+
+async function checkPublishedRelease({ version, fetchImpl } = {}) {
+  // Load the same trusted source implementation as the application UI. A
+  // standalone Skill can point the user to the application's update page.
+  const module = new URL("../../../workflow/tools/web/update_check.mjs", import.meta.url);
+  if (!existsSync(fileURLToPath(module))) throw Object.assign(new Error("RELEASE_CHECKER_NOT_INSTALLED"), { code: "use_application_update_checker" });
+  const { createUpdateChecker } = await import(module.href);
+  return createUpdateChecker({ current: { version, platform: process.platform, arch: process.arch }, fetchImpl })();
+}
+
 export async function validateInstallCandidate(root, { runner = runCommand } = {}) {
   const absolute = path.resolve(root);
   const markers = ["workflow", "skills", "package.json", "AGENTS.md", "workflow/tools/runner/main.mjs", "skills/paperecho-workflow"];
@@ -155,10 +192,12 @@ export async function validateInstallCandidate(root, { runner = runCommand } = {
   if (existsSync(path.join(absolute, "workflow/tools/runner/cli.mjs")) && !evidence.includes("skills/paperecho-workflow")) {
     evidence.push("workflow/tools/runner/cli.mjs");
   }
+  const packaged = await packagedCandidate(absolute);
+  if (packaged) return { path: absolute, valid: true, confidence: 10, gitInstall: false, wrongRemote: false, ...packaged };
   const gitInstall = existsSync(path.join(absolute, ".git"));
   const origin = gitInstall ? await readGitOrigin(absolute, runner) : "";
   const wrongRemote = Boolean(origin && !isOfficialRepo(origin));
-  return { path: absolute, valid: evidence.length >= 5 && !wrongRemote, confidence: evidence.length + (isOfficialRepo(origin) ? 3 : 0), evidence, gitInstall, origin: origin ? (isOfficialRepo(origin) ? OFFICIAL_REPO : "non_official") : "", wrongRemote };
+  return { path: absolute, kind: "source", valid: evidence.length >= 5 && !wrongRemote, confidence: evidence.length + (isOfficialRepo(origin) ? 3 : 0), evidence, gitInstall, origin: origin ? (isOfficialRepo(origin) ? OFFICIAL_REPO : "non_official") : "", wrongRemote };
 }
 
 async function boundedDirectories(root, maxDepth = 3, limit = 2000) {
@@ -376,9 +415,19 @@ export async function releaseUpdateLock(handle) {
   } catch { return false; }
 }
 
-export async function resolveLatestRemote({ runner = runCommand, repo = OFFICIAL_REPO } = {}) {
+export async function resolveLatestRemote({ runner = runCommand, repo = OFFICIAL_REPO, publishedTag } = {}) {
   if (!isOfficialRepo(repo)) throw Object.assign(new Error("UNTRUSTED_REPOSITORY"), { code: "untrusted_repository" });
-  return selectLatestStable(parseRemoteTags(runner("git", ["ls-remote", "--tags", OFFICIAL_REPO], {})));
+  const refs = parseRemoteTags(runner("git", ["ls-remote", "--tags", OFFICIAL_REPO], {}));
+  if (!publishedTag) return selectLatestStable(refs);
+  const published = parseStableTag(publishedTag);
+  const equivalents = refs.filter(record => {
+    const version = parseStableTag(record.tag);
+    return version && published && compareVersions(version, published) === 0;
+  });
+  const selected = selectLatestStable(equivalents);
+  const exact = equivalents.find(record => record.tag === publishedTag);
+  if (!exact) throw Object.assign(new Error("PUBLISHED_TAG_NOT_FOUND"), { code: "published_tag_not_found" });
+  return { ...selected, tag: exact.tag, commit: exact.commit };
 }
 
 export async function stageTarget(target, { runner = runCommand, repo = OFFICIAL_REPO, tempRoot = os.tmpdir() } = {}) {
@@ -595,15 +644,38 @@ export async function preflight(options = {}, deps = {}) {
   let compatibility = { compatible: false };
   try { install = await detectInstallations({ installDir: options.installDir, cwd: options.cwd, platform: options.platform, env: options.env, home: options.home, runner }); }
   catch (error) { blockers.push(error.code || "install_detection_failed"); return { status: "blocked", safeToApply: false, blockers, error: cleanError(error), candidates: error.candidates || [] }; }
-  try { target = await resolveLatestRemote({ runner }); } catch (error) { blockers.push(error.code || "remote_unavailable"); }
-  try { current = await inspectCurrentVersion(install.path, { runner }); } catch (error) { blockers.push("current_version_unverified"); }
+  const checkRelease = deps.checkRelease || checkPublishedRelease;
+  if (install.kind === "packaged") {
+    let release;
+    let blocker;
+    try { release = await checkRelease({ version: install.version }); }
+    catch (error) { blocker = error.code || "remote_unavailable"; }
+    return { status: "packaged", deploymentKind: "packaged", currentVersion: install.version,
+      updateAvailable: release?.status === "available", releaseStatus: release?.status || "unavailable",
+      latestStableTag: release?.latest?.tag || null, downloadUrl: release?.latest?.downloadUrl || release?.latest?.pageUrl || null,
+      requiresMigrationReview: Boolean(release?.status === "available" && parseStableTag(release.latest.tag)?.major > parseStableTag("v" + install.version).major),
+      safeToApply: false, blockers: [blocker, "use_official_installer"].filter(Boolean) };
+  }
+  try { current = await inspectCurrentVersion(install.path, { runner }); } catch { blockers.push("current_version_unverified"); }
   if (current?.developerCheckout) blockers.push("developer_checkout");
   if (current?.origin && !isOfficialRepo(current.origin)) blockers.push("wrong_remote");
-  if (target && current?.currentVersion) {
-    const comparison = compareVersions(parseStableTag(current.currentVersion), target.version);
-    if (comparison > 0) blockers.push("downgrade_forbidden");
-  }
-  if (target) {
+  if (![24, 26].includes(Number(process.versions.node.split(".")[0]))) blockers.push("node_24_or_26_required");
+  try {
+    const release = await checkRelease({ version: current?.currentVersion });
+    if (!release.latest?.tag) blockers.push(release.status === "none" ? "no_stable_release" : "remote_unavailable");
+    else {
+      const publishedVersion = parseStableTag(release.latest.tag);
+      if (!publishedVersion) blockers.push("unsupported_release_tag");
+      else {
+        target = { tag: release.latest.tag, version: publishedVersion, commit: null };
+        const currentVersion = parseStableTag(current?.currentVersion);
+        if (currentVersion && compareVersions(currentVersion, target.version) > 0) blockers.push("downgrade_forbidden");
+        if (currentVersion && compareVersions(currentVersion, target.version) < 0 && currentVersion.major !== target.version.major) blockers.push("migration_required");
+        if (!blockers.length) target = await resolveLatestRemote({ runner, publishedTag: target.tag });
+      }
+    }
+  } catch (error) { blockers.push(error.code || "remote_unavailable"); }
+  if (target?.commit && !blockers.length) {
     try {
       staged = await stageTarget(target, { runner, tempRoot: deps.tempRoot || os.tmpdir() });
       const oldContract = await readContract(install.path);
@@ -628,7 +700,7 @@ export async function preflight(options = {}, deps = {}) {
   const updateAvailable = versionComparison != null && versionComparison < 0;
   if (versionComparison === 0) blockers.push("already_latest");
   const safeToApply = blockers.length === 0 && updateAvailable;
-  return { status: safeToApply ? "ready" : "blocked", platform: options.platform || process.platform, installPath: install.path, detectionEvidence: install.evidence, currentVersion: current?.currentVersion || null, currentCommit: current?.currentCommit || null, latestStableTag: target?.tag || null, latestCommit: target?.commit || null, updateAvailable, developerCheckout: current?.developerCheckout ?? true, configCompatible: compatibility.compatible === true, stateCompatible: compatibility.compatible === true, contractCompatible: Boolean(staged?.contract), activeRun: activeRun.active, lockfileChanged: staged?.lockfileChanged ?? null, managedChanges: { addCount: plan.addCount, modifyCount: plan.modifyCount, deleteCount: plan.deleteCount }, persistentProtectedCount: staged ? Object.keys(await persistentIntegrity(install.path, staged.contract)).length : 0, conflicts: plan.conflicts, safeToApply, blockers: uniq(blockers), _internal: { install, target, staged, current, plan } };
+  return { status: safeToApply ? "ready" : "blocked", deploymentKind: current?.developerCheckout ? "development" : "source", platform: options.platform || process.platform, installPath: install.path, detectionEvidence: install.evidence, currentVersion: current?.currentVersion || null, currentCommit: current?.currentCommit || null, latestStableTag: target?.tag || null, latestCommit: target?.commit || null, updateAvailable, developerCheckout: current?.developerCheckout ?? true, configCompatible: compatibility.compatible === true, stateCompatible: compatibility.compatible === true, contractCompatible: Boolean(staged?.contract), activeRun: activeRun.active, lockfileChanged: staged?.lockfileChanged ?? null, managedChanges: { addCount: plan.addCount, modifyCount: plan.modifyCount, deleteCount: plan.deleteCount }, persistentProtectedCount: staged ? Object.keys(await persistentIntegrity(install.path, staged.contract)).length : 0, conflicts: plan.conflicts, safeToApply, blockers: uniq(blockers), _internal: { install, target, staged, current, plan } };
 }
 
 function publicReport(report) { const { _internal, ...safe } = report; return safe; }
@@ -724,7 +796,7 @@ export async function main(argv = process.argv.slice(2)) {
   const report = options.apply ? await applyUpdate(options) : await checkUpdate(options);
   process.stdout.write(options.json ? `${JSON.stringify(report)}\n` : `${JSON.stringify(report, null, 2)}\n`);
   const onlyAlreadyLatest = report.blockers?.length === 1 && report.blockers[0] === "already_latest";
-  return report.status === "updated" || report.status === "ready" || onlyAlreadyLatest ? 0 : 1;
+  return report.status === "updated" || report.status === "ready" || !options.apply && report.status === "packaged" && ["available", "latest", "ahead", "none"].includes(report.releaseStatus) || onlyAlreadyLatest ? 0 : 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) process.exitCode = await main();

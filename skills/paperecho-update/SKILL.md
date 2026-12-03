@@ -1,16 +1,14 @@
 ---
 name: paperecho-update
-description: Use when checking whether PaperEcho is current, checking whether an update is safe, updating or upgrading PaperEcho, or safely deploying the latest stable PaperEcho release from the official Chip-G0202/PaperEcho GitHub repository. Do not use for literature retrieval, Zotero operations, weekly runs, resume, or grading.
+description: 检查 PaperEcho 正式更新，预检已发布的源码或 CLI 部署，或为 Electron 安装版找到官方下载入口。
 ---
 
-# PaperEcho Update
+# PaperEcho 更新
 
-Use the deterministic updater; do not improvise file copying or Git transitions.
+1. 先确认要检查的 PaperEcho。候选不明确时让用户给出 `--install-dir`，保留各工作区独立。
+2. 在 PaperEcho 源码安装根使用 `node skills/paperecho-update/scripts/update.mjs --check --json`。正式安装版也可直接打开「系统 → 软件更新」。仅使用官方稳定 Release。
+3. 源码部署只有在用户明确同意、报告 `safeToApply: true` 时才用 `--apply --json`。跨主版本先审查数据迁移。保留开发工作树和未提交修改。
+4. 正式 Electron 安装版沿用官网下载及对应平台安装方式。Git 更新操作不处理应用包、配置或数据。独立安装的 Skill 缺少软件更新检查器时，使用所选安装的应用更新页。
+5. 报告当前版本、可用版本及真实阻断。不要提供凭据值、替换开发源码、自动运行安装器或终止 PaperEcho。
 
-- For “有更新吗 / 是否最新版 / 能否安全更新”, run `node skills/paperecho-update/scripts/update.mjs --check --json`.
-- For an explicit update request, run the same check first. Run `node skills/paperecho-update/scripts/update.mjs --apply --json` only when `safeToApply` is true.
-- Add `--install-dir <path>` when detection reports multiple candidates. Never choose one automatically.
-- Treat network, active-run, update-lock, managed-file conflict, unsupported contract/schema, and developer-checkout results as blockers. Do not modify the live installation.
-- Never accept an alternate repository URL, follow `main`, downgrade, install Git, kill PaperEcho, or expose configuration contents.
-
-Read [update-policy.md](references/update-policy.md) for the safety model and [update-contract.json](references/update-contract.json) for the release-owned managed/persistent boundary.
+[更新安全契约](references/update-policy.md)记录路径边界、源码预检和回滚。

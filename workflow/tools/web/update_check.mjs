@@ -111,6 +111,7 @@ export function createUpdateChecker({ current, fetchImpl = globalThis.fetch, now
       const status = order === null ? 'unknown' : order < 0 ? 'available' : order === 0 ? 'latest' : 'ahead';
       return result(status, {
         latest: {
+          tag: release.tag_name,
           version: version.parts.join('.'),
           publishedAt: new Date(release.published_at).toISOString(),
           notes: typeof release.body === 'string' ? release.body.trim().slice(0, 1200) : '',

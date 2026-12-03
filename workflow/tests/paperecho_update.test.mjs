@@ -130,6 +130,9 @@ function fixtureRunner(targetRoot, liveRoot, calls = []) {
   };
 }
 
+const publishedRelease = tag => async () => ({ status: "available", latest: { tag } });
+const updaterFixture = (target, live, calls) => ({ runner: fixtureRunner(target, live, calls), checkRelease: publishedRelease("v2.3") });
+
 async function makeGitUpgrade(t) {
   // Windows can briefly retain directory handles after synchronous Git exits.
   // Bound cleanup to three retries (120 ms total); persistent failures still fail the test.
@@ -238,23 +241,67 @@ test("58 verified rollback reports true only after hash verification", async (t)
 test("59 failed rollback verification is never reported successful", async (t) => { const root = await temp(t); const snapshot = await temp(t); const manifest = { files: [{ relative: "docs/missing", existed: true, hash: "bad" }] }; assert.equal(await restoreSnapshot(root, snapshot, manifest).catch(() => false), false); });
 
 // Dry-run contract (60-64)
-test("60 check mode performs zero writes to the live installation", async (t) => { const { live, target } = await makeNonGitPair(t); const before = await hashFile(path.join(live, "workflow/tools/runner/main.mjs")); const result = await checkUpdate({ installDir: live, platform: "linux" }, { runner: fixtureRunner(target, live) }); assert.equal(result.safeToApply, true); assert.deepEqual(await hashFile(path.join(live, "workflow/tools/runner/main.mjs")), before); });
-test("61 check mode does not change updater state", async (t) => { const { live, target } = await makeNonGitPair(t); const before = await hashFile(path.join(live, ".paperecho/update/state.json")); await checkUpdate({ installDir: live, platform: "linux" }, { runner: fixtureRunner(target, live) }); assert.deepEqual(await hashFile(path.join(live, ".paperecho/update/state.json")), before); });
-test("62 check mode has no live Git-ref operation", async (t) => { const { live, target } = await makeNonGitPair(t); const calls = []; await checkUpdate({ installDir: live, platform: "linux" }, { runner: fixtureRunner(target, live, calls) }); assert.equal(calls.some((call) => ["fetch", "merge", "update-ref"].includes(call[1])), false); });
-test("63 JSON-safe dry-run result contains no secret or config body", async (t) => { const { live, target } = await makeNonGitPair(t); const json = JSON.stringify(await checkUpdate({ installDir: live, platform: "linux" }, { runner: fixtureRunner(target, live) })); assert.equal(json.includes("FIXTURE_VALUE"), false); assert.equal(json.includes("fixture-sensitive-text"), false); });
-test("64 dry-run blockers and safeToApply agree", async (t) => { const { live, target } = await makeNonGitPair(t); await fs.writeFile(path.join(live, "workflow/tools/runner/main.mjs"), "custom\n"); const result = await checkUpdate({ installDir: live, platform: "linux" }, { runner: fixtureRunner(target, live) }); assert.equal(result.safeToApply, false); assert(result.blockers.includes("managed_conflict")); });
+test("60 check mode performs zero writes to the live installation", async (t) => { const { live, target } = await makeNonGitPair(t); const before = await hashFile(path.join(live, "workflow/tools/runner/main.mjs")); const result = await checkUpdate({ installDir: live, platform: "linux" }, updaterFixture(target, live)); assert.equal(result.safeToApply, true); assert.deepEqual(await hashFile(path.join(live, "workflow/tools/runner/main.mjs")), before); });
+test("61 check mode does not change updater state", async (t) => { const { live, target } = await makeNonGitPair(t); const before = await hashFile(path.join(live, ".paperecho/update/state.json")); await checkUpdate({ installDir: live, platform: "linux" }, updaterFixture(target, live)); assert.deepEqual(await hashFile(path.join(live, ".paperecho/update/state.json")), before); });
+test("62 check mode has no live Git-ref operation", async (t) => { const { live, target } = await makeNonGitPair(t); const calls = []; await checkUpdate({ installDir: live, platform: "linux" }, updaterFixture(target, live, calls)); assert.equal(calls.some((call) => ["fetch", "merge", "update-ref"].includes(call[1])), false); });
+test("63 JSON-safe dry-run result contains no secret or config body", async (t) => { const { live, target } = await makeNonGitPair(t); const json = JSON.stringify(await checkUpdate({ installDir: live, platform: "linux" }, updaterFixture(target, live))); assert.equal(json.includes("FIXTURE_VALUE"), false); assert.equal(json.includes("fixture-sensitive-text"), false); });
+test("64 dry-run blockers and safeToApply agree", async (t) => { const { live, target } = await makeNonGitPair(t); await fs.writeFile(path.join(live, "workflow/tools/runner/main.mjs"), "custom\n"); const result = await checkUpdate({ installDir: live, platform: "linux" }, updaterFixture(target, live)); assert.equal(result.safeToApply, false); assert(result.blockers.includes("managed_conflict")); });
 
 // Successful deployment (65-71)
-test("65 apply persists the deployed tag and commit", async (t) => { const { live, target } = await makeNonGitPair(t); const result = await applyUpdate({ installDir: live, platform: "linux" }, { runner: fixtureRunner(target, live) }); assert.equal(result.status, "updated"); const state = await readUpdaterState(live); assert.equal(state.installedTag, "v2.3"); assert.equal(state.installedCommit, NEW_COMMIT); });
-test("66 managed files match target hashes after apply", async (t) => { const { live, target } = await makeNonGitPair(t); await applyUpdate({ installDir: live, platform: "linux" }, { runner: fixtureRunner(target, live) }); assert.deepEqual(await hashFile(path.join(live, "workflow/tools/runner/main.mjs")), await hashFile(path.join(target, "workflow/tools/runner/main.mjs"))); });
-test("67 v2.2 to v2.3 apply preserves config and integrity runtime state byte-identically", async (t) => { const { live, target } = await makeNonGitPair(t); const envBefore = await hashFile(path.join(live, ".env")); const configBefore = await hashFile(path.join(live, "config/user.json")); const integrityPath = path.join(live, "review_results/shared/current_literature_index.json"); const integrityBefore = await hashFile(integrityPath); const result = await applyUpdate({ installDir: live, platform: "linux" }, { runner: fixtureRunner(target, live) }); assert.equal(result.persistentVerified, true); assert.deepEqual(await hashFile(path.join(live, ".env")), envBefore); assert.deepEqual(await hashFile(path.join(live, "config/user.json")), configBefore); assert.deepEqual(await hashFile(integrityPath), integrityBefore); });
-test("68 unchanged lockfile skips npm ci", async (t) => { const { live, target } = await makeNonGitPair(t); const calls = []; const result = await applyUpdate({ installDir: live, platform: "linux" }, { runner: fixtureRunner(target, live, calls) }); assert.equal(result.dependenciesChanged, false); assert.equal(calls.some((call) => /npm/.test(call[0])), false); });
-test("69 changed lockfile uses deterministic npm ci only", async (t) => { const { live, target } = await makeNonGitPair(t, { changedLock: true }); const calls = []; const result = await applyUpdate({ installDir: live, platform: "linux" }, { runner: fixtureRunner(target, live, calls) }); assert.equal(result.dependenciesChanged, true); assert(calls.filter((call) => /npm/.test(call[0])).every((call) => call[1] === "ci" && call.includes("--ignore-scripts"))); });
-test("70 updater state has the required deployment and manifest fields", async (t) => { const { live, target } = await makeNonGitPair(t); await applyUpdate({ installDir: live, platform: "linux" }, { runner: fixtureRunner(target, live) }); const state = await readUpdaterState(live); for (const key of ["schemaVersion", "sourceRepo", "installPath", "installedTag", "installedCommit", "deployedAt", "previousTag", "previousCommit", "managedManifestVersion", "managedManifest", "lastSuccessfulUpdate", "rollbackSnapshot"]) assert(key in state); });
-test("71 one manifest-owned rollback snapshot is retained", async (t) => { const { live, target } = await makeNonGitPair(t); const result = await applyUpdate({ installDir: live, platform: "linux" }, { runner: fixtureRunner(target, live) }); assert(result.rollbackSnapshot); assert.equal(fsSync.existsSync(path.join(live, result.rollbackSnapshot, "manifest.json")), true); });
+test("65 apply persists the deployed tag and commit", async (t) => { const { live, target } = await makeNonGitPair(t); const result = await applyUpdate({ installDir: live, platform: "linux" }, updaterFixture(target, live)); assert.equal(result.status, "updated"); const state = await readUpdaterState(live); assert.equal(state.installedTag, "v2.3"); assert.equal(state.installedCommit, NEW_COMMIT); });
+test("66 managed files match target hashes after apply", async (t) => { const { live, target } = await makeNonGitPair(t); await applyUpdate({ installDir: live, platform: "linux" }, updaterFixture(target, live)); assert.deepEqual(await hashFile(path.join(live, "workflow/tools/runner/main.mjs")), await hashFile(path.join(target, "workflow/tools/runner/main.mjs"))); });
+test("67 v2.2 to v2.3 apply preserves config and integrity runtime state byte-identically", async (t) => { const { live, target } = await makeNonGitPair(t); const envBefore = await hashFile(path.join(live, ".env")); const configBefore = await hashFile(path.join(live, "config/user.json")); const integrityPath = path.join(live, "review_results/shared/current_literature_index.json"); const integrityBefore = await hashFile(integrityPath); const result = await applyUpdate({ installDir: live, platform: "linux" }, updaterFixture(target, live)); assert.equal(result.persistentVerified, true); assert.deepEqual(await hashFile(path.join(live, ".env")), envBefore); assert.deepEqual(await hashFile(path.join(live, "config/user.json")), configBefore); assert.deepEqual(await hashFile(integrityPath), integrityBefore); });
+test("68 unchanged lockfile skips npm ci", async (t) => { const { live, target } = await makeNonGitPair(t); const calls = []; const result = await applyUpdate({ installDir: live, platform: "linux" }, updaterFixture(target, live, calls)); assert.equal(result.dependenciesChanged, false); assert.equal(calls.some((call) => /npm/.test(call[0])), false); });
+test("69 changed lockfile uses deterministic npm ci only", async (t) => { const { live, target } = await makeNonGitPair(t, { changedLock: true }); const calls = []; const result = await applyUpdate({ installDir: live, platform: "linux" }, updaterFixture(target, live, calls)); assert.equal(result.dependenciesChanged, true); assert(calls.filter((call) => /npm/.test(call[0])).every((call) => call[1] === "ci" && call.includes("--ignore-scripts"))); });
+test("70 updater state has the required deployment and manifest fields", async (t) => { const { live, target } = await makeNonGitPair(t); await applyUpdate({ installDir: live, platform: "linux" }, updaterFixture(target, live)); const state = await readUpdaterState(live); for (const key of ["schemaVersion", "sourceRepo", "installPath", "installedTag", "installedCommit", "deployedAt", "previousTag", "previousCommit", "managedManifestVersion", "managedManifest", "lastSuccessfulUpdate", "rollbackSnapshot"]) assert(key in state); });
+test("71 one manifest-owned rollback snapshot is retained", async (t) => { const { live, target } = await makeNonGitPair(t); const result = await applyUpdate({ installDir: live, platform: "linux" }, updaterFixture(target, live)); assert(result.rollbackSnapshot); assert.equal(fsSync.existsSync(path.join(live, result.rollbackSnapshot, "manifest.json")), true); });
 
 test("CLI defaults to check and rejects arbitrary arguments", () => { assert.equal(parseArgs([]).apply, false); assert.throws(() => parseArgs(["--repo", "https://example.test"])); assert.equal(normalizeRepoUrl("git@github.com:Chip-G0202/PaperEcho.git"), normalizeRepoUrl(OFFICIAL_REPO)); });
 test("contract keeps real config persistent and examples managed", () => { assert.equal(isPersistentPath("config/user.json", contract), true); assert.equal(isManagedPath("config/paperecho.config.example.json", contract), true); });
 test("Git fast-forward deploy preserves existing config and rejects target config defaults", async (t) => { const f = await makeGitUpgrade(t); const result = await transactionalGitDeploy({ liveRoot: f.live, targetRoot: f.source, target: f.target, plan: f.plan, contract }); assert.equal(result.ok, true); assert.equal(runCommand("git", ["rev-parse", "HEAD"], { cwd: f.live }), f.newCommit); assert.equal(await fs.readFile(path.join(f.live, "config/user.json"), "utf8"), "my-user-config\n"); assert.equal(fsSync.existsSync(path.join(f.live, "config/new-user.json")), false); });
 test("Git post-transition failure restores commit, managed file, and config", async (t) => { const f = await makeGitUpgrade(t); const result = await transactionalGitDeploy({ liveRoot: f.live, targetRoot: f.source, target: f.target, plan: f.plan, contract, hooks: { validate: () => { throw new Error("post-deploy"); } } }); assert.equal(result.rollbackVerified, true); assert.equal(runCommand("git", ["rev-parse", "HEAD"], { cwd: f.live }), f.oldCommit); assert.equal(await fs.readFile(path.join(f.live, "docs/app.txt"), "utf8"), f.oldManaged); assert.equal(await fs.readFile(path.join(f.live, "config/user.json"), "utf8"), "my-user-config\n"); });
-test("an unverified current version never masquerades as already latest", async (t) => { const { live, target } = await makeNonGitPair(t); await fs.unlink(path.join(live, ".paperecho/update/state.json")); const result = await checkUpdate({ installDir: live, platform: "linux" }, { runner: fixtureRunner(target, live) }); assert.equal(result.safeToApply, false); assert.equal(result.developerCheckout, true); assert.equal(result.blockers.includes("already_latest"), false); });
+test("an unverified current version never masquerades as already latest", async (t) => { const { live, target } = await makeNonGitPair(t); await fs.unlink(path.join(live, ".paperecho/update/state.json")); const result = await checkUpdate({ installDir: live, platform: "linux" }, updaterFixture(target, live)); assert.equal(result.safeToApply, false); assert.equal(result.developerCheckout, true); assert.equal(result.blockers.includes("already_latest"), false); });
+
+test("source updater requires a published release tag even when Git has a newer tag", async () => {
+  const runner = () => [`${OLD_COMMIT}\trefs/tags/v2.3`, `${NEW_COMMIT}\trefs/tags/v2.4`].join("\n");
+  assert.equal((await resolveLatestRemote({ runner, publishedTag: "v2.3" })).commit, OLD_COMMIT);
+});
+
+test("the next major release is reported without staging or changing an existing source install", async t => {
+  const { live, target } = await makeNonGitPair(t);
+  const calls = [];
+  const result = await applyUpdate({ installDir: live }, { runner: fixtureRunner(target, live, calls), checkRelease: publishedRelease("v3.0.0") });
+  assert.equal(result.safeToApply, false);
+  assert.equal(result.updateAvailable, true);
+  assert.deepEqual(result.blockers, ["migration_required"]);
+  assert.deepEqual(calls, []);
+  assert.equal((await readUpdaterState(live)).installedTag, "v2.2");
+});
+
+test("a packaged application uses the release result and never uses source deployment", async t => {
+  const folder = await temp(t);
+  for (const [root, core, executable, metadata, value] of [
+    [path.join(folder, "PaperEcho.app"), "Contents/Resources/core", "Contents/MacOS/PaperEcho", "Contents/Info.plist",
+      "<plist><dict><key>CFBundleIdentifier</key><string>com.electron.paperecho</string></dict></plist>"],
+    [path.join(folder, "Windows custom program"), "resources/core", "PaperEcho.exe", "release-manifest.json",
+      JSON.stringify({ schemaVersion: 1, product: "PaperEcho", platform: "win32", appVersion: "2.6.0" })],
+  ]) {
+    await write(root, core + "/package.json", JSON.stringify({ name: "paperecho-core", version: "2.6.0" }));
+    await write(root, executable, "not executed");
+    await write(root, metadata, value);
+    const candidate = await validateInstallCandidate(root);
+    assert.equal(candidate.kind, "packaged");
+    const official = "https://github.com/Chip-G0202/PaperEcho/releases/tag/v3.0.0";
+    const result = await applyUpdate({ installDir: root }, {
+      runner: () => assert.fail("packaged upgrade never calls Git"),
+      checkRelease: async ({ version }) => {
+        assert.equal(version, "2.6.0");
+        return { status: "available", latest: { tag: "v3.0.0", pageUrl: official } };
+      },
+    });
+    assert.equal(result.status, "packaged");
+    assert.equal(result.downloadUrl, official);
+    assert.equal(result.safeToApply, false);
+    assert.equal(result.requiresMigrationReview, true);
+  }
+});
