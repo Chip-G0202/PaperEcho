@@ -17,6 +17,11 @@ function locations(applicationRoot, env) {
   return { root, resources, modules };
 }
 const load = (root, file) => import(pathToFileURL(path.join(root, file)).href);
+export async function matchesBrowserWorkbenchOwner(record, env) {
+  const { modules } = locations(undefined, env);
+  const { matchesControlCenterOwner } = await load(modules, 'workflow/tools/web/launcher.mjs');
+  return matchesControlCenterOwner(record.url, record);
+}
 export async function browserEnvironment({ applicationRoot, env = process.env } = {}) {
   const { root, resources, modules } = locations(applicationRoot, env);
   const { resolveStartupEnvironment } = await load(modules, 'workflow/tools/lib/startup_location.mjs');

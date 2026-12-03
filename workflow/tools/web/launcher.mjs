@@ -35,13 +35,23 @@ export function requestLocal(url, { method = 'GET', headers = {}, body, timeoutM
     req.end(body);
   });
 }
+function recognizedReadyResponse({ status, json: ready }) {
+  if (ready?.product !== CONTROL_CENTER_PRODUCT || ready.protocol !== 1 || !/^[a-f0-9]{64}$/.test(ready.instance || '')) return null;
+  return status === 200 && ready.ready === true || status === 503 && ready.ready === false ? ready : null;
+}
+export async function matchesControlCenterOwner(url, { pid, generation }) {
+  if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(url || '')) return false;
+  try {
+    const ready = recognizedReadyResponse(await requestLocal(`${url}/api/ready`));
+    return ready?.ready === true && ready.pid === pid && ready.generation === generation;
+  } catch { return false; }
+}
 export async function inspectControlCenter(url, instance, request = requestLocal, workspace) {
   let result;
   try { result = await request(`${url}/api/ready`); }
   catch (error) { return error.code === 'ECONNREFUSED' ? 'vacant' : error.message === 'PORT_OCCUPIED' ? 'foreign' : 'unresponsive'; }
-  const ready = result.json;
-  if (ready?.product !== CONTROL_CENTER_PRODUCT || ready.protocol !== 1 || !/^[a-f0-9]{64}$/.test(ready.instance || '')) return 'foreign';
-  if (!(result.status === 200 && ready.ready === true || result.status === 503 && ready.ready === false)) return 'foreign';
+  const ready = recognizedReadyResponse(result);
+  if (!ready) return 'foreign';
   if (ready.instance === instance) return ready.ready ? 'same' : 'starting';
   return workspace && ready.workspace === workspace ? 'changed' : 'other';
 }

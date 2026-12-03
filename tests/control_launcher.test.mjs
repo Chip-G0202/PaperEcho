@@ -210,7 +210,7 @@ test('Windows and macOS wrappers use their own path, fixed arguments and shared 
   assert.equal(icns.subarray(0, 4).toString('ascii'), 'icns'); assert.equal(icns.readUInt32BE(4), icns.length); assert.deepEqual(icns, bundledIcns); for (const type of ['icp4', 'icp5', 'icp6', 'ic07', 'ic08', 'ic09', 'ic10']) assert.ok(icns.includes(Buffer.from(type)));
   const iconBuilder = await read('workflow/tools/branding/build-desktop-icons.mjs'); assert.match(iconBuilder, /paperecho-mark\.svg/); assert.match(iconBuilder, /\[16, 24, 32, 48, 64, 128, 256, 512, 1024\]/);
   assert.match(await read('PaperEcho.command'), /exec "\$repo_root\/PaperEcho\.app\/Contents\/MacOS\/PaperEcho"/);
-  assert.match(LAUNCH_ERRORS.RUNTIME_REQUIRED[1], /Node\.js 18/);
+  assert.match(LAUNCH_ERRORS.RUNTIME_REQUIRED[1], /Node\.js 24 或 26 LTS/);
 });
 
 test('listener is starting until initialization completes and failed initialization releases the port', async t => {
