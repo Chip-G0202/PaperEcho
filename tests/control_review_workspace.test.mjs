@@ -82,9 +82,9 @@ function ui({ confirm = () => true } = {}) {
   Object.assign(nodes, { '#sidebar': new Element('aside'), '#navigation-close': new Element('button'), '#navigation-backdrop': new Element('div'), '.workspace': new Element('div') });
   const document = { body, activeElement: null, querySelector: (key) => nodes[key] || body.querySelector(key), querySelectorAll: (key) => body.querySelectorAll(key), createElement: (tag) => Object.assign(new Element(tag), { ownerDocument: document }) };
   Object.values(nodes).forEach(node => { node.ownerDocument = document; }); body.append(main, notice);
-  const context = vm.createContext({ document, Intl, Date, setTimeout, clearTimeout, window: { addEventListener() {} }, fetch: () => new Promise(() => {}), crypto: { randomUUID }, URL, structuredClone, location: { hash: '' }, confirm });
+  const context = vm.createContext({ document, Intl, Date, setTimeout, clearTimeout, window: { addEventListener() {} }, fetch: () => new Promise(() => {}), crypto: { randomUUID }, URL, URLSearchParams, structuredClone, location: { hash: '' }, confirm });
   vm.runInContext(aiCapabilities, context);
-  vm.runInContext(script + '\nglobalThis.testing = { appendCredentialEditor, clearCredentialInputs, createReviewQueue, shortcutAction, gradeCounts, completionPlan, showCompletionModal, loadWeekly, loadPendingSummary, loadApplicationBuild, render, home, weekly, paperReview, research, suggestions, settings: (...args) => { page = "settings"; return settings(...args); }, settingGroups, settingViews, parseRoute, setApi: (value) => { api = value; } };', context);
+  vm.runInContext(script + '\nglobalThis.testing = { appendCredentialEditor, clearCredentialInputs, createReviewQueue, shortcutAction, completionPlan, showCompletionModal, loadPendingSummary, loadApplicationBuild, render, home, weekly, paperReview, research, suggestions, settings: (...args) => { page = "settings"; return settings(...args); }, settingGroups, settingViews, parseRoute, setApi: (value) => { api = value; } };', context);
   return { ...context.testing, main, notice, body, document, location: context.location,
     setApi: handler => context.testing.setApi(async (url, payload) => {
       const result = await handler(url, payload);
@@ -517,11 +517,23 @@ test('manual queue scopes history to current items and retains completed results
   assert.equal((await readCanonicalFeedback(root)).history.length, 14);
   assert.equal((await query.weekly({ view: 'rated', limit: 200 })).items.find(item => item.id === decided.id).manualGrade, 'B');
 });
+function summaryFixture(items, runId = 'fixture') {
+  return async (url) => {
+    const params = new URL(url, 'http://local').searchParams;
+    const query = (params.get('query') || '').normalize('NFKC').toLowerCase().split(/\s+/u).filter(Boolean);
+    const visible = items.filter(item => ['A','B','C'].includes(item.finalGrade) && query.every(term =>
+      [item.title,item.translatedTitle,item.journal || item.feedDisplayName,item.source,item.doi].join(' ').normalize('NFKC').toLowerCase().includes(term)));
+    const counts = Object.fromEntries(['A','B','C'].map(grade => [grade, visible.filter(item => item.finalGrade === grade).length]));
+    const matches = params.get('grade') === 'all' ? visible : visible.filter(item => item.finalGrade === params.get('grade'));
+    const offset = Number(params.get('offset'));
+    return { total: matches.length, counts, runId, items: matches.slice(offset, offset + Number(params.get('limit'))) };
+  };
+}
 test('Literature shows only compact A/B/C cards and filters without feedback actions', async () => {
   const app = ui(); const items = papers(101); items[100].finalGrade = 'D';
   items[1].source = '';
   items[0].abstract = '不应显示的摘要'; items[0].reviewReason = '不应显示的复审依据';
-  app.setApi(async () => ({ total: items.length, runId: 'fixture', items })); await app.weekly();
+  app.setApi(summaryFixture(items)); await app.weekly();
   assert.equal(app.main.querySelectorAll('article').length, 50);
   assert.equal(app.main.querySelector('.run-summary'), null);
   assert.doesNotMatch(app.main.textContent, /本次运行|来源未标注/);
@@ -545,7 +557,7 @@ test('Workspace renders saved title translations and uses the original title whe
     { ...papers(2)[1], title: 'An untranslated synthetic article', translatedTitle: '' },
   ];
   const items = source.map(item => ({ ...item, ...getReviewDisplayMetadata(item) }));
-  app.setApi(async () => ({ total: items.length, runId: 'translation-fixture', items }));
+  app.setApi(summaryFixture(items, 'translation-fixture'));
   await app.weekly();
   const [translated, untranslated] = app.main.querySelectorAll('.literature-item');
   assert.equal(translated.querySelector('.paper-title').textContent, source[0].title);
@@ -569,7 +581,7 @@ test('Workspace displays known semantic review states without inventing a grade'
     assert.equal(app.main.querySelector('.grade-value-semantic').textContent, expected);
   }
 });
-test('Literature searches the current results locally, intersects grades, and resets pagination', async () => {
+test('Literature sends bounded search requests, intersects grades, and resets pagination', async () => {
   const app = ui();
   const items = papers(61);
   items[0].journal = '';
@@ -577,36 +589,51 @@ test('Literature searches the current results locally, intersects grades, and re
   items[1].journal = 'Environmental Pollution';
   items[2].title = '<img src=x onerror=alert(1)>';
   const requests = [];
-  app.setApi(async (url) => { requests.push(url); return { total: items.length, runId: 'search', items }; });
+  const respond = summaryFixture(items, 'search');
+  app.setApi(async (url) => { requests.push(url); return respond(url); });
   await app.weekly();
   const search = app.main.querySelector('input');
   const range = app.main.querySelector('.literature-range');
-  const type = (value) => { search.value = value; search.listeners.input(); };
+  const type = async (value) => {
+    search.value = value; search.listeners.input();
+    for (let tries = 0; tries < 30 && app.main.querySelector('.document-list').getAttribute('aria-busy'); tries += 1)
+      await new Promise(resolve => setTimeout(resolve, 15));
+  };
   await byText(app.main, '下一页').click();
   assert.equal(range.textContent, '51–61 / 61');
-  type('ｅＮＶＩＲＯＮＭＥＮＴＡＬ 10.1234/test');
+  await type('ｅＮＶＩＲＯＮＭＥＮＴＡＬ 10.1234/test');
   assert.equal(range.textContent, '1–1 / 1');
   assert.equal(currentTitle(app.main), items[0].title);
   await byText(app.main, 'B级 0').click();
   assert.equal(range.textContent, '0–0 / 0');
   assert.match(app.main.textContent, /没有匹配的文献/);
-  type('Environmental Pollution');
+  await type('Environmental Pollution');
   assert.equal(currentTitle(app.main), items[1].title);
   assert.equal(byText(app.main, 'B级 1').getAttribute('aria-pressed'), 'true');
   await byText(app.main, '全部 2').click();
-  type('<img src=x');
+  await type('<img src=x');
   assert.equal(currentTitle(app.main), items[2].title);
   assert.equal(app.main.querySelectorAll('img').length, 0);
-  type('');
+  await type('');
   assert.equal(range.textContent, '1–50 / 61');
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, 8);
+  assert.ok(requests.every(url => url.includes('view=summary') && url.includes('limit=50')));
 });
-test('Weekly pagination fetches beyond 200; a changed run fails closed', async () => {
+test('Literature resets to the first page if the run changes during pagination', async () => {
   const app = ui(); const items = papers(1000); const requests = [];
-  app.setApi(async (url) => { requests.push(url); const offset = Number(new URL(url, 'http://local').searchParams.get('offset')); return { runId: 'fixture', total: 1000, items: items.slice(offset, offset + 200) }; });
-  assert.equal((await app.loadWeekly()).items.length, 1000); assert.equal(requests.length, 5);
-  app.setApi(async (url) => ({ runId: url.includes('offset=0&') ? 'first' : 'changed', total: 1000, items: items.slice(0, 200) }));
-  await assert.rejects(app.loadWeekly(), /文献已更新/);
+  const first = summaryFixture(items, 'first');
+  const updated = summaryFixture(items.slice(0, 75), 'changed');
+  app.setApi(async (url) => {
+    requests.push(url);
+    return (requests.length === 1 ? first : updated)(url);
+  });
+  await app.weekly();
+  assert.equal(app.main.querySelectorAll('article').length, 50);
+  assert.equal(requests.length, 1);
+  await byText(app.main, '下一页').click();
+  assert.match(requests[1], /offset=50/);
+  assert.match(requests[2], /offset=0/);
+  assert.equal(app.main.querySelector('.literature-range').textContent, '1–50 / 75');
 });
 test('single-paper navigation shows positions and hides inapplicable controls for empty and single queues', async () => {
   for (const total of [0, 1, 2, 26]) {

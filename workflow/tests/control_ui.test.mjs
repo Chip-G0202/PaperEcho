@@ -183,7 +183,7 @@ test('delivery UI excludes demo data and keeps simplified Settings copy', () => 
   assert.match(app, /保存本组/); assert.doesNotMatch(html, /本地研究工作空间 · XLSX \/ DOCX 继续兼容 · 反馈不会直接生成永久排除规则/);
 });
 test('compact UI hierarchy removes D and redundant review details', () => {
-  assert.match(app, /function pageIntro/); assert.match(app, /displayablePapers/);
+  assert.match(app, /function pageIntro/); assert.match(app, /view: 'summary'/);
   assert.match(app, /'review\.batch'/); assert.doesNotMatch(app, /人工复核批量大小|进入等级复审或人工复核阶段的候选条目上限/);
   assert.match(app, /keyboardHelp\('快捷键', shortcuts/); assert.match(app, /主键盘或小键盘数字键/); assert.match(app, /Numpad\[1-4\]/); assert.match(app, /el\('kbd', key\)/); assert.doesNotMatch(app, /补充原因（可选）|等级复审依据：/);
   assert.doesNotMatch(css, /\.badge\.grade-D/); assert.match(css, /\.source-options label\{min-height:48px/);

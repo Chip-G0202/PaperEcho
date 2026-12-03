@@ -385,26 +385,32 @@ export class ReviewQueryService {
         lifecycle, feedbackAllowed: identityKeys(item).length > 0 && Boolean(lifecycle.reviewScopeBucket) };
     });
   }
-  async weekly({ offset = 0, limit = 50, view = 'weekly', focus = null, orderAt = null } = {}) {
+  async weekly({ offset = 0, limit = 50, view = 'weekly', focus = null, orderAt = null, query = '', grade = 'all' } = {}) {
     if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('PAGINATION_INVALID');
-    if (!['weekly', 'all', 'pending', 'rated'].includes(view)) throw new Error('REVIEW_FILTER_INVALID');
+    if (!['weekly', 'summary', 'all', 'pending', 'rated'].includes(view)) throw new Error('REVIEW_FILTER_INVALID');
     if ((focus !== null || orderAt !== null) &&
       (view !== 'all' || ![null, 'manual', 'unrated'].includes(focus))) throw new Error('REVIEW_FILTER_INVALID');
     if (orderAt !== null && orderAt !== 'latest' && !/^\d+$/.test(String(orderAt))) throw new Error('REVIEW_ORDER_CHANGED');
+    const summary = view === 'summary';
+    if (summary && (typeof query !== 'string' || query.length > 400 || !['all', 'A', 'B', 'C'].includes(grade)))
+      throw new Error('REVIEW_FILTER_INVALID');
+    const counts = { A: 0, B: 0, C: 0 };
+    const currentRun = view === 'weekly' || summary;
     const sequential = orderAt !== null || focus === 'unrated';
     const capability = this.zoteroRatingApplicable && view === 'all' ? { zoteroSyncAvailable:true } : {};
-    const data = await this.reviewData({ carry: view !== 'weekly' });
+    const data = await this.reviewData({ carry: !currentRun });
     if (!data) return { runId: null, total: 0, items: [], ...capability,
+      ...(summary ? { counts } : {}),
       ...(focus ? { offset: 0, focusPaperId: null } : {}),
       ...(sequential ? { orderAt: 0, scopeRunId: null, unratedTotal: 0 } : {}) };
     // Keep the session's ordering while returning the latest decisions and sync state.
     const ordering = sequential ? await this.feedback.reviewOrder(orderAt === 'latest' || orderAt === null ? null : Number(orderAt)) : null;
     const rows = await this.reviewRows(data, ordering?.current);
     const ordered = ordering && ordering.ordered !== ordering.current ? feedbackByKey(ordering.ordered) : null;
-    const selected = view === 'weekly' ? rows : rows
+    let selected = currentRun ? rows : rows
       .filter(({ feedbackAllowed, lifecycle }) => feedbackAllowed &&
         (view === 'all' || (view === 'pending' ? lifecycle.manualReviewPending : lifecycle.manualGrade)));
-    if (view !== 'weekly') {
+    if (!currentRun) {
       if (ordered) for (const row of selected) row.orderedPending = getCurrentReviewLifecycle(row.item, ordered).manualReviewPending;
       selected.sort((a, b) => Number(a.orderedPending ?? a.lifecycle.manualReviewPending) -
         Number(b.orderedPending ?? b.lifecycle.manualReviewPending));
@@ -425,11 +431,29 @@ export class ReviewQueryService {
     try { rss = await this.config.readOwner('rss_sources.json'); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     const rssPublicationLookup = buildRssPublicationLookup(Array.isArray(rss) ? rss : rss?.sources || []);
+    const metadataOptions = { translationCache, rssPublicationLookup };
+    const displayMetadata = (item) => getReviewDisplayMetadata(
+      item._activeManualItem ? { ...item, ...item._activeManualItem } : item, metadataOptions);
+    if (summary) {
+      const normalize = value => value.normalize('NFKC').toLowerCase();
+      const terms = normalize(query).trim().split(/\s+/u).filter(Boolean);
+      selected = selected.filter(({ item, lifecycle }) => {
+        const effectiveGrade = lifecycle.effectiveGrade;
+        if (item._heldReview || ['blocked', 'excluded'].includes(lifecycle.reviewBucket) || !Object.hasOwn(counts, effectiveGrade)) return false;
+        if (terms.length) {
+          const { title, translatedTitle, journal, feedDisplayName, source } = displayMetadata(item);
+          const text = normalize([title, translatedTitle, journal || feedDisplayName, source, item.doi || item.DOI].filter(Boolean).join(' '));
+          if (!terms.every(term => text.includes(term))) return false;
+        }
+        counts[effectiveGrade] += 1;
+        return grade === 'all' || grade === effectiveGrade;
+      });
+    }
     const items = selected.slice(offset, offset + limit).map(({ item, id, lifecycle, feedbackAllowed }) => {
       const pendingReview = item._heldReview === true;
       return {
         id, feedbackAllowed,
-        ...getReviewDisplayMetadata(item._activeManualItem ? {...item,...item._activeManualItem} : item,{translationCache,rssPublicationLookup}),
+        ...displayMetadata(item),
         authors: (Array.isArray(item.authors) ? item.authors : [item.authors || '']).map((author) => typeof author === 'string' ? author : [author?.firstName, author?.lastName].filter(Boolean).join(' ')),
         doi: String(item.doi || item.DOI || ''), pmid: String(item.pmid || ''), url: String(item.url || item.URL || ''),
         runGrade: item._runGrade ?? (getWeeklyReviewEvidence(item).finalGrade || null),
@@ -441,6 +465,7 @@ export class ReviewQueryService {
       };
     });
     return { runId: data.run.runId, total: selected.length, items, ...capability,
+      ...(summary ? { counts } : {}),
       ...(focus ? { offset, focusPaperId } : {}),
       ...(ordering ? { orderAt: ordering.revision, scopeRunId: data.reviewScope?.run.runId ?? null,
         unratedTotal: selected.filter(unrated).length } : {}) };

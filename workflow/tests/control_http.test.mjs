@@ -45,6 +45,26 @@ async function setup(t, count = 0, options = {}) {
   return { ...running, root, reviewRoot, pipeline, request, auth, get, post, write, services, llmCalls: () => llmCalls };
 }
 
+test('Literature summary pages current visible grades with search facets and leaves the feedback view separate', async t => {
+  const app = await setup(t, 60);
+  const reference = (await app.get('/api/weekly?limit=200')).json;
+  const expected = reference.items.filter(paper => !paper.pendingReview && !['blocked','excluded'].includes(paper.reviewBucket) && paper.effectiveGrade === 'B');
+  assert.ok(expected.length > 50);
+  const first = (await app.get('/api/weekly?view=summary&limit=50')).json;
+  assert.equal(first.total, expected.length);
+  assert.deepEqual(first.counts, { A: 0, B: expected.length, C: 0 });
+  assert.deepEqual(first.items.map(paper => paper.id), expected.slice(0, 50).map(paper => paper.id));
+  const next = (await app.get('/api/weekly?view=summary&limit=50&offset=50')).json;
+  assert.deepEqual(next.items.map(paper => paper.id), expected.slice(50).map(paper => paper.id));
+  const query = encodeURIComponent('期刊 １０．１２３４/item-２２');
+  const matching = (await app.get('/api/weekly?view=summary&query=' + query)).json;
+  assert.equal(matching.total, 1);
+  assert.equal(matching.items[0].doi, '10.1234/item-22');
+  const filtered = (await app.get('/api/weekly?view=summary&grade=A&query=' + query)).json;
+  assert.equal(filtered.total, 0);
+  assert.deepEqual(filtered.counts, matching.counts);
+  assert.equal((await app.get('/api/weekly?view=summary&grade=D')).status, 400);
+});
 test('Zotero sync status and retry require current paper scope, same origin and CSRF', async t => {
   const app = await setup(t, 2);
   const page = (await app.get('/api/weekly')).json;

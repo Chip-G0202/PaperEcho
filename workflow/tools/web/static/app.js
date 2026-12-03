@@ -459,19 +459,7 @@ async function showQueueCompletion(kind, workspace) {
   const counts = await loadPendingSummary();
   if (workspace.isConnected) showCompletionModal(completionPlan(kind, counts));
 }
-async function loadWeekly() {
-  const data = await api('/api/weekly?offset=0&limit=200');
-  while (data.items.length < data.total) {
-    const next = await api(`/api/weekly?offset=${data.items.length}&limit=200`);
-    if (next.runId !== data.runId || next.total !== data.total || !next.items.length) throw new Error('文献已更新，请重新读取。');
-    data.items.push(...next.items);
-  }
-  if (new Set(data.items.map((item) => item.id)).size !== data.items.length) throw new Error('文献读取不完整，请重新读取。');
-  return data;
-}
 function displayGrade(item) { return Object.hasOwn(item, 'effectiveGrade') ? item.effectiveGrade : item.finalGrade ?? item.grade; }
-function displayablePapers(items) { return items.filter((item) => !item.pendingReview && !['blocked', 'excluded'].includes(item.reviewBucket) && ['A', 'B', 'C'].includes(displayGrade(item))); }
-function gradeCounts(items) { return items.reduce((counts, item) => { const grade = displayGrade(item); if (Object.hasOwn(counts, grade)) counts[grade] += 1; return counts; }, { A: 0, B: 0, C: 0 }); }
 function gradeBadge(value, compact = false) {
   const text = { A: 'A级 · 核心相关', B: 'B级 · 明确相关', C: 'C级 · 潜在相关', D: 'D级 · 低相关' }[value] || '最终等级 · 未提供';
   const badge = el('span', compact ? `${value}级` : text, `badge grade-${['A', 'B', 'C'].includes(value) ? value : 'unknown'}`);
@@ -831,15 +819,17 @@ async function feedback() {
   else await (feedbackView === 'research' ? research(false) : suggestions(false));
 }
 async function weekly() {
-  const data = await loadWeekly();
-  main.append(pageIntro('本次文献汇总'));
-  const visibleItems = displayablePapers(data.items);
-  if (!visibleItems.length) { empty('暂时没有可查看的文献', '当前实例尚无可用的 A、B、C 级文献。'); return; }
   const pageSize = 50;
+  const requestPage = (offset, grade, query) => api('/api/weekly?' +
+    new URLSearchParams({ view: 'summary', offset, limit: pageSize, grade, query }));
+  const initial = await requestPage(0, 'all', '');
+  main.append(pageIntro('本次文献汇总'));
+  if (!initial.total) { empty('暂时没有可查看的文献', '当前实例尚无可用的 A、B、C 级文献。'); return; }
   const toolbar = el('div', undefined, 'literature-toolbar page-toolbar');
   const filters = el('nav', undefined, 'grade-filters'); filters.setAttribute('aria-label', '按最终等级筛选');
   const search = el('input');
   search.type = 'search';
+  search.maxLength = 400;
   search.placeholder = '标题、期刊或 DOI';
   search.setAttribute('aria-label', '查找本次文献');
   const list = el('section', undefined, 'document-list page-content document-column');
@@ -854,64 +844,80 @@ async function weekly() {
   toolbar.append(filters, search, range, pages);
   main.append(toolbar, list);
 
-  const normalize = (value) => String(value ?? '').normalize('NFKC').toLowerCase();
-  const index = visibleItems.map((item) => ({
-    item,
-    text: normalize([item.title, item.translatedTitle, item.journal || item.feedDisplayName, item.source, item.doi].filter(Boolean).join(' ')),
-  }));
-  let matches = visibleItems;
-  let searchQuery = '';
+  let data = initial;
   let selected = 'all';
+  let searchQuery = '';
   let start = 0;
+  let sequence = 0;
+  let debounce;
   const choices = new Map();
   for (const grade of ['all', 'A', 'B', 'C']) {
     const choice = controlButton();
-    choice.addEventListener('click', () => {
-      if (selected === grade) return;
-      selected = grade;
-      start = 0;
-      draw();
-    });
+    choice.addEventListener('click', () => load(0, grade, search.value.trim()));
     choices.set(grade, choice);
     filters.append(choice);
   }
   search.addEventListener('input', () => {
-    const normalizedQuery = normalize(search.value).trim().replace(/\s+/gu, ' ');
-    if (normalizedQuery === searchQuery) return;
-    searchQuery = normalizedQuery;
-    const query = searchQuery ? searchQuery.split(' ') : [];
-    matches = query.length ? index.filter(entry => query.every(term => entry.text.includes(term))).map(entry => entry.item) : visibleItems;
-    start = 0;
-    draw();
+    clearTimeout(debounce);
+    sequence += 1;
+    list.setAttribute('aria-busy', 'true');
+    syncPages();
+    debounce = setTimeout(() => { void load(0, selected, search.value.trim()); }, 180);
   });
-  const currentItems = () => selected === 'all' ? matches : matches.filter(item => displayGrade(item) === selected);
   const syncPages = () => {
-    previous.disabled = start === 0;
-    next.disabled = start + pageSize >= currentItems().length;
+    const busy = list.getAttribute('aria-busy') === 'true';
+    previous.disabled = busy || start === 0;
+    next.disabled = busy || start + pageSize >= data.total;
   };
   previous.syncDisabled = next.syncDisabled = syncPages;
   function move(step) {
     const trigger = step < 0 ? previous : next;
+    return load(Math.max(0, start + step), selected, searchQuery, trigger);
+  }
+  async function load(offset, grade, query, trigger) {
+    clearTimeout(debounce);
+    const id = ++sequence;
     const focused = document.activeElement === trigger;
-    start = Math.max(0, start + step);
-    draw();
-    if (focused && trigger.disabled) range.focus();
+    if (!toolbar.isConnected) return;
+    list.setAttribute('aria-busy', 'true');
+    syncPages();
+    try {
+      let result = await requestPage(offset, grade, query);
+      if (id !== sequence || !toolbar.isConnected) return;
+      if (offset && (result.runId !== data.runId || offset >= result.total)) {
+        offset = 0;
+        result = await requestPage(offset, grade, query);
+        if (id !== sequence || !toolbar.isConnected) return;
+      }
+      data = result;
+      start = offset;
+      selected = grade;
+      searchQuery = query;
+      draw();
+    } catch {
+      if (id === sequence && toolbar.isConnected) range.textContent = '读取失败，请重试。';
+    } finally {
+      if (id === sequence && toolbar.isConnected) {
+        list.removeAttribute('aria-busy');
+        syncPages();
+        if (focused && trigger.disabled) range.focus();
+      }
+    }
   }
   function draw() {
-    const items = currentItems();
-    const counts = gradeCounts(matches);
+    const { counts, items, total } = data;
     for (const [grade, choice] of choices) {
-      choice.textContent = grade === 'all' ? `全部 ${matches.length}` : `${grade}级 ${counts[grade]}`;
+      choice.textContent = grade === 'all' ? `全部 ${counts.A + counts.B + counts.C}` : `${grade}级 ${counts[grade]}`;
       choice.setAttribute('aria-pressed', String(grade === selected));
     }
-    const cards = items.slice(start, start + pageSize).map(item => {
+    const cards = items.map(item => {
       const card = el('article', undefined, 'literature-item paper-card');
       paperHeading(card, item, { compactGrade: true });
       return card;
     });
-    list.replaceChildren(...(cards.length ? cards : [el('p', search.value.trim() ? '没有匹配的文献。可调整查询词或选择其他等级。' : '该等级暂无文献。', 'empty-state')]));
-    range.textContent = `${items.length ? start + 1 : 0}–${Math.min(start + pageSize, items.length)} / ${items.length}`;
-    pages.hidden = items.length <= pageSize;
+    list.replaceChildren(...(cards.length ? cards : [el('p', searchQuery ? '没有匹配的文献。可调整查询词或选择其他等级。' : '该等级暂无文献。', 'empty-state')]));
+    range.textContent = `${total ? start + 1 : 0}–${start + items.length} / ${total}`;
+    pages.hidden = total <= pageSize;
     syncPages();
   }
   draw();
