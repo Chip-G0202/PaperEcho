@@ -7,7 +7,7 @@ import { MODES, PROFILES, RUNNER_SCHEMA_VERSION, SUPPORTED_RUNNER_CONFIG_SCHEMAS
 import { canonicalQueryHash } from "../stage1/source_state.mjs";
 import { DOMAIN_SECTIONS, validateApplicationSections, normalizeNotificationPreferences } from '../lib/application_config.mjs';
 import { copyEnvironment, mapCredentialReference } from '../lib/credential_registry.mjs';
-import { resolveRuntimePaths, prepareRuntimePaths, assertRuntimeDataPath } from '../lib/runtime_config.mjs';
+import { resolveRuntimePaths, prepareRuntimePaths, assertRuntimeDataPath, assertNotHistoricalArchive } from '../lib/runtime_config.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const DEFAULT_CONFIG_PATH = path.join(REPO_ROOT, "config", "paperecho.config.json");
@@ -288,7 +288,11 @@ export async function resolveRunnerConfiguration(cliOptions, dependencies = {}) 
     configSource = "default_file";
   }
 
-  if (requestedPath) assertRuntimeDataPath(paths, requestedPath);
+  assertNotHistoricalArchive(paths.userDataRoot);
+  if (requestedPath) {
+    assertRuntimeDataPath(paths, requestedPath);
+    assertNotHistoricalArchive(requestedPath);
+  }
   prepareRuntimePaths(paths, { readOnly: dependencies.readOnly === true });
   const loaded = await loadConfigFile({ requestedPath, source: configSource, fsApi, cwd });
   const config = normalizeNotificationPreferences(loaded.config);
@@ -414,10 +418,12 @@ export async function resolveRunnerConfiguration(cliOptions, dependencies = {}) 
   const input = provided.input ? cliOptions.input : resolveRelative(pathSection.input, configDir);
   const outputRoot = provided.outputRoot ? cliOptions.outputRoot : resolveRelative(pathSection.outputRoot, configDir) || (paths.layout !== 'dev' && mode === 'local' ? path.join(paths.userDataRoot, 'review_results', 'local') : '');
   const feedback = provided.feedback ? cliOptions.feedback : resolveRelative(pathSection.feedback, configDir);
-  if (paths.layout !== 'dev') {
-    for (const value of [effectiveEnv.ZOTERO_PROJECT_ROOT, effectiveEnv.review_results_OUTPUT_ROOT, effectiveEnv.review_results_ROOT, effectiveEnv.PAPERECHO_APPLICATION_CONFIG, effectiveEnv.PAPERECHO_SOURCE_STATE_ROOT, effectiveEnv.PAPERECHO_NOTIFICATION_RECEIPT_ROOT, effectiveEnv.PAPERECHO_NOTIFICATION_HEALTH_ROOT, outputRoot]) {
-      if (value) assertRuntimeDataPath(paths, path.resolve(value));
-    }
+  const statePaths = [effectiveEnv.ZOTERO_PROJECT_ROOT, effectiveEnv.review_results_OUTPUT_ROOT, effectiveEnv.review_results_ROOT,
+    effectiveEnv.PAPERECHO_APPLICATION_CONFIG, effectiveEnv.PAPERECHO_SOURCE_STATE_ROOT,
+    effectiveEnv.PAPERECHO_NOTIFICATION_RECEIPT_ROOT, effectiveEnv.PAPERECHO_NOTIFICATION_HEALTH_ROOT, outputRoot];
+  for (const value of statePaths.filter(Boolean)) {
+    if (paths.layout !== 'dev') assertRuntimeDataPath(paths, path.resolve(value));
+    assertNotHistoricalArchive(value);
   }
   const configPathDisplay = safeConfigPath(loaded.configPath, cwd);
   const options = {

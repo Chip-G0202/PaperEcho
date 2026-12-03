@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
-import { resolveRuntimePaths, prepareRuntimePaths } from './runtime_config.mjs';
+import { resolveRuntimePaths, prepareRuntimePaths, assertNotHistoricalArchive } from './runtime_config.mjs';
 import { writeAtomicText, withAtomicJsonLock, readBoundedJson } from './atomic_json.mjs';
 import { redactSecrets, secretValues } from './credential_registry.mjs';
 import { assertRestoreWritable } from '../recovery/restore_transaction_status.mjs';
@@ -60,6 +60,7 @@ export class RuntimeLog {
       try {
         if (!Object.hasOwn(events, code) || !['runner', 'headless', 'gui'].includes(subsystem)) throw new Error('LOG_EVENT_INVALID');
         root = this.paths().logsRoot;
+        assertNotHistoricalArchive(root);
         assertRestoreWritable(root);
         await this.safe(root, { directory: true }); await this.fsApi.mkdir(root, { recursive: true, mode: 0o700 }); await this.safe(root, { directory: true });
         const result = await withAtomicJsonLock(path.join(root, 'runtime.owner.json'), async () => {

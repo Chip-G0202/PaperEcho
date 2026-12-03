@@ -149,6 +149,9 @@ export async function historicalBackupImport({ input, password, target = '', env
       // attempt remains available for inspection without any overwrite.
       const stage = await fs.mkdtemp(path.join(target, '.import-'));
       const stageIdentity = await privateDirectory(stage);
+      const receipt = { schemaVersion: 1, status: 'restored-history-only', workflowAllowed: false, requiresStateReview: true,
+        manifestSha256: plan.manifestSha256, reactivateClaims: false, purpose: 'historical-import' };
+      await writeExclusive(path.join(stage, receiptName), JSON.stringify(receipt) + '\n');
       for (const file of manifest.files) {
         signal?.throwIfAborted();
         await privateDirectory(stage, stageIdentity);
@@ -157,9 +160,6 @@ export async function historicalBackupImport({ input, password, target = '', env
         await backupSafePath(destination);
         await writeExclusive(destination, contents.get(file.path));
       }
-      const receipt = { schemaVersion: 1, status: 'restored-history-only', workflowAllowed: false, requiresStateReview: true,
-        manifestSha256: plan.manifestSha256, reactivateClaims: false, purpose: 'historical-import' };
-      await writeExclusive(path.join(stage, receiptName), JSON.stringify(receipt) + '\n');
       await verifyArchive(stage, manifest, plan);
       signal?.throwIfAborted();
       const currentParent = await checkParent(parent);

@@ -129,18 +129,33 @@ export function assertRuntimeDataPath(paths, value, { cache = false, fsApi = fs 
   assertNoLinkedAncestors(value, fsApi);
   return value;
 }
-export function prepareRuntimePaths(paths, { fsApi = fs, readOnly = false } = {}) {
-  if (inspectRestoreTransaction(paths.userDataRoot).blocking) readOnly = true;
-  if (!readOnly) {
-    const marker = path.join(paths.userDataRoot, '.paperecho-restore.json');
+// Refuse ordinary runtime writes even when a legacy Dev invocation supplies
+// an alternate config/output path under an archive instead of its data root.
+export function assertNotHistoricalArchive(value, { fsApi = fs } = {}) {
+  let existing = path.resolve(value);
+  for (;;) {
+    try { existing = fsApi.realpathSync(existing); break; }
+    catch (error) {
+      const parent = path.dirname(existing);
+      if (!['ENOENT', 'ENOTDIR'].includes(error.code) || parent === existing) throw error;
+      existing = parent;
+    }
+  }
+  for (let directory = existing; ; directory = path.dirname(directory)) {
+    const marker = path.join(directory, '.paperecho-restore.json');
     try {
       const status = fsApi.lstatSync(marker);
-      assertNoLinkedAncestors(paths.userDataRoot, fsApi);
       if (status.isSymbolicLink() || !status.isFile() || status.nlink !== 1 || status.size > 8192) pathFailure('RUNTIME_RESTORE_MARKER_INVALID');
       const receipt = JSON.parse(fsApi.readFileSync(marker, 'utf8'));
       if (receipt.purpose === 'historical-import') pathFailure('RUNTIME_HISTORICAL_ARCHIVE_READ_ONLY');
-    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    } catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error; }
+    if (directory === path.dirname(directory)) break;
   }
+}
+
+export function prepareRuntimePaths(paths, { fsApi = fs, readOnly = false } = {}) {
+  if (inspectRestoreTransaction(paths.userDataRoot).blocking) readOnly = true;
+  if (!readOnly) assertNotHistoricalArchive(paths.userDataRoot, { fsApi });
   if (paths.layout === 'dev') return paths;
   assertNoLinkedAncestors(paths.applicationRoot, fsApi);
   assertNoLinkedAncestors(paths.resourceRoot, fsApi);

@@ -139,8 +139,10 @@ async function executeMain(argv, dependencies) {
   try {
     resolved = await (dependencies.resolveRunnerConfigurationImpl || resolveRunnerConfiguration)(cliOptions, { ...dependencies, readOnly: true });
   } catch (error) {
-    const code = error instanceof RunnerConfigurationError && /^CONFIG_[A-Z0-9_]+$/.test(error.code) ? error.code : 'CONFIG_INVALID';
-    stderr.write(`${JSON.stringify({ schemaVersion: 1, status: "invalid_configuration", code, error: '检查配置格式、路径和运行模式。' })}\n`);
+    const archive = error.code === 'RUNTIME_HISTORICAL_ARCHIVE_READ_ONLY';
+    const code = archive ? error.code : error instanceof RunnerConfigurationError && /^CONFIG_[A-Z0-9_]+$/.test(error.code) ? error.code : 'CONFIG_INVALID';
+    const message = archive ? '此历史归档只能审阅。请选择活动工作区继续。' : '检查配置格式、路径和运行模式。';
+    stderr.write(`${JSON.stringify({ schemaVersion: 1, status: "invalid_configuration", code, error: message })}\n`);
     return EXIT_CODES.configuration;
   }
   if (cliOptions.scheduledDaily) {

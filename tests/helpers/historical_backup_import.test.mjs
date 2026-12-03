@@ -5,6 +5,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { sha256 } from '../../workflow/tools/lib/backup_format.mjs';
 import { BackupService } from '../../workflow/tools/lib/backup_service.mjs';
+import { main as runnerMain } from '../../workflow/tools/runner/main.mjs';
+import { parseRunnerArgs } from '../../workflow/tools/runner/args.mjs';
+import { resolveRunnerConfiguration } from '../../workflow/tools/runner/config_loader.mjs';
 import { prepareRuntimePaths, resolveApplicationRuntimeContext, resolveRuntimePaths } from '../../workflow/tools/lib/runtime_config.mjs';
 import { historicalBackupImport } from '../../workflow/tools/recovery/historical_backup_import.mjs';
 
@@ -72,6 +75,25 @@ test('macOS import preserves exact history, never activates old state and repeat
   assert.deepEqual(await fs.readFile(secret), await fs.readFile(path.join(f.source, '.env')));
   const paths = resolveRuntimePaths({ env: { ...f.env, PAPERECHO_DATA_ROOT: first.archiveRoot } });
   assert.throws(() => prepareRuntimePaths(paths), { code: 'RUNTIME_HISTORICAL_ARCHIVE_READ_ONLY' });
+  const archivedConfigPath = path.join(first.archiveRoot, 'config/paperecho.config.json');
+  const parse = options => parseRunnerArgs(['--run', '--mode', 'local', ...options], { cwd: f.root });
+  const dev = { cwd: f.root, env: { PAPERECHO_SKIP_DOTENV: '1' } };
+  await assert.rejects(resolveRunnerConfiguration(parse(['--config', archivedConfigPath]), dev), { code: 'RUNTIME_HISTORICAL_ARCHIVE_READ_ONLY' });
+  const linkedRoot = path.join(f.root, 'alias-workspace');
+  await fs.symlink(first.archiveRoot, linkedRoot);
+  await assert.rejects(resolveRunnerConfiguration(parse(['--output-root', path.join(linkedRoot, 'future', 'output')]), dev), { code: 'RUNTIME_HISTORICAL_ARCHIVE_READ_ONLY' });
+  let diagnostics = '';
+  for (const action of ['--check', '--run']) {
+    assert.equal(await runnerMain([action, '--mode', 'local'], {
+      env: { ...f.env, PAPERECHO_DATA_ROOT: first.archiveRoot },
+      stdout: { write() {} }, stderr: { write: value => { diagnostics += value; } },
+      runProductionImpl: () => assert.fail('archive reached production'),
+    }), 2);
+  }
+  assert.match(diagnostics, /RUNTIME_HISTORICAL_ARCHIVE_READ_ONLY/);
+  await assert.rejects(fs.stat(path.join(first.archiveRoot, 'logs')), { code: 'ENOENT' });
+
+
   assert.equal((await historicalBackupImport({ ...f, target })).status, 'already_archived');
 
   // The old data root remains usable; no change to it is needed to abandon an archive.
