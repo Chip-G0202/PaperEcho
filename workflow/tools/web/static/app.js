@@ -718,6 +718,7 @@ function updateCheckPanel(facts) {
       const { status: outcome, latest } = await api('/api/update-check', {});
       if (outcome === 'available' && latest?.version) {
         status.textContent = `发现新版本 v${latest.version}。`;
+        if (latest.requiresMigrationReview === true) status.textContent += '升级前请备份工作区，并确认旧数据可迁移。';
         const link = el('a', latest.downloadUrl ? '下载更新' : '查看下载页面', 'update-download');
         link.href = latest.downloadUrl || latest.pageUrl;
         link.target = '_blank';

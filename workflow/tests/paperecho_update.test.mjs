@@ -296,7 +296,7 @@ test("a packaged application uses the release result and never uses source deplo
       runner: () => assert.fail("packaged upgrade never calls Git"),
       checkRelease: async ({ version }) => {
         assert.equal(version, "2.6.0");
-        return { status: "available", latest: { tag: "v3.0.0", pageUrl: official } };
+        return { status: "available", latest: { tag: "v3.0.0", pageUrl: official, requiresMigrationReview: true } };
       },
     });
     assert.equal(result.status, "packaged");

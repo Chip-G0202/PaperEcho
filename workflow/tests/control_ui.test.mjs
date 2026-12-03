@@ -94,6 +94,11 @@ test('update panel keeps a short result, prevents duplicate clicks and offers of
       assert.equal(actions.children[0].href, latest.pageUrl);
     } else assert.equal(actions.children.length, 0);
   }
+  const majorRelease = check.click();
+  respond({ status: 'available', latest: { ...latest, version: '3.0.0', requiresMigrationReview: true } });
+  await majorRelease;
+  assert.equal(status.textContent, '发现新版本 v3.0.0。升级前请备份工作区，并确认旧数据可迁移。');
+  assert.equal(actions.children.length, 1);
   const failedRequest = check.click();
   reject(new Error('internal network error'));
   await failedRequest;

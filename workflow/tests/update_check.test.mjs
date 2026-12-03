@@ -28,6 +28,12 @@ test('compares versions numerically, supports legacy tags and compares prereleas
   }
 });
 
+test('migration review is surfaced only for a newer major version', async () => {
+  assert.equal((await fromRelease(release('v3.0.0'))).latest.requiresMigrationReview, true);
+  for (const tag of ['v2.7.0', 'v2.6', 'v1.9.0']) {
+    assert.equal((await fromRelease(release(tag))).latest.requiresMigrationReview, false);
+  }
+});
 test('only considers stable published releases and handles a missing latest release', async () => {
   for (const payload of [release('v2.10.0', { draft: true }), release('v2.10.0', { prerelease: true }), release('v2.10.0-rc.1'), release('v02.10')]) {
     assert.equal((await fromRelease(payload)).status, 'none');

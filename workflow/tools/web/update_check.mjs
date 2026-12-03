@@ -112,6 +112,7 @@ export function createUpdateChecker({ current, fetchImpl = globalThis.fetch, now
       return result(status, {
         latest: {
           tag: release.tag_name,
+          requiresMigrationReview: status === 'available' && local.parts[0] < version.parts[0],
           version: version.parts.join('.'),
           publishedAt: new Date(release.published_at).toISOString(),
           notes: typeof release.body === 'string' ? release.body.trim().slice(0, 1200) : '',

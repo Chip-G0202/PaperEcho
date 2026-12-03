@@ -653,7 +653,7 @@ export async function preflight(options = {}, deps = {}) {
     return { status: "packaged", deploymentKind: "packaged", currentVersion: install.version,
       updateAvailable: release?.status === "available", releaseStatus: release?.status || "unavailable",
       latestStableTag: release?.latest?.tag || null, downloadUrl: release?.latest?.downloadUrl || release?.latest?.pageUrl || null,
-      requiresMigrationReview: Boolean(release?.status === "available" && parseStableTag(release.latest.tag)?.major > parseStableTag("v" + install.version).major),
+      requiresMigrationReview: release?.latest?.requiresMigrationReview === true,
       safeToApply: false, blockers: [blocker, "use_official_installer"].filter(Boolean) };
   }
   try { current = await inspectCurrentVersion(install.path, { runner }); } catch { blockers.push("current_version_unverified"); }
