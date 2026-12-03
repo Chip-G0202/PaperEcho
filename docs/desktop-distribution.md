@@ -18,6 +18,8 @@ DMG 仅支持当前 Apple Silicon arm64，输出到 `tests/runs/mac-dmg/build-*/
 
 Windows runtime 需要执行 Windows `pwsh.exe` 验证内置运行时，因此不在 Mac 安装 Wine 或搭建远程 PC；使用 `.github/workflows/windows-setup-manual.yml` 的 Windows x64 runner。其命令为 `npm run package:setup:win --prefix desktop/electron`，输出 `tests/runs/phase2b/setup-*/artifact/`。
 NSIS 只包裹原 Packager runtime，不替换业务逻辑；用户级安装、有卸载入口、不自动启动应用、不删除独立用户数据、不提供自动更新。
+现有每用户 NSIS 安装用已注册的安装位置升级。源码预检阻断目录变更、运行中进程、降级和范围冲突。首次编译和 Windows 实机验收见[升级验收清单](upgrade-acceptance.md)。
+
 原 MSI 实现和证据保留。NSIS 不提供 MSI ProductCode、修复、事务回滚及原 MSI 重装预检；遇到当前用户 MSI 登记时拒绝安装。已有 MSI 用户须先备份数据，手动卸载原 MSI，再安装 EXE；安装格式迁移和实际卸载行为尚需人工验证。
 
 ## 在 Mac 管理 Actions 和 Release
