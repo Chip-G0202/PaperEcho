@@ -131,6 +131,16 @@ export function assertRuntimeDataPath(paths, value, { cache = false, fsApi = fs 
 }
 export function prepareRuntimePaths(paths, { fsApi = fs, readOnly = false } = {}) {
   if (inspectRestoreTransaction(paths.userDataRoot).blocking) readOnly = true;
+  if (!readOnly) {
+    const marker = path.join(paths.userDataRoot, '.paperecho-restore.json');
+    try {
+      const status = fsApi.lstatSync(marker);
+      assertNoLinkedAncestors(paths.userDataRoot, fsApi);
+      if (status.isSymbolicLink() || !status.isFile() || status.nlink !== 1 || status.size > 8192) pathFailure('RUNTIME_RESTORE_MARKER_INVALID');
+      const receipt = JSON.parse(fsApi.readFileSync(marker, 'utf8'));
+      if (receipt.purpose === 'historical-import') pathFailure('RUNTIME_HISTORICAL_ARCHIVE_READ_ONLY');
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
   if (paths.layout === 'dev') return paths;
   assertNoLinkedAncestors(paths.applicationRoot, fsApi);
   assertNoLinkedAncestors(paths.resourceRoot, fsApi);

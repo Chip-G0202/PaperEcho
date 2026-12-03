@@ -16,6 +16,7 @@ const help = `PaperEcho CLI
   status [--user-data-root <absolute-path>]
   workbench [--no-open|--stop] [--user-data-root <absolute-path>]
   backup <absolute-path> [--password-stdin]
+  migrate <absolute-backup-path> [--archive-to <absolute-path>] [--password-stdin]
   version
 `;
 
@@ -45,6 +46,26 @@ export async function cliMain(argv, { stdout = process.stdout, stderr = process.
   if (command === 'backup') {
     const { backupMain } = await import('./backup.mjs');
     return backupMain(['--backup', ...args], { env, stdout, stderr });
+  }
+  if (command === 'migrate') {
+    const [input, ...rest] = args;
+    const pipe = rest.at(-1) === '--password-stdin';
+    if (pipe) rest.pop();
+    if (!path.isAbsolute(input || '') || rest.length && (rest.length !== 2 || rest[0] !== '--archive-to' || !path.isAbsolute(rest[1]))) {
+      return fail('CLI_ARGUMENT_INVALID');
+    }
+    const { readBackupPassword } = await import('./backup.mjs');
+    const { historicalBackupImport } = await import('../recovery/historical_backup_import.mjs');
+    let password;
+    try {
+      password = await readBackupPassword(process.stdin, stderr, pipe);
+      const result = await historicalBackupImport({ input, password, target: rest[1], env });
+      stdout.write(JSON.stringify(result) + '\n');
+      return EXIT_CODES.success;
+    } catch (error) {
+      return fail(/^(?:HISTORY|BACKUP)_[A-Z_]+$/.test(error.code) ? error.code
+        : ['ENOSPC', 'EPERM', 'EACCES'].includes(error.code) ? 'HISTORY_' + error.code : 'HISTORY_IMPORT_FAILED');
+    } finally { password?.fill(0); }
   }
   if (command === 'status' || command === 'workbench') {
     const runtimeEnv = { ...env };
