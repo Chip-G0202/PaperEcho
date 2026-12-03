@@ -197,6 +197,20 @@ node skills/paperecho-local/scripts/run.mjs --check --config config/paperecho.co
 
 检查通过后，将所选命令中的 `--check` 改为 `--run`。
 
+### Agent 或 CLI 跑完后打开工作台
+
+Runner 写入工作区并返回真实退出码。它不启动网页后端，也不关闭已运行的工作台。需要交互时可打开 Electron，或在运行 PaperEcho 的同一设备上使用独立网页入口：
+
+```sh
+npm run workbench
+npm run workbench -- --status
+npm run workbench -- --no-open
+```
+
+状态命令只查询。只有 `ready` 附带已确认的访问地址。`--no-open` 将服务留在原终端并打印地址；关闭标签后可重开。前台服务用原终端的 Ctrl+C 停止，图标入口用配套的停止图标。若运行路径或工作区配置变更导致需要重启，请先从原入口停止。后端停止时，请通过工作台入口重新启动；旧地址不会启动服务。显式选择工作区时可传 `--user-data-root <绝对路径>`，并让 Agent 使用同一数据根和系统用户。
+
+同一工作区通常选择一种定时触发方式。运行锁能拦截并发，不能把间隔执行的两次独立触发自动当成一次。受管 Agent 或容器可能在任务结束时回收所有子进程，应由本地终端或图标入口单独持有工作台。远程 Agent 报告的 loopback 地址只在远程主机内有效。
+
 检查官方 stable 源码更新可使用 `$paperecho-update`，或运行：
 
 ```powershell

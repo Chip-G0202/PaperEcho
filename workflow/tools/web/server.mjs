@@ -23,8 +23,11 @@ export function controlCenterInstance(root, context = {}) {
   if (context.layout && context.layout !== 'dev') root = context.userDataRoot;
   return createHash('sha256').update(JSON.stringify([path.resolve(root), context.configPath, context.mode, context.reviewRoot, context.researchRoot, context.localRepository?.root])).digest('hex');
 }
-export async function resolveControlCenterStartup({ root = CONTROL_CENTER_ROOT, env = process.env, argv = [] } = {}) {
-  const context = await resolveApplicationRuntimeContext({ cwd: root, env, argv });
+export function controlCenterWorkspace(root, context = {}) {
+  return createHash('sha256').update(path.resolve(context.userDataRoot || root)).digest('hex');
+}
+export async function resolveControlCenterStartup({ root = CONTROL_CENTER_ROOT, env = process.env, argv = [], readOnly = false } = {}) {
+  const context = await resolveApplicationRuntimeContext({ cwd: root, env, argv, readOnly });
   return { root, env: context.layout !== 'dev' ? context.env : env, argv, context };
 }
 const assets = new Map([['/ai-capabilities.js', ['../lib/ai_capabilities.cjs', 'text/javascript; charset=utf-8']],['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/styles.css', ['styles.css', 'text/css; charset=utf-8']], ['/paperecho-mark.svg', ['paperecho-mark.svg', 'image/svg+xml']]]);
@@ -49,13 +52,17 @@ async function body(req) {
     return value;
   } catch { throw new Error('BODY_INVALID'); }
 }
-export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CONTROL_CENTER_HOST, port = CONTROL_CENTER_PORT, services, env = process.env, argv = [], context, sourceFetchImpl = globalThis.fetch, updateFetchImpl = globalThis.fetch } = {}) {
+export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CONTROL_CENTER_HOST, port = CONTROL_CENTER_PORT, services, env = process.env, argv = [], context, sourceFetchImpl = globalThis.fetch, updateFetchImpl = globalThis.fetch, allowShutdown = true } = {}) {
   if (!['127.0.0.1', '::1'].includes(host)) throw new Error('LOOPBACK_BIND_REQUIRED');
   if (!services) {
     context ||= (await resolveControlCenterStartup({ root, env, argv })).context;
     services = createControlServices({ root, env, context });
   }
   const instance = controlCenterInstance(root, context);
+  const workspace = controlCenterWorkspace(root, context);
+  const identity = { product: CONTROL_CENTER_PRODUCT, protocol: 1, instance, workspace, pid: process.pid,
+    generation: randomBytes(16).toString('hex') };
+  let ready = false;
   const current = await readUpdateBuild();
   const { version, commit, development } = current;
   const checkUpdates = createUpdateChecker({ current, fetchImpl: updateFetchImpl });
@@ -87,7 +94,8 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       if (decoded.includes('..') || decoded.includes('\\') || decoded.includes('\0')) return send(404, { error: 'NOT_FOUND' });
       const url = new URL(req.url, `http://${req.headers.host}`);
       const cookieName = `paperecho_${actualPort}`;
-      if (req.method === 'GET' && decoded === '/api/ready') return send(200, { product: CONTROL_CENTER_PRODUCT, protocol: 1, ready: true, instance });
+      if (req.method === 'GET' && decoded === '/api/ready') return send(ready ? 200 : 503, { ...identity, ready });
+      if (!ready) return send(503, { error: 'WORKBENCH_STARTING' });
       if (req.method === 'GET' && decoded === '/api/session') {
         res.setHeader('Set-Cookie', `${cookieName}=${session}; HttpOnly; SameSite=Strict; Path=/`);
         return send(200, { token });
@@ -170,6 +178,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       if (decoded === '/api/ai/test') return send(200, await testModelConnection(input, { secrets: services.secrets }));
       if (decoded === '/api/notifications/test') return send(200, await services.notifications.test(input));
       if (decoded === '/api/shutdown') {
+        if (!allowShutdown) return send(403, { error: 'WORKBENCH_NOT_OWNED' });
         res.once('finish', () => {
           const timer = setTimeout(() => server.closeAllConnections(), 2000); timer.unref();
           server.close(() => clearTimeout(timer)); server.closeIdleConnections?.();
@@ -239,9 +248,15 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
   server.maxHeadersCount = 40;
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
   // Called once per owned local backend, not on GET, tab navigation or Headless runs.
-  await services.automation?.reconcile();
-  services.zoteroSync?.request();
-  return { server, url: `http://${host === '::1' ? '[::1]' : host}:${server.address().port}` };
+  try {
+    await services.automation?.reconcile();
+    services.zoteroSync?.request();
+    ready = true;
+  } catch (error) {
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+    throw error;
+  }
+  return { server, identity, url: `http://${host === '::1' ? '[::1]' : host}:${server.address().port}` };
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {

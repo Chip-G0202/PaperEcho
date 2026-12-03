@@ -6,7 +6,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { startControlCenter, resolveControlCenterStartup, controlCenterInstance, CONTROL_CENTER_HOST, CONTROL_CENTER_PORT } from '../workflow/tools/web/server.mjs';
-import { launchControlCenter, probeControlCenter, inspectControlCenter, controlCenterPorts, waitUntilReady, browserInvocation, requestLocal, LAUNCH_ERRORS } from '../workflow/tools/web/launcher.mjs';
+import { launchControlCenter, probeControlCenter, inspectControlCenter, controlCenterPorts, discoverControlCenter, waitUntilReady, browserInvocation, requestLocal, LAUNCH_ERRORS } from '../workflow/tools/web/launcher.mjs';
 const repo = fileURLToPath(new URL('../', import.meta.url));
 async function fixture(t) {
   const base = path.join(repo, 'tests', 'runs', 'control-launcher'); await fs.mkdir(base, { recursive: true });
@@ -211,4 +211,44 @@ test('Windows and macOS wrappers use their own path, fixed arguments and shared 
   const iconBuilder = await read('workflow/tools/branding/build-desktop-icons.mjs'); assert.match(iconBuilder, /paperecho-mark\.svg/); assert.match(iconBuilder, /\[16, 24, 32, 48, 64, 128, 256, 512, 1024\]/);
   assert.match(await read('PaperEcho.command'), /exec "\$repo_root\/PaperEcho\.app\/Contents\/MacOS\/PaperEcho"/);
   assert.match(LAUNCH_ERRORS.RUNTIME_REQUIRED[1], /Node\.js 18/);
+});
+
+test('listener is starting until initialization completes and failed initialization releases the port', async t => {
+  const root = await fixture(t);
+  const listener = http.createServer();
+  await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
+  const port = listener.address().port;
+  await new Promise(resolve => listener.close(resolve));
+  let release, entered;
+  const initialized = new Promise(resolve => entered = resolve);
+  const latch = new Promise(resolve => release = resolve);
+  const services = { secrets: { redact: text => text }, automation: { async reconcile() { entered(); await latch; } } };
+  const pending = startControlCenter({ root, port, services });
+  t.after(async () => { release(); const running = await pending; if (running.server.listening) await new Promise(resolve => running.server.close(resolve)); });
+  await initialized;
+  const url = `http://127.0.0.1:${port}`, instance = controlCenterInstance(root);
+  assert.equal((await requestLocal(url + '/api/session')).status, 503);
+  assert.equal(await inspectControlCenter(url, instance), 'starting');
+  assert.equal((await discoverControlCenter([port], instance, inspectControlCenter, { wait: false })).status, 'starting');
+  release();
+  const running = await pending;
+  assert.equal((await discoverControlCenter([port], instance)).status, 'same');
+  await new Promise(resolve => running.server.close(resolve));
+  const failing = startControlCenter({ root, port, services: { ...services, automation: {
+    async reconcile() { throw new Error('INITIALIZATION_FAILED'); },
+  } } });
+  await assert.rejects(failing, /INITIALIZATION_FAILED/);
+  assert.equal(await inspectControlCenter(url, instance), "vacant");
+});
+
+test('owned detached launcher may stop its workspace after a runtime configuration change', async t => {
+  const root = await fixture(t);
+  const previous = { mode:'local', userDataRoot:root };
+  const app = await server(t, { root, context:previous });
+  const port = app.server.address().port;
+  const options = { root, port, resolveStartup: async () => ({ root, context:{ ...previous, mode:'web' } }) };
+  await assert.rejects(launchControlCenter({ ...options, openBrowser: () => assert.fail('outdated runtime') }), /WORKBENCH_RESTART_REQUIRED/);
+  assert.equal((await launchControlCenter({ ...options, stop:true })).status, 'stopping');
+  await waitUntilReady(async () => (await inspectControlCenter(app.url, controlCenterInstance(root, previous))) === 'vacant',
+    { timeoutMs:1000, intervalMs:10 });
 });

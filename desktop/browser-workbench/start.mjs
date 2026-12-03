@@ -26,7 +26,7 @@ export async function browserEnvironment({ applicationRoot, env = process.env } 
   if (!next.PAPERECHO_DATA_ROOT && !next.PAPERECHO_WORKSPACE_ID) next.PAPERECHO_WORKSPACE_ID = 'default';
   return next;
 }
-export async function startBrowserWorkbench({ applicationRoot, env = process.env, port = 8765, openBrowser = false, openBrowserImpl } = {}) {
+export async function startBrowserWorkbench({ applicationRoot, env = process.env, port = 8765, openBrowser = false, openBrowserImpl, statusOnly = false } = {}) {
   if (Number(process.versions.node.split('.')[0]) < 18) throw new Error('NODE_18_REQUIRED');
   const { root, modules } = locations(applicationRoot, env);
   const runtimeEnv = await browserEnvironment({ applicationRoot: root, env });
@@ -44,15 +44,23 @@ export async function startBrowserWorkbench({ applicationRoot, env = process.env
       load(modules, 'workflow/tools/lib/control_application_services.mjs'),
     ]);
   } finally { for (const [key, value] of previous) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
-  const paths = runtime.prepareRuntimePaths(runtime.resolveRuntimePaths({ applicationRoot: root, env: runtimeEnv }));
+  const paths = runtime.prepareRuntimePaths(runtime.resolveRuntimePaths({ applicationRoot: root, env: runtimeEnv }), { readOnly: statusOnly });
   dotenv.loadDotEnv({ env: runtimeEnv });
-  const startup = await web.resolveControlCenterStartup({ root, env: runtimeEnv });
+  const startup = await web.resolveControlCenterStartup({ root, env: runtimeEnv, readOnly: statusOnly });
   const instance = web.controlCenterInstance(root, startup.context);
   const ports = port === 0 ? [0] : launcher.controlCenterPorts(instance, port);
+  const workspace = web.controlCenterWorkspace(root, startup.context);
+  const probe = (url, id) => launcher.inspectControlCenter(url, id, undefined, workspace);
+  if (statusOnly) {
+    const found = await launcher.discoverControlCenter(ports, instance, probe, { wait: false });
+    return found?.status === 'same' ? { status: 'ready', url: found.url }
+      : { status: found?.status === 'changed' ? 'restart_required' : found?.status === 'starting' ? 'starting' : 'not_running' };
+  }
   let running;
   for (let attempt = 0; attempt < ports.length; attempt++) {
-    const selected = port === 0 ? { port: 0, status: 'vacant' } : await launcher.discoverControlCenter(ports, instance);
+    const selected = port === 0 ? { port: 0, status: 'vacant' } : await launcher.discoverControlCenter(ports, instance, probe);
     if (!selected) throw new Error('PORT_OCCUPIED');
+    if (selected.status === 'changed') throw new Error('WORKBENCH_RESTART_REQUIRED');
     if (selected.status === 'same') { running = { url: selected.url, owned: false, close: async () => {} }; break; }
     const services = owners.createControlServices(startup);
     const automation = services.automation;
@@ -60,14 +68,15 @@ export async function startBrowserWorkbench({ applicationRoot, env = process.env
     // automation saves retain ConfigService's existing afterSave owner and guards.
     services.automation = { status: () => automation.status(), reconcile: () => automation.status() };
     try {
-      const server = await web.startControlCenter({ ...startup, services, host: '127.0.0.1', port: selected.port });
+      const server = await web.startControlCenter({ ...startup, services, host: '127.0.0.1', port: selected.port, allowShutdown: false });
       running = { ...server, owned: true, close: async () => {
         server.server.closeAllConnections(); await new Promise(resolve => server.server.close(resolve));
       } }; break;
     } catch (error) { if (error.code !== 'EADDRINUSE' || port === 0) throw error; }
   }
   if (!running) throw new Error('PORT_OCCUPIED');
-  await launcher.waitUntilReady(() => launcher.probeControlCenter(running.url, instance));
+  try { await launcher.waitUntilReady(() => launcher.probeControlCenter(running.url, instance)); }
+  catch (error) { await running.close(); throw error; }
   let browserOpened = false;
   if (openBrowser) {
     try { await (openBrowserImpl || launcher.openDefaultBrowser)(running.url); browserOpened = true; }
@@ -77,18 +86,33 @@ export async function startBrowserWorkbench({ applicationRoot, env = process.env
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const env = { ...process.env }, args = process.argv.slice(2);
-  if (args.length) {
-    if (args.length !== 2 || args[0] !== '--user-data-root' || !path.isAbsolute(args[1])) { console.error('启动参数无效。请使用绝对路径指定测试数据目录。'); process.exitCode = 1; }
-    else { env.PAPERECHO_DATA_ROOT = args[1]; env.PAPERECHO_LAYOUT = 'installed'; }
+  let statusOnly = false, openBrowser = true;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--status') statusOnly = true;
+    else if (args[i] === '--no-open') openBrowser = false;
+    else if (args[i] === '--user-data-root' && path.isAbsolute(args[i + 1] || '')) {
+      env.PAPERECHO_DATA_ROOT = args[++i]; env.PAPERECHO_LAYOUT = 'installed';
+    } else {
+      console.error('启动参数无效。数据目录必须是绝对路径。');
+      process.exitCode = 1; break;
+    }
   }
-  if (!process.exitCode) startBrowserWorkbench({ env, openBrowser: true }).then(({ url, owned, close, browserOpened }) => {
-    console.log(`PaperEcho 浏览器工作台（真实工作空间）：${url}/#home`);
-    if (!browserOpened) console.error('无法自动打开浏览器，请复制上方地址到浏览器。');
+  if (!process.exitCode) startBrowserWorkbench({ env, openBrowser: openBrowser && !statusOnly, statusOnly }).then(result => {
+    if (statusOnly) { console.log(JSON.stringify(result)); return; }
+    const { url, owned, close, browserOpened } = result;
+    console.log(`PaperEcho 浏览器工作台：${url}/#home`);
+    if (openBrowser && !browserOpened) console.error('无法自动打开浏览器，请复制上方地址到浏览器。');
     console.log(owned ? '停止：返回此终端按 Ctrl+C。关闭浏览器不会停止本地服务。' : '已复用现有工作空间服务；停止服务请返回原启动窗口。');
     if (owned) { const stop = () => { void close(); }; process.once('SIGINT', stop); process.once('SIGTERM', stop); }
   }).catch(error => {
     const diagnostic = error.code || error.message;
-    if (/^[A-Z][A-Z0-9_]{1,80}$/.test(diagnostic || '')) console.error(`错误代码：${diagnostic}`);
-    console.error(['PORT_OCCUPIED','EADDRINUSE'].includes(error.code || error.message) ? '启动端口被无法确认的程序占用，请关闭冲突程序后重试。' : '工作台启动失败。请确认 PaperEcho 已安装，或源码环境具备 Node.js 18+ 与项目依赖；原数据不会被清理。'); process.exitCode = 1;
+    if (statusOnly) console.log(JSON.stringify({ status: 'unavailable', error: /^[A-Z][A-Z0-9_]{1,80}$/.test(diagnostic || '') ? diagnostic : 'START_FAILED' }));
+    else {
+      if (/^[A-Z][A-Z0-9_]{1,80}$/.test(diagnostic || '')) console.error(`错误代码：${diagnostic}`);
+      const messages = { WORKBENCH_RESTART_REQUIRED: '此工作区的配置已改变，请从原入口停止现有服务后重开。',
+        PORT_OCCUPIED: '候选端口被无法确认的程序占用，请检查端口占用后重试。' };
+      console.error(messages[diagnostic] || '工作台启动失败。请确认 PaperEcho 已安装，或源码环境具备 Node.js 18+ 与项目依赖。');
+    }
+    process.exitCode = 1;
   });
 }

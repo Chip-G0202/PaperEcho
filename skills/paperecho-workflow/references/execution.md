@@ -14,6 +14,14 @@ Production execution has one fixed chain:
 
 The launcher fixes its mode, uses an argv array with `process.execPath`, and never selects another path. The shared Runner owns argument parsing, preflight, the single production-entry invocation, waiting, current-run validation, and a safe summary. It never copies Stage1–Stage5 or invokes the main Skill as a second process.
 
+## After a scheduled Agent task
+
+Use absolute launcher and config paths for noninteractive execution. Select the same layout, data root and system user as the workbench. The fixed launcher exits after the Runner has validated its own run; it neither starts nor stops the interactive HTTP service.
+
+On the PaperEcho host, the user can open the desktop application or run `node <source-root>/desktop/browser-workbench/start.mjs`. Add `--status` to query the compatible workspace service or `--no-open` to keep it in the foreground and print its verified URL. Add `--user-data-root <absolute-path>` when the user has explicitly selected a data root. The foreground owner stops with Ctrl+C. A separately launched GUI service uses its matching stop entry. Closing a browser tab does not stop the service. A configuration mismatch requires restarting from the owning entry.
+
+Report loopback addresses only as reachable on the PaperEcho host. Do not promise an endpoint will outlive an Agent process group. Keep one scheduling owner per workspace unless the user explicitly coordinates both. See the [browser workbench guide](../../../desktop/browser-workbench/ICON-ENTRY.md).
+
 ## Intent Routing
 
 - Explicit production intent must invoke the selected path's launcher. If required parameters are present, use `--run`; the Runner always performs preflight first.

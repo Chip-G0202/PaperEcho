@@ -87,8 +87,8 @@ export async function acquireServer(root, { port = 8765, env } = {}) {
   // Never bootstrap the development .env or inherit provider credentials in this sandbox-only PoC.
   if (!env) process.env.PAPERECHO_SKIP_DOTENV = '1';
   const moduleRoot = env ? env.PAPERECHO_RESOURCE_ROOT : repo;
-  const { resolveControlCenterStartup, controlCenterInstance, startControlCenter } = await import(pathToFileURL(path.join(moduleRoot, 'workflow/tools/web/server.mjs')).href);
-  const { controlCenterPorts, discoverControlCenter } = await import(pathToFileURL(path.join(moduleRoot, 'workflow/tools/web/launcher.mjs')).href);
+  const { resolveControlCenterStartup, controlCenterInstance, controlCenterWorkspace, startControlCenter } = await import(pathToFileURL(path.join(moduleRoot, 'workflow/tools/web/server.mjs')).href);
+  const { controlCenterPorts, discoverControlCenter, inspectControlCenter } = await import(pathToFileURL(path.join(moduleRoot, 'workflow/tools/web/launcher.mjs')).href);
   if (env) {
     const { copyEnvironment } = await import(pathToFileURL(path.join(moduleRoot, 'workflow/tools/lib/credential_registry.mjs')).href);
     env = copyEnvironment(env, { ELECTRON_RUN_AS_NODE: '1' });
@@ -100,7 +100,9 @@ export async function acquireServer(root, { port = 8765, env } = {}) {
   const instance = controlCenterInstance(root, startup.context);
   const ports = controlCenterPorts(instance, port);
   for (let attempt = 0; attempt < ports.length; attempt++) {
-    const selected = await discoverControlCenter(ports, instance);
+    const selected = await discoverControlCenter(ports, instance,
+      (url, id) => inspectControlCenter(url, id, undefined, controlCenterWorkspace(root, startup.context)));
+    if (selected?.status === 'changed') throw new Error('WORKBENCH_RESTART_REQUIRED');
     if (!selected) throw new Error('PORT_OCCUPIED');
     if (selected.status === 'same') {
       // Reopening Electron must also repair a missing task when an independently
@@ -110,7 +112,7 @@ export async function acquireServer(root, { port = 8765, env } = {}) {
       return { url: selected.url, owned: false, context: startup.context, close: async () => {} };
     }
     try {
-      const running = await startControlCenter({ ...startup, port: selected.port });
+      const running = await startControlCenter({ ...startup, port: selected.port, allowShutdown: false });
       return { ...running, owned: true, context: startup.context, close: async () => {
         running.server.closeAllConnections();
         await new Promise(resolve => running.server.close(resolve));

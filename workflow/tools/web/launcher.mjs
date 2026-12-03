@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { environmentForControlChild } from '../lib/env_file_bootstrap.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { startControlCenter, resolveControlCenterStartup, controlCenterInstance, CONTROL_CENTER_HOST, CONTROL_CENTER_PORT, CONTROL_CENTER_ROOT, CONTROL_CENTER_PRODUCT } from './server.mjs';
+import { startControlCenter, resolveControlCenterStartup, controlCenterInstance, controlCenterWorkspace, CONTROL_CENTER_HOST, CONTROL_CENTER_PORT, CONTROL_CENTER_ROOT, CONTROL_CENTER_PRODUCT } from './server.mjs';
 
 const launcherPath = fileURLToPath(import.meta.url);
 export const LAUNCH_ERRORS = {
@@ -12,6 +12,8 @@ export const LAUNCH_ERRORS = {
   PORT_OCCUPIED: [3, 'Control Center 候选端口已被未知或无法验证的程序占用，或安全候选已用尽。请使用诊断入口检查；启动器不会强杀已有进程。'],
   READY_TIMEOUT: [4, 'Control Center 未在规定时间内就绪。请使用诊断入口检查运行环境和配置。'],
   START_FAILED: [5, 'Control Center 无法启动。请检查项目配置、Node.js 版本与依赖；原数据未修改。'],
+  WORKBENCH_NOT_OWNED: [8, '此服务由另一个入口持有，请使用对应的停止方式。'],
+  WORKBENCH_RESTART_REQUIRED: [7, '此工作区已有工作台在运行，但配置已改变。请从原入口停止后重新打开。'],
   BROWSER_FAILED: [6, 'Control Center 已就绪，但无法打开默认浏览器。请重新运行启动器或使用诊断入口确认该工作区的实际地址。'],
 };
 export function localUrl(port = CONTROL_CENTER_PORT) {
@@ -32,18 +34,20 @@ export function requestLocal(url, { method = 'GET', headers = {}, body, timeoutM
     req.end(body);
   });
 }
-export async function inspectControlCenter(url, instance, request = requestLocal) {
+export async function inspectControlCenter(url, instance, request = requestLocal, workspace) {
   let result;
   try { result = await request(`${url}/api/ready`); }
   catch (error) { return error.code === 'ECONNREFUSED' ? 'vacant' : error.message === 'PORT_OCCUPIED' ? 'foreign' : 'unresponsive'; }
   const ready = result.json;
-  if (result.status !== 200 || ready?.product !== CONTROL_CENTER_PRODUCT || ready.protocol !== 1 || ready.ready !== true || !/^[a-f0-9]{64}$/.test(ready.instance || '')) return 'foreign';
-  return ready.instance === instance ? 'same' : 'other';
+  if (ready?.product !== CONTROL_CENTER_PRODUCT || ready.protocol !== 1 || !/^[a-f0-9]{64}$/.test(ready.instance || '')) return 'foreign';
+  if (!(result.status === 200 && ready.ready === true || result.status === 503 && ready.ready === false)) return 'foreign';
+  if (ready.instance === instance) return ready.ready ? 'same' : 'starting';
+  return workspace && ready.workspace === workspace ? 'changed' : 'other';
 }
 export async function probeControlCenter(url, instance, request = requestLocal) {
   const status = await inspectControlCenter(url, instance, request);
   if (status === 'same') return true;
-  if (status === 'vacant') return false;
+  if (status === 'vacant' || status === 'starting') return false;
   throw new Error('PORT_OCCUPIED');
 }
 export function controlCenterPorts(instance, port = CONTROL_CENTER_PORT) {
@@ -52,11 +56,18 @@ export function controlCenterPorts(instance, port = CONTROL_CENTER_PORT) {
   // ponytail: eight deterministic alternates; exhaustion fails closed.
   return [...new Set([port, ...Array.from({ length: 8 }, (_, index) => first + index)])];
 }
-export async function discoverControlCenter(ports, instance, probe = inspectControlCenter) {
+export async function discoverControlCenter(ports, instance, probe = inspectControlCenter, { wait = true } = {}) {
   let vacant = null;
   for (const port of ports) {
-    const url = localUrl(port); const status = await probe(url, instance);
-    if (status === 'same') return { port, url, status };
+    const url = localUrl(port);
+    let status = await probe(url, instance);
+    if (status === 'starting' && wait) {
+      await waitUntilReady(async () => {
+        status = await probe(url, instance);
+        return status !== 'starting';
+      });
+    }
+    if (['same', 'changed', 'starting'].includes(status)) return { port, url, status };
     if (status === 'vacant') vacant ??= { port, url, status };
     else if (status !== 'other') throw new Error('PORT_OCCUPIED');
   }
@@ -90,23 +101,27 @@ export async function openDefaultBrowser(url, { spawnImpl = spawn, platform = pr
     child.once('exit', (code) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error('BROWSER_FAILED')); });
   });
 }
-export async function launchControlCenter({ root = CONTROL_CENTER_ROOT, env = process.env, argv = [], port = CONTROL_CENTER_PORT, stop = false, resolveStartup = resolveControlCenterStartup, spawnImpl = spawn, openBrowser = openDefaultBrowser, probe = inspectControlCenter, timeoutMs = 15000 } = {}) {
+export async function launchControlCenter({ root = CONTROL_CENTER_ROOT, env = process.env, argv = [], port = CONTROL_CENTER_PORT, stop = false, resolveStartup = resolveControlCenterStartup, spawnImpl = spawn, openBrowser = openDefaultBrowser, probe, timeoutMs = 15000 } = {}) {
   if (Number(process.versions.node.split('.')[0]) < 18) throw new Error('RUNTIME_REQUIRED');
   const startup = await resolveStartup({ root, env, argv });
   const instance = controlCenterInstance(startup.root, startup.context);
+  const workspace = controlCenterWorkspace(startup.root, startup.context);
+  probe ||= (url, id) => inspectControlCenter(url, id, requestLocal, workspace);
   const ports = controlCenterPorts(instance, port);
   let selected = await discoverControlCenter(ports, instance, probe);
   if (stop) {
-    if (selected?.status !== 'same') return { status: 'not_running' };
+    if (!['same', 'changed'].includes(selected?.status)) return { status: 'not_running' };
     const { url } = selected;
     const session = await requestLocal(`${url}/api/session`);
     const cookie = session.headers['set-cookie']?.[0]?.split(';')[0];
     if (!cookie || typeof session.json?.token !== 'string') throw new Error('START_FAILED');
-    if (await probe(url, instance) !== 'same') throw new Error('PORT_OCCUPIED');
+    if (!['same', 'changed'].includes(await probe(url, instance))) throw new Error('PORT_OCCUPIED');
     const result = await requestLocal(`${url}/api/shutdown`, { method: 'POST', headers: { Cookie: cookie, Origin: url, 'X-CSRF-Token': session.json.token, 'Content-Type': 'application/json' }, body: '{}' });
+    if (result.status === 403 && result.json?.error === 'WORKBENCH_NOT_OWNED') throw new Error('WORKBENCH_NOT_OWNED');
     if (result.status !== 202) throw new Error('START_FAILED');
     return { status: 'stopping' };
   }
+  if (selected?.status === 'changed') throw new Error('WORKBENCH_RESTART_REQUIRED');
   const openWorkspace = async (url) => {
     try { await openBrowser(url); }
     catch (cause) { throw Object.assign(new Error('BROWSER_FAILED', { cause }), { workspaceUrl: url }); }
@@ -127,13 +142,15 @@ export async function launchControlCenter({ root = CONTROL_CENTER_ROOT, env = pr
       await waitUntilReady(async () => {
         const status = await probe(url, instance);
         if (status === 'other') throw new Error('OTHER_INSTANCE');
-        if (!['same', 'vacant'].includes(status)) throw new Error('PORT_OCCUPIED');
+        if (status === 'changed') throw new Error('WORKBENCH_RESTART_REQUIRED');
+        if (!['same', 'vacant', 'starting'].includes(status)) throw new Error('PORT_OCCUPIED');
         return status === 'same' && (bound || failure === 'EADDRINUSE');
       }, { timeoutMs, startupError: () => failure });
     } catch (error) {
       if (child.exitCode === null) child.kill(); // Only this launcher's own failed child.
       if (error.message !== 'OTHER_INSTANCE') throw error;
       selected = await discoverControlCenter(ports, instance, probe);
+      if (selected?.status === 'changed') throw new Error('WORKBENCH_RESTART_REQUIRED');
       continue;
     }
     await openWorkspace(url);

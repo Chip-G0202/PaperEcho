@@ -15,3 +15,6 @@ node desktop/browser-workbench/build-icon-entry.mjs output/browser-workbench-ico
 图标只复用正式 ICNS、ICO 和现有网页 SVG favicon。快捷方式结构采用 Microsoft 的 [RelativePath](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-shllink/17b69472-0f34-4bcf-b290-eccdb8de224b) 和 [IconEnvironmentDataBlock](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-shllink/9e6b7dfe-2ca2-4875-a0c9-8d75ee4f9b65)，不记录开发目录的绝对目标路径。
 
 Mac 入口已用隔离配置验证 Finder 无终端启动、真实首页、重复启动复用、停止及重启；不代表全部业务验收。`.app` 主入口仅拉起后台后退出，不让 GUI 启动进程承担长期 HTTP 服务。请从已提交源码生成交付目录，避免将其他启动器草稿带入产物。本入口不属于现有 Electron DMG/EXE，不需重建安装包。
+
+
+源码用户可用 `node desktop/browser-workbench/start.mjs` 打开工作台。传 `--status` 进行只读查询，传 `--no-open` 只启动或复用并打印就绪地址。前台服务在原终端用 Ctrl+C 停止。停止图标只向可核验的本启动器实例发送停止请求。关闭 Electron 时会关闭由它创建的服务；已复用的独立网页服务由原入口继续持有。若状态为 `restart_required`，请从原入口停止再重开。旧 URL 在服务离线时无法启动后端。

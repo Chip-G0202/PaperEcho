@@ -70,6 +70,27 @@ test('stop refuses a service without a launcher ownership record', { skip: proce
     assert.equal(ready.status, 200);
     assert.equal((await ready.json()).ready, true);
     assert.equal(service.server.listening, true);
+    const port = service.server.address().port;
+    await service.close();
+    service = null;
+    const owned = await runQuiet({ env, port, openBrowser: async () => {} });
+    try {
+      const ownerFile = path.join(paths.cacheRoot, 'browser-workbench-gui', 'owner.json');
+      const claim = JSON.parse(await fs.readFile(ownerFile, 'utf8'));
+      assert.equal(claim.pid, process.pid);
+      await fs.writeFile(ownerFile, JSON.stringify({ ...claim, generation: '0'.repeat(32) }));
+      await assert.rejects(runQuiet({ env, stop: true }), /WORKBENCH_NOT_OWNED/);
+      assert.equal((await fetch(owned.url + '/api/ready')).status, 200);
+      await fs.writeFile(ownerFile, JSON.stringify(claim));
+      assert.deepEqual(await runQuiet({ env, stop: true }), { stopping: true });
+      for (let i = 0; i < 80; i++) {
+        if (await fs.stat(ownerFile).then(() => false, error => error.code === 'ENOENT')) break;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      await assert.rejects(fs.stat(ownerFile), { code: 'ENOENT' });
+      await assert.rejects(fetch(owned.url + '/api/ready'));
+    } finally { await owned.close(); }
+
   } finally {
     await service?.close();
     for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];

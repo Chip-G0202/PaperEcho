@@ -7,10 +7,10 @@ import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
-const codes = { PORT_OCCUPIED: '启动端口被无法确认的程序占用，请关闭冲突程序后重试。', BROWSER_FAILED: '服务已启动，但无法打开默认浏览器。请检查默认浏览器设置。', WORKBENCH_NOT_OWNED: '没有找到由此入口启动的后台；不会关闭桌面应用或其他服务。' };
+const codes = { PORT_OCCUPIED: '启动端口被无法确认的程序占用，请关闭冲突程序后重试。', BROWSER_FAILED: '服务已启动，但无法打开默认浏览器。请检查默认浏览器设置。', WORKBENCH_RESTART_REQUIRED: '此工作区配置已改变，请使用停止入口关闭现有服务后再打开。', WORKBENCH_NOT_OWNED: '没有找到由此入口启动的后台；不会关闭桌面应用或其他服务。' };
 export function safeError(error) {
   const value = error?.code || error?.message || '';
-  return ['PORT_OCCUPIED','BROWSER_FAILED','WORKBENCH_NOT_OWNED'].includes(value) ? value : 'WORKBENCH_START_FAILED';
+  return ['PORT_OCCUPIED','BROWSER_FAILED','WORKBENCH_NOT_OWNED','WORKBENCH_RESTART_REQUIRED'].includes(value) ? value : 'WORKBENCH_START_FAILED';
 }
 async function execute(file, args) {
   await new Promise((resolve,reject)=>{
@@ -33,6 +33,18 @@ async function owner(folder) {
   const file=path.join(folder,'owner.json');
   try{const s=await fs.lstat(file);if(!s.isFile()||s.isSymbolicLink()||s.nlink!==1||s.size>2048)throw Error('WORKBENCH_PRIVATE_PATH_REQUIRED');return JSON.parse(await fs.readFile(file,'utf8'))}catch(e){if(e.code==='ENOENT')return null;throw e}
 }
+async function ownsReadyService(record) {
+  if (!record || !Number.isInteger(record.pid) || record.pid < 1 || !/^[a-f0-9]{48}$/.test(record.nonce)
+    || !/^[a-f0-9]{32}$/.test(record.generation) || !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(record.url)) return false;
+  try {
+    process.kill(record.pid, 0);
+    const response = await fetch(record.url + '/api/ready', { redirect:'error', signal:AbortSignal.timeout(700) });
+    if (!response.ok) return false;
+    const ready = await response.json();
+    return ready.product === 'PaperEcho Control Center' && ready.protocol === 1 && ready.ready === true
+      && ready.pid === record.pid && ready.generation === record.generation;
+  } catch { return false; }
+}
 export async function runQuiet({ stop=false, env=process.env, port, openBrowser, onReady=()=>{} }={}) {
   const { browserEnvironment,startBrowserWorkbench }=await import('./start.mjs');
   const selected=await browserEnvironment({env});
@@ -49,8 +61,7 @@ export async function runQuiet({ stop=false, env=process.env, port, openBrowser,
   const folder=path.join(paths.cacheRoot,'browser-workbench-gui');await privateDirectory(folder);
   if(stop){
     const record=await owner(folder);
-    if(!record||!Number.isInteger(record.pid)||!/^\w{48}$/.test(record.nonce))throw Error('WORKBENCH_NOT_OWNED');
-    try{process.kill(record.pid,0)}catch{throw Error('WORKBENCH_NOT_OWNED')}
+    if(!await ownsReadyService(record))throw Error('WORKBENCH_NOT_OWNED');
     await fs.writeFile(path.join(folder,'stop-'+record.nonce),record.nonce,{flag:'wx',mode:0o600}).catch(e=>{if(e.code!=='EEXIST')throw e});
     return {stopping:true};
   }
@@ -63,8 +74,8 @@ export async function runQuiet({ stop=false, env=process.env, port, openBrowser,
   if(!result.browserOpened){await result.close();throw Error('BROWSER_FAILED')}
   if(!result.owned){await onReady({url:result.url,reused:true});return {reused:true,url:result.url};}
   const nonce=randomBytes(24).toString('hex'),file=path.join(folder,'owner.json');let watcher,closing=false;
-  try { const old=await owner(folder);if(old){let alive=false;try{process.kill(old.pid,0);alive=true}catch{}if(alive){await result.close();throw Error('WORKBENCH_OWNER_UNCERTAIN')}await fs.unlink(file)}
-  await fs.writeFile(file,JSON.stringify({pid:process.pid,nonce}),{flag:'wx',mode:0o600});
+  try { const old=await owner(folder);if(old){let alive=false;try{process.kill(old.pid,0);alive=true}catch{}if(alive && (!old.generation || await ownsReadyService(old))){await result.close();throw Error('WORKBENCH_OWNER_UNCERTAIN')}await fs.unlink(file)}
+  await fs.writeFile(file,JSON.stringify({pid:process.pid,nonce,url:result.url,generation:result.identity.generation}),{flag:'wx',mode:0o600});
   } catch(error) { await result.close(); throw error; }
   const close=async()=>{
     if(closing)return;closing=true;watcher?.close();await result.close();
