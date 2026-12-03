@@ -190,14 +190,16 @@ node workflow/tools/maintenance/migrate_application_config.mjs --root .
 也可以直接检查选定路径：
 
 ```powershell
-node skills/paperecho-zotero-desktop/scripts/run.mjs --check --config config/paperecho.config.json
-node skills/paperecho-zotero-web/scripts/run.mjs --check --config config/paperecho.config.json
-node skills/paperecho-local/scripts/run.mjs --check --config config/paperecho.config.json
+node workflow/tools/runner/cli.mjs check --mode desktop --config config/paperecho.config.json
+node workflow/tools/runner/cli.mjs check --mode web --config config/paperecho.config.json
+node workflow/tools/runner/cli.mjs check --mode local --config config/paperecho.config.json
 ```
 
 检查通过后，将所选命令中的 `--check` 改为 `--run`。
 
 ### Agent 或 CLI 跑完后打开工作台
+
+[CLI 命令与旧入口对照](docs/cli.md)列出了固定模式、运行结果和工作台状态查询。
 
 Runner 写入工作区并返回真实退出码。它不启动网页后端，也不关闭已运行的工作台。需要交互时可打开 Electron，或在运行 PaperEcho 的同一设备上使用独立网页入口：
 

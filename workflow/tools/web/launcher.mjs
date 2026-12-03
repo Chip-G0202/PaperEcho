@@ -112,14 +112,16 @@ export async function openDefaultBrowser(url, { spawnImpl = spawn, platform = pr
     child.once('exit', (code) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error('BROWSER_FAILED')); });
   });
 }
-export async function launchControlCenter({ root = CONTROL_CENTER_ROOT, env = process.env, argv = [], port = CONTROL_CENTER_PORT, stop = false, resolveStartup = resolveControlCenterStartup, spawnImpl = spawn, openBrowser = openDefaultBrowser, probe, timeoutMs = 15000 } = {}) {
+export async function launchControlCenter({ root = CONTROL_CENTER_ROOT, env = process.env, argv = [], port = CONTROL_CENTER_PORT, stop = false, statusOnly = false, resolveStartup = resolveControlCenterStartup, spawnImpl = spawn, openBrowser = openDefaultBrowser, probe, timeoutMs = 15000 } = {}) {
   if (!isSupportedNodeVersion()) throw new Error('RUNTIME_REQUIRED');
-  const startup = await resolveStartup({ root, env, argv });
+  const startup = await resolveStartup({ root, env, argv, ...(statusOnly ? { readOnly: true } : {}) });
   const instance = controlCenterInstance(startup.root, startup.context);
   const workspace = controlCenterWorkspace(startup.root, startup.context);
   probe ||= (url, id) => inspectControlCenter(url, id, requestLocal, workspace);
   const ports = controlCenterPorts(instance, port);
-  let selected = await discoverControlCenter(ports, instance, probe);
+  let selected = await discoverControlCenter(ports, instance, probe, { wait: !statusOnly });
+  if (statusOnly) return selected?.status === 'same' ? { status: 'ready', url: selected.url }
+    : { status: selected?.status === 'changed' ? 'restart_required' : selected?.status === 'starting' ? 'starting' : selected ? 'not_running' : 'unavailable' };
   if (stop) {
     if (!['same', 'changed'].includes(selected?.status)) return { status: 'not_running' };
     const { url } = selected;

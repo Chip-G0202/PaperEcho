@@ -23,11 +23,6 @@ const ENTRY_BY_MODE = Object.freeze({
   web: path.join(REPO_ROOT, "workflow", "tools", "stage0", "main.mjs"),
   local: path.join(REPO_ROOT, "workflow", "tools", "local", "main.mjs"),
 });
-const LAUNCHER_BY_MODE = Object.freeze({
-  desktop: "skills/paperecho-zotero-desktop/scripts/run.mjs",
-  web: "skills/paperecho-zotero-web/scripts/run.mjs",
-  local: "skills/paperecho-local/scripts/run.mjs",
-});
 
 function safePath(value, base = REPO_ROOT) {
   const relative = path.relative(base, path.resolve(value));
@@ -92,8 +87,7 @@ function unsafeOutputRoot(value, { repoRoot = REPO_ROOT, homeDir = os.homedir() 
 }
 
 function retryCommand(options) {
-  const parts = ["node", LAUNCHER_BY_MODE[options.mode], "--run", "--profile", options.profile];
-  if (options.resume) parts.push("--resume", options.resume);
+  const parts = ["node", "workflow/tools/runner/cli.mjs", ...(options.resume ? ["resume", options.resume] : ["run"]), "--mode", options.mode, "--profile", options.profile];
   if (options.configPath) parts.push("--config", safePath(options.configPath));
   if (options.mode === "local") {
     if (!options.resume) parts.push("--input", "<file>");
