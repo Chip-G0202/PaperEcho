@@ -12,7 +12,7 @@
 | Web | `skills/paperecho-zotero-web/SKILL.md` | `skills/paperecho-zotero-web/scripts/run.mjs` | `web` | `workflow/tools/stage0/main.mjs` |
 | Local | `skills/paperecho-local/SKILL.md` | `skills/paperecho-local/scripts/run.mjs` | `local` | `workflow/tools/local/main.mjs` |
 
-主开发/审计入口是 `skills/paperecho-workflow/SKILL.md`，不直接执行生产流程。Codex 和普通交互式运行必须使用路径 Skill 或对应 launcher，不得默认直调 Stage0/Local main，也不得手工串联 Stage scripts。
+开发及审计从 `AGENTS.md` 和 `docs/architecture/` 定位对应 owner。Codex 和普通交互式运行必须使用路径 Skill 或对应 launcher，不得默认直调 Stage0/Local main，也不得手工串联 Stage scripts。
 
 ## Runner and launchers
 

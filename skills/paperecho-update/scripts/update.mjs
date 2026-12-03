@@ -151,7 +151,10 @@ async function readGitOrigin(root, runner = runCommand) {
 export async function validateInstallCandidate(root, { runner = runCommand } = {}) {
   const absolute = path.resolve(root);
   const markers = ["workflow", "skills", "package.json", "AGENTS.md", "workflow/tools/runner/main.mjs", "skills/paperecho-workflow"];
-  const evidence = markers.filter((relative) => existsSync(path.join(absolute, ...relative.split("/"))));
+  const evidence = markers.filter(relative => existsSync(path.join(absolute, ...relative.split("/"))));
+  if (existsSync(path.join(absolute, "workflow/tools/runner/cli.mjs")) && !evidence.includes("skills/paperecho-workflow")) {
+    evidence.push("workflow/tools/runner/cli.mjs");
+  }
   const gitInstall = existsSync(path.join(absolute, ".git"));
   const origin = gitInstall ? await readGitOrigin(absolute, runner) : "";
   const wrongRemote = Boolean(origin && !isOfficialRepo(origin));

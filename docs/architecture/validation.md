@@ -30,7 +30,7 @@ Windows ACL/runtime changes require `workflow/tests/credential_acl_runtime.test.
 Run the standard repo-local Skill validator from the installed `skill-creator` skill against each changed Skill. Then verify:
 
 1. `SKILL.md` frontmatter contains only `name` and `description`.
-2. `agents/openai.yaml` parses and its `default_prompt` names `$paperecho-workflow` for the main Skill.
+2. Each public Skill metadata prompt names its own Skill and its commands select the intended mode.
 3. Every local Markdown link and AGENTS navigation path exists.
 4. No outdated alternate mail provider, six-required-SMTP, truncated/non-title overview, shared Stage5 state, or 14-day/keep-N cleanup rule remains in current docs.
 5. `git diff --name-only` contains no production `.mjs`, fixture, lockfile, runtime data, or unrelated user change introduced by the task.

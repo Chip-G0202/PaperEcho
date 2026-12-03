@@ -10,9 +10,9 @@ Codex 和普通交互式生产执行固定使用：Path Skill -> Path Launcher -
 
 | Path | Skill | Launcher | Runner mode | Production entry |
 |---|---|---|---|---|
-| Desktop | `$paperecho-zotero-desktop` | `node skills/paperecho-zotero-desktop/scripts/run.mjs --run` | `desktop` | `workflow/tools/stage0/main.mjs` |
-| Web | `$paperecho-zotero-web` | `node skills/paperecho-zotero-web/scripts/run.mjs --run` | `web` | `workflow/tools/stage0/main.mjs` |
-| Local | `$paperecho-local` | `node skills/paperecho-local/scripts/run.mjs --run` | `local` | `workflow/tools/local/main.mjs` |
+| Desktop | `$paperecho-zotero-desktop` | `node workflow/tools/runner/cli.mjs run --mode desktop` | `desktop` | `workflow/tools/stage0/main.mjs` |
+| Web | `$paperecho-zotero-web` | `node workflow/tools/runner/cli.mjs run --mode web` | `web` | `workflow/tools/stage0/main.mjs` |
+| Local | `$paperecho-local` | `node workflow/tools/runner/cli.mjs run --mode local` | `local` | `workflow/tools/local/main.mjs` |
 
 三个 launcher 都调用 `workflow/tools/runner/main.mjs`。`--check` 只执行零写入 preflight；`--run` 才调用 production entry，并从本次输出提取 run ID、精确验证对应 `run_group.json`。不得扫描历史目录或按 mtime 猜测结果，不得自动切换 mode。
 

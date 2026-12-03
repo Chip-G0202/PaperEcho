@@ -4,7 +4,7 @@
 
 Production intent follows one fixed chain:
 
-`$paperecho-local -> skills/paperecho-local/scripts/run.mjs -> workflow/tools/runner/main.mjs --mode local -> preflight -> workflow/tools/local/main.mjs -> current-run validation`
+`$paperecho-local -> workflow/tools/runner/cli.mjs run --mode local -> shared Runner -> preflight -> workflow/tools/local/main.mjs -> current-run validation`
 
 The Skill must invoke its launcher, and the launcher must keep `mode=local`. It must not select Desktop/Web, construct a Zotero backend, start Zotero, or call Stage2/Stage3. Direct `workflow/tools/local/main.mjs` invocation is reserved for controlled maintenance, tests, or integrations that own configuration and result validation.
 

@@ -4,7 +4,7 @@
 
 Production intent uses one fixed chain:
 
-`$paperecho-zotero-web -> skills/paperecho-zotero-web/scripts/run.mjs -> workflow/tools/runner/main.mjs --mode web -> preflight -> workflow/tools/stage0/main.mjs -> current-run validation`
+`$paperecho-zotero-web -> workflow/tools/runner/cli.mjs run --mode web -> shared Runner -> preflight -> workflow/tools/stage0/main.mjs -> current-run validation`
 
 The launcher fixes `mode=web`; Runner sets `ZOTERO_BACKEND=web_api`. It must not infer mode from residual credentials, switch to Desktop, or launch Zotero Desktop. Direct Stage0 invocation is reserved for scheduled automation, maintenance/tests, or callers that own equivalent configuration and result validation.
 

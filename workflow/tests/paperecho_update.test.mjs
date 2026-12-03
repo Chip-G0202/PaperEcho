@@ -173,6 +173,13 @@ test("14 cwd parent detection finds a PaperEcho root", async (t) => { const root
 test("15 a unique explicit candidate is selected", async (t) => { const root = await temp(t); const { runner } = await makeInstall(t, root); assert.equal((await detectInstallations({ installDir: root, platform: "linux", runner })).path, root); });
 test("16 multiple high-confidence candidates block automatic selection", async (t) => { const home = await temp(t); const docs = path.join(home, "Documents"); const a = path.join(docs, "A"); const b = path.join(docs, "B"); await fs.mkdir(docs); const ia = await makeInstall(t, a); await makeInstall(t, b); await assert.rejects(detectInstallations({ cwd: home, platform: "win32", env: { USERPROFILE: home }, home, runner: ia.runner }), (error) => error.code === "multiple_installations"); });
 test("17 a directory with only a PaperEcho-like name is rejected", async (t) => { const root = await temp(t); assert.equal((await validateInstallCandidate(path.join(root, "PaperEcho"))).valid, false); });
+test("a source installation is recognized after the shared workflow skill retires", async t => {
+  const root = await temp(t);
+  for (const relative of ["workflow/tools/runner/main.mjs", "workflow/tools/runner/cli.mjs", "skills/paperecho-local/SKILL.md", "package.json", "AGENTS.md"]) await write(root, relative);
+  const candidate = await validateInstallCandidate(root);
+  assert.equal(candidate.valid, true);
+  assert.ok(candidate.evidence.includes("workflow/tools/runner/cli.mjs"));
+});
 test("18 a wrong Git remote is rejected", async (t) => { const root = await temp(t); const { runner } = await makeInstall(t, root, { git: true, origin: "https://github.com/other/repo.git" }); const result = await validateInstallCandidate(root, { runner }); assert.equal(result.wrongRemote, true); });
 
 // Persistent protection (19-25)

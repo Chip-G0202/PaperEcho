@@ -67,7 +67,6 @@ Desktop、Web、Local 三条路径和 XLSX / DOCX 兼容入口继续保留。概
 
 | Skill | 作用 | 一句话说明 |
 | --- | --- | --- |
-| `paperecho-workflow` | 共享能力 | 为三条路径提供文献发现、筛选、报告、通知和定期维护。 |
 | `paperecho-zotero-desktop` | Zotero Desktop | 适合继续使用本机 Zotero 文献库的用户，通过 CLI 执行读写。 |
 | `paperecho-zotero-web` | Zotero Web API | 适合使用 Zotero 云端文献库、无需保持桌面客户端运行的用户。 |
 | `paperecho-local` | Standalone Local | 适合不使用 Zotero、希望通过本地文件完成全部处理和交付的用户。 |
@@ -101,7 +100,6 @@ Desktop、Web、Local 三条路径和 XLSX / DOCX 兼容入口继续保留。概
 │   ├── contract-export.md
 │   └── ...
 ├── skills/
-│   ├── paperecho-workflow/
 │   ├── paperecho-zotero-desktop/
 │   │   └── scripts/run.mjs
 │   ├── paperecho-zotero-web/

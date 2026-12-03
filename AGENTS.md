@@ -98,7 +98,7 @@ Cadence defaults:
 
 - Required runtime: **Node.js 24/26 LTS** and **PowerShell 7 (pwsh) >= 7.0.0**.
 - This repository has committed `package.json` and `package-lock.json`; run `npm install` in a fresh environment before workflow execution.
-- Repository launchers and checks run with the Node binary, for example `node skills/paperecho-zotero-desktop/scripts/run.mjs --check` or `node --test workflow/tests/*.test.mjs`.
+- Repository launchers and checks run with the Node binary, for example `node workflow/tools/runner/cli.mjs check --mode desktop` or `node --test workflow/tests/*.test.mjs`.
 - If local tests are runnable, the narrow default verification command is `node --test workflow/tests/*.test.mjs`.
 - Reproducibility currently depends on the documented runtime versions, committed npm metadata, `.env.example`, and local Node-built-in test execution.
 
@@ -154,13 +154,13 @@ Pipeline artifacts kept in `review_results/.../pipeline`:
 ## Repository Automation Entry
 
 - Codex 和普通交互式生产执行必须使用固定链路：Path Skill -> Path Launcher -> Shared Runner -> Preflight -> Production Entry -> Current-run Validation。
-- Desktop、Web、Local launcher 分别是 `skills/paperecho-zotero-desktop/scripts/run.mjs`、`skills/paperecho-zotero-web/scripts/run.mjs`、`skills/paperecho-local/scripts/run.mjs`；三者都调用 `workflow/tools/runner/main.mjs`，不得自动切换 mode。
+- Desktop、Web、Local 使用正式 `workflow/tools/runner/cli.mjs`，每次明确指定 `--mode desktop|web|local`，统一进入 Runner。旧 Skill launcher 供历史调用过渡。
 - Desktop/Web 的底层 production entry 是 `workflow/tools/stage0/main.mjs`；Local 的底层 production entry 是 `workflow/tools/local/main.mjs`。
 - `workflow/tools/stage0/main.mjs` 仅可由 scheduled automation、已知外部调度器、维护/测试场景或明确承担配置、preflight、错误处理和结果验证责任的调用者直接运行。Codex 默认交互式执行不得绕过 launcher/Runner。
 - Workflow scripts load project `.env` via `workflow/tools/lib/env_file_bootstrap.mjs`; do not require Node's `--env-file` flag.
 - 禁止由 Agent 手工拼接 Stage 脚本，禁止扫描历史目录或按 mtime 猜测本次结果。
 
-The stable three-path architecture, Stage1-Stage5 contracts, Stage5 notification, and lifecycle rules are authoritative in [PaperEcho Canonical Architecture](#paperecho-canonical-architecture). Detailed implementation guidance is progressively loaded from `skills/paperecho-workflow/`.
+The stable three-path architecture, Stage1-Stage5 contracts, Stage5 notification, and lifecycle rules are authoritative in [PaperEcho Canonical Architecture](#paperecho-canonical-architecture). Load relevant implementation guidance from `docs/architecture/`.
 
 ## Triage Labels
 
@@ -601,17 +601,17 @@ PaperEcho 持续获取或导入医学文献，使用共享规则和反馈学习�
 
 | Path | Interactive launcher | Production entry | Stage coverage | Adapter boundary |
 |---|---|---|---|---|
-| Zotero Desktop | `skills/paperecho-zotero-desktop/scripts/run.mjs` | `workflow/tools/stage0/main.mjs`, `ZOTERO_BACKEND=cli` | Preflight -> Stage1 -> Stage2 -> Stage3 -> Stage4 -> Stage5 -> validation | CLI and JS bridge transport |
-| Zotero Web API | `skills/paperecho-zotero-web/scripts/run.mjs` | `workflow/tools/stage0/main.mjs`, `ZOTERO_BACKEND=web_api` | Preflight -> Stage1 -> Stage2 -> Stage3 -> Stage4 -> Stage5 -> validation | Web API v3 transport, versions, batching, backoff |
-| Standalone Local | `skills/paperecho-local/scripts/run.mjs` | `workflow/tools/local/main.mjs` | Preflight -> Stage1 -> shared translation -> Local state -> Stage4 -> Stage5 -> validation | import, Local state/feedback/timings/exports; no Stage2/Stage3/Zotero backend |
+| Zotero Desktop | `workflow/tools/runner/cli.mjs run --mode desktop` | `workflow/tools/stage0/main.mjs`, `ZOTERO_BACKEND=cli` | Preflight -> Stage1 -> Stage2 -> Stage3 -> Stage4 -> Stage5 -> validation | CLI and JS bridge transport |
+| Zotero Web API | `workflow/tools/runner/cli.mjs run --mode web` | `workflow/tools/stage0/main.mjs`, `ZOTERO_BACKEND=web_api` | Preflight -> Stage1 -> Stage2 -> Stage3 -> Stage4 -> Stage5 -> validation | Web API v3 transport, versions, batching, backoff |
+| Standalone Local | `workflow/tools/runner/cli.mjs run --mode local` | `workflow/tools/local/main.mjs` | Preflight -> Stage1 -> shared translation -> Local state -> Stage4 -> Stage5 -> validation | import, Local state/feedback/timings/exports; no Stage2/Stage3/Zotero backend |
 
 Repo-local path Skills use deterministic production launchers rather than selecting an entry dynamically:
 
-- Desktop: `node skills/paperecho-zotero-desktop/scripts/run.mjs`
-- Web: `node skills/paperecho-zotero-web/scripts/run.mjs`
-- Local: `node skills/paperecho-local/scripts/run.mjs`
+- Desktop: `node workflow/tools/runner/cli.mjs run --mode desktop`
+- Web: `node workflow/tools/runner/cli.mjs run --mode web`
+- Local: `node workflow/tools/runner/cli.mjs run --mode local`
 
-For explicit production intent, the selected path Skill must invoke only its own launcher. Every launcher calls `workflow/tools/runner/main.mjs`; `--run` performs shared zero-write preflight before invoking the production entry once and then validates only that run. `--check` never creates run state or calls Zotero, Web API, LLM, SMTP, network, retention, or cleanup. A blocked preflight must leave the production-entry call count at zero. Development/review intent never invokes a production launcher, while explanation intent may only explain or use `--check`. “继续” reruns the same launcher and a fresh preflight; it does not reuse readiness, switch paths, or wait in the background. Loading a Skill alone has no production side effect, and secrets must stay in environment/secret storage rather than chat. The full contract is [Deterministic Skill Execution](skills/paperecho-workflow/references/execution.md).
+For explicit production intent, the selected path Skill must invoke only its own launcher. The fixed CLI calls `workflow/tools/runner/main.mjs`; `run` performs shared zero-write preflight before invoking the production entry once and then validates only that run. `check` never creates run state or calls Zotero, Web API, LLM, SMTP, network, retention, or cleanup. A blocked preflight must leave the production-entry call count at zero. Development/review intent never invokes a production launcher, while explanation intent may only explain or use `--check`. “继续” reruns the same launcher and a fresh preflight; it does not reuse readiness, switch paths, or wait in the background. Loading a Skill alone has no production side effect, and secrets must stay in environment/secret storage rather than chat. The full contract is [Deterministic Skill Execution](docs/architecture/execution.md).
 
 | Stage | Stable responsibility | Primary output | Forbidden responsibility |
 |---|---|---|---|
@@ -621,7 +621,7 @@ For explicit production intent, the selected path Skill must invoke only its own
 | Stage4 | current-run workbook/monthly export and export audit | `周报.xlsx`, optional `月报-*.docx`, Run Summary | retrieval or Zotero mutation |
 | Stage5 | Run Summary formatting, title overview, current-run attachment validation, SMTP send and receipt | run-scoped notification state | Zotero imports, historical attachment scans, rollback of Stage1-Stage4 |
 
-Detailed inputs, outputs, gates, and tests belong in `skills/paperecho-workflow/references/stage-contracts.md`, not here.
+Detailed inputs, outputs, gates, and tests belong in `docs/architecture/stage-contracts.md`, not here.
 
 ### Non-negotiable Invariants
 
@@ -688,7 +688,7 @@ Feedback eligibility survives run turnover and housekeeping. Scope admissions by
 - Stage5 counts/grades use current-run created literature. Overview uses all deduplicated current-run A/B/C titles, no abstracts/full text/D titles; normal input is one LLM call, oversized input is deterministic batches plus merge, and failure falls back deterministically.
 - Stage5 email omits the weekly XLSX because review happens in Control Center. The explicit current-run monthly DOCX remains optional; at most one attachment and 20 MiB total. The formatter does not render an attachment body section.
 - Receipt/overview live in the run's `stage5/` directory. Successful run ID plus recipient hash is idempotent; `--force-resend` reuses an unchanged overview input hash.
-- Notification content belongs to `stage5/notification_content.mjs`; Radar/Weekly renderers share `stage5/email_layout.mjs`. Formal `--resume` uses `recovery/notification_recovery.mjs` to retry only delivery after verified business completion, reusing the original receipt/identity and saved content. Accepted mail is not resent; unknown or mismatched evidence fails closed. Never rerun successful business stages to recover email. Details: `skills/paperecho-workflow/references/stage5-email.md`.
+- Notification content belongs to `stage5/notification_content.mjs`; Radar/Weekly renderers share `stage5/email_layout.mjs`. Formal `--resume` uses `recovery/notification_recovery.mjs` to retry only delivery after verified business completion, reusing the original receipt/identity and saved content. Accepted mail is not resent; unknown or mismatched evidence fails closed. Never rerun successful business stages to recover email. Details: `docs/architecture/stage5-email.md`.
 - Radar candidate grades come only from the matching run's complete Stage1 audit with nonnegative integer counts totaling `candidateCount`; omit unavailable distributions. Keep this message's selected recommendation count separate, and preserve saved summary views for notification-only replay.
 - Radar notification digests use `v2:` plus normalized DOI/title, Rule/LLM/Final grades and explicit confidence; queue classification fingerprints remain separate. Only an exact Legacy delivery/unknown digest match may acquire a V2 baseline under the shared-index lock. Unmatched Legacy history retains Legacy decisions and reports `legacy_unmatched`; never infer historical ratings or mass-rebaseline notifications. See the identity/storage reference.
 - `PAPERFLOW_CLEANUP_ENABLED` defaults true. `PAPERFLOW_RETENTION_DAYS` defaults 30; `0` disables age deletion. Full scans run at most once per 24 hours unless forced and never change the business result.
@@ -720,19 +720,18 @@ Run targeted checks first; test counts are not a contract. If the first key fail
 
 - Commit only a validated, focused change. Stage explicit files or hunks; never use `git add .`.
 - Do not commit when required checks fail, remain blocked, or were not run without a stated reason.
-- Changes to path boundaries, Stage contracts, identity/schema/path, translation, SMTP/formatter/receipt, retention/protection, or maintenance commands must update this section, the relevant `paperecho-workflow` reference, affected path Skill, and user README/config docs where applicable.
+- Changes to path boundaries, Stage contracts, identity/schema/path, translation, SMTP/formatter/receipt, retention/protection, or maintenance commands must update this section, the relevant architecture reference, affected path Skill, and user README/config docs where applicable.
 - Do not record commit hashes, one-off test counts, developer absolute paths, real addresses, temporary artifacts, or bug chronology as durable rules.
 
 ### Quick Navigation
 
-- Main development Skill: `skills/paperecho-workflow/SKILL.md`
-- Architecture: `skills/paperecho-workflow/references/architecture.md`
-- Stage contracts: `skills/paperecho-workflow/references/stage-contracts.md`
-- Identity/state/translation: `skills/paperecho-workflow/references/identity-and-storage.md`
-- Stage5: `skills/paperecho-workflow/references/stage5-email.md`
-- Housekeeping: `skills/paperecho-workflow/references/housekeeping.md`
-- Validation: `skills/paperecho-workflow/references/validation.md`
-- Skill execution: `skills/paperecho-workflow/references/execution.md`
+- Architecture: `docs/architecture/architecture.md`
+- Stage contracts: `docs/architecture/stage-contracts.md`
+- Identity/state/translation: `docs/architecture/identity-and-storage.md`
+- Stage5: `docs/architecture/stage5-email.md`
+- Housekeeping: `docs/architecture/housekeeping.md`
+- Validation: `docs/architecture/validation.md`
+- Skill execution: `docs/architecture/execution.md`
 - Adapter details: `skills/paperecho-zotero-desktop/`, `skills/paperecho-zotero-web/`, `skills/paperecho-local/`
 - User guide: `README.md`; maintenance entry: `workflow/tools/README.md`
 - Configuration guide: `docs/configuration.md`; template: `config/paperecho.config.example.json`
