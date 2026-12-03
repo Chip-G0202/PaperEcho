@@ -157,16 +157,20 @@ test("ready --run calls the fixed production entry once and validates once", asy
   const paths = await fixture(); t.after(() => fs.rm(paths.root, { recursive: true, force: true }));
   let productionCalls = 0;
   let validationCalls = 0;
+  const output = sink();
   const code = await runnerMain(["--mode", "local", "--run", "--input", "x", "--output-root", "y"], {
     runPreflightImpl: async () => readyPreflight(),
     buildExecutionPlanImpl: () => ({ entry: "fake", args: [], childEnv: {}, cwd: ".", runRoot: path.join(paths.root, 'runs'), runId: 'fixture-run' }),
     runProductionImpl: async () => { productionCalls += 1; return { code: 0, signal: null, stdout: "{}", stderr: "" }; },
-    validateProductionResultImpl: async () => { validationCalls += 1; return { ok: true, exitCode: 0 }; },
-    stdout: sink(), stderr: sink(),
+    validateProductionResultImpl: async () => { validationCalls += 1; return { ok: true, exitCode: 0, runId: "fixture-run" }; },
+    stdout: output, stderr: sink(),
   });
   assert.equal(code, 0);
   assert.equal(productionCalls, 1);
   assert.equal(validationCalls, 1);
+  assert.deepEqual(JSON.parse(output.text().trim().split("\n").at(-1)), {
+    type: "result", schemaVersion: 1, ok: true, exitCode: 0, runId: "fixture-run",
+  });
 });
 
 for (const schemaVersion of ['2', '3', '4']) for (const failed of [false, true]) test(`schema ${schemaVersion} Runner invokes existing ${failed ? 'failure' : 'health'} notifier only with Email enabled`, async t => {

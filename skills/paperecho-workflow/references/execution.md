@@ -22,6 +22,14 @@ On the PaperEcho host, the user can open the desktop application or run `node <s
 
 Report loopback addresses only as reachable on the PaperEcho host. Do not promise an endpoint will outlive an Agent process group. Keep one scheduling owner per workspace unless the user explicitly coordinates both. See the [browser workbench guide](../../../desktop/browser-workbench/ICON-ENTRY.md).
 
+## Agent result contract
+
+Use the three absolute launcher paths above with `--config <absolute-path>` and one of `--check` or `--run`. Use the same selected data root and effective OS user for Runner and workbench. Use `--resume <runId>` with `--run` only for the original mode and a recoverable result. Radar is an explicit profile on a supported path. Do not use internal Stage commands for ordinary execution.
+
+Read complete JSON lines by `type`; stdout can also contain human-readable lines. `preflight.canRun` authorizes the requested mode to proceed and does not prove completion. The final `type: "result", schemaVersion: 1` is emitted for validated runs, watchdog termination, lease recovery requirements and duplicate schedule claims. For a completed run require exit 0 and `ok: true`; retain its `runId` as a correlation handle and inspect the reported stage/notification outcomes for partial delivery. `already_claimed` and a deliberate skip indicate no new successful execution. Invalid input/configuration and failures before child startup can have no final result; inspect exit status and the structured diagnostic on stderr. Exit codes: 0 accepted outcome, 2 configuration, 3 input, 4 dependencies, 5 pipeline, 6 validation, 7 interruption. Doctor has its own documented exit convention.
+
+To get the current loopback URL, use `npm run workbench -- --status` from the selected source root (or call the same launcher with Node directly to avoid npm headers). Open the returned URL only for `status: "ready"`. Use the same explicit data root for startup and status. `--status` does not start a service. Stop the original owner using its entry-specific action. Older detached launcher commands are still used by existing installation wrappers and have separate stop authority. DSH consumes only the read-only subset documented in its own README.
+
 ## Intent Routing
 
 - Explicit production intent must invoke the selected path's launcher. If required parameters are present, use `--run`; the Runner always performs preflight first.

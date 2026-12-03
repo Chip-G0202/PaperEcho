@@ -12,7 +12,7 @@ import "../lib/env_file_bootstrap.mjs";
 import { parseRunnerArgs } from "./args.mjs";
 import { resolveRunnerConfiguration, RunnerConfigurationError } from "./config_loader.mjs";
 import { selectScheduledDailyRun } from "./scheduled_daily.mjs";
-import { EXIT_CODES } from "./constants.mjs";
+import { EXIT_CODES, RUNNER_SCHEMA_VERSION } from "./constants.mjs";
 import { buildExecutionPlan, runPreflight } from "./preflight.mjs";
 import { extractLastJsonObject, validateProductionResult } from "./result_validation.mjs";
 import { notifyRunFailure } from "../notification/failure_notifier.mjs";
@@ -201,13 +201,13 @@ async function executeMain(argv, dependencies) {
   if (processResult.stderr) await dependencies.runtimeLog.write('CHILD_STDERR', { runId: plan.runId });
   if (options.scheduledDaily && processResult.code === 0 && productionReport?.status === "skipped"
     && productionReport?.skipReport?.reason === "duplicate_schedule_trigger") {
-    stdout.write(`${JSON.stringify({ type: "result", status: "already_claimed", plannedSlot: options.scheduledDecision.plannedSlot, runId: productionReport?.schedule_decision?.businessRunId || null })}\n`);
+    stdout.write(`${JSON.stringify({ type: "result", schemaVersion: RUNNER_SCHEMA_VERSION, status: "already_claimed", plannedSlot: options.scheduledDecision.plannedSlot, runId: productionReport?.schedule_decision?.businessRunId || null })}\n`);
     return EXIT_CODES.success;
   }
   const terminal = terminalWorkflowStatus(processResult.status, productionReport?.status, processResult.code !== 0 ? "failed" : null);
   if (["timed_out", "interrupted"].includes(terminal)) processResult.status = terminal;
   if (["timed_out", "interrupted"].includes(processResult.status)) {
-    const result = { type: "result", ok: false, status: processResult.status, runId: plan.runId, childExitConfirmed: processResult.childExitConfirmed, lastKnownPhase: productionReport?.last_known_phase || productionReport?.status || "unknown", sideEffects: "consult_current_run_ledger", exitCode: processResult.status === "interrupted" ? EXIT_CODES.canceled : EXIT_CODES.pipeline };
+    const result = { type: "result", schemaVersion: RUNNER_SCHEMA_VERSION, ok: false, status: processResult.status, runId: plan.runId, childExitConfirmed: processResult.childExitConfirmed, lastKnownPhase: productionReport?.last_known_phase || productionReport?.status || "unknown", sideEffects: "consult_current_run_ledger", exitCode: processResult.status === "interrupted" ? EXIT_CODES.canceled : EXIT_CODES.pipeline };
     if (plan.runRoot && plan.runId) {
       // Never race a live child. A confirmed exit lets the parent persist watchdog authority.
       if (processResult.childExitConfirmed === true) {
@@ -243,7 +243,7 @@ async function executeMain(argv, dependencies) {
     }
   }
   const validation = await (dependencies.validateProductionResultImpl || validateProductionResult)({ options, plan, processResult, fsApi: dependencies.fsApi });
-  stdout.write(`${JSON.stringify({ type: "result", ...validation })}\n`);
+  stdout.write(`${JSON.stringify({ ...validation, type: "result", schemaVersion: RUNNER_SCHEMA_VERSION })}\n`);
   return validation.exitCode;
   };
   if (!plan.runRoot) return execute();
@@ -252,7 +252,7 @@ async function executeMain(argv, dependencies) {
     resumeRunId: options.resume, automatic: Boolean(options.scheduledDaily), researchRoot: options.mode === 'local' ? undefined : runtime.researchRoot,
     dataRoots: [runtime.projectRoot, runtime.reviewRoot, options.outputRoot].filter(Boolean) });
   if (!lease.acquired) {
-    stdout.write(`${JSON.stringify({ type: 'result', status: 'recovery_required', code: lease.reason })}\n`);
+    stdout.write(`${JSON.stringify({ type: 'result', schemaVersion: RUNNER_SCHEMA_VERSION, status: 'recovery_required', code: lease.reason })}\n`);
     return EXIT_CODES.pipeline;
   }
   plan.childEnv = copyEnvironment(plan.childEnv, { PAPERECHO_PARENT_WORKFLOW_LEASE: lease.lease.ownerId });

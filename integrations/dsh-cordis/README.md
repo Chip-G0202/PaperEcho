@@ -18,6 +18,8 @@ Host-only 插件通过已核实的 `ctx.tools.register()` 暴露 `paperecho_insp
 
 每次查询最多3个固定 GET、没有重试；单响应最多64 KiB、总超时默认5秒（允许100–10000ms）、最多4个在途查询。session cookie 只保留在单次查询内，不记录、不返回；复用原生会话校验，不改动原生 CSRF/Origin 规则。ready 必须匹配产品名和协议1，不兼容时安全失败。`UNAVAILABLE` 提示启动原生应用；`TIMEOUT`/`CANCELED`/`PLUGIN_DISABLED` 分别表示超时、取消或停用，错误说明提供中英文。不查询 SecretService，不执行或恢复科研任务，不改变任何来源开关，不写 Zotero。
 
+PaperEcho v3.0 的兼容目标仍为 HTTP 协议 1，新增就绪标记不扩大数据返回范围。配置端点前，从对应工作区执行 `npm run workbench -- --status` 并使用就绪结果中的 URL。多工作区下端口用于明确选择用户授权的实例；插件验证服务产品和协议，不替用户推断工作区。Runner 的退出码与运行结果由固定 CLI 提供，DSH 仅供观察。插件本身由 DSH Host 提供 Node 运行时，PaperEcho 源码启动器的 Node LTS 要求不改写 Host 的运行环境。
+
 ## 包与安装
 
 官方依据为用户导出的 `dsh-plugin-dev` README、Host/MCP/patch 规范与模板；工具原始 JSON Schema、注册返回的 disposer 和 `exec.signal` 另外核对了本机 DSH `0.2.2-rc.1` 安装包中的 `@deepseek-ai/dsh-tools` README/已构建注册实现。采用 Host 原始 ToolDefinition，不依赖 Harness Client 内部包或未核实的 MCP 启动路径。没有 UI，不使用 slots、主题 token 或 `dsh.client`；中英文 locale 和原创 SVG 图标仍随包导出。仅声明已核对的 DSH 版本，升级后须重新核验。
