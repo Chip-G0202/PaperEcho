@@ -7,6 +7,20 @@
   font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; font-size:16px; line-height:1.65; color:var(--text); background:var(--bg); color-scheme:light;
 }
 *{box-sizing:border-box}body{margin:0}button,input,select,textarea{font:inherit}button,a,input,select,textarea{touch-action:manipulation}
+/* Control labels stay put during repeated clicks. Research and diagnostics use normal selection. */
+:where(button, select, label, legend, summary, nav, [role=tablist], [role=menu],
+  .sidebar, .topbar, .page-intro h2, .page-toolbar, .badge, .credential-status,
+  .settings-section h3, .settings-editor h3, .settings-editor-status,
+  .rating-toolbar, .review-toolbar, .literature-toolbar, .literature-pagination,
+  .rating-shortcuts, .review-shortcuts, .grade-chain, .completion-dialog h2, .update-download) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+:where(input, textarea, [contenteditable]:not([contenteditable=false]), [role=textbox],
+  .paper-title, .translated-title, .paper-identifier, .paper-metadata, .doctor-results, pre, code, .field-error, #notice[data-kind=error]) {
+  -webkit-user-select: text;
+  user-select: text;
+}
 button,.system-update .update-download{border:1px solid var(--border);border-radius:var(--radius);padding:9px 15px;cursor:pointer;color:var(--primary);background:var(--surface);font-size:15px;font-weight:600}
 button:hover,.system-update .update-download:hover{background:var(--tint);border-color:#abc5bb}button:disabled{color:#899890;background:#eef2ef;border-color:#d4ddd7;opacity:1;cursor:not-allowed}button:disabled::after{content:''}
 button.primary{background:var(--primary);color:#fff;border-color:var(--primary)}button.primary:hover{background:var(--primary-hover)}button.danger{color:#8d3f39;background:#fbf5f3;border-color:#e6d2cd}button.danger:hover{background:#f5e9e6;border-color:#d9bdb7}
