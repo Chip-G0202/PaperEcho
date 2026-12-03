@@ -235,3 +235,20 @@ it("summarizes Stage 3 Zotero metadata write results", () => {
   assert.equal(summary.degraded, true);
   assert.deepEqual(summary.failure_reasons, ["write_metadata_failed"]);
 });
+
+it("uses the orchestrator's committed summary and preserves standalone disk recovery", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "zotero-stage3-committed-summary-"));
+  try {
+    const summaryPath = path.join(root, "zotero_writeback_summary.json");
+    const options = { summaryPath, runtimeStatePath: path.join(root, "runtime_state.json"), now: new Date("2026-07-07T00:00:00Z") };
+    const committedSummary = { writeback_items: [{ itemKey: "K1" }, { itemKey: "K2" }] };
+    const inline = await prepareStage3BackfillInput({ ...options, committedSummary, argv: ["--limit=1"] });
+    await fs.writeFile(summaryPath, JSON.stringify(committedSummary), "utf8");
+    const recovered = await prepareStage3BackfillInput({ ...options, argv: ["--limit=1"] });
+    assert.deepEqual(inline, recovered);
+    assert.deepEqual(inline.summaryForRun.writeback_items, [{ itemKey: "K1" }]);
+    assert.equal(committedSummary.writeback_items.length, 2);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

@@ -44,7 +44,7 @@ async function ensureZoteroBackendReadyForBackfill() {
   return ensureZoteroBackendReady();
 }
 
-export async function runZoteroTranslationBackfill({ argv = process.argv, recovery = null } = {}) {
+export async function runZoteroTranslationBackfill({ argv = process.argv, recovery = null, committedSummary } = {}) {
   assertProfileCapability(runtimeProfile(), "zoteroWrite");
   const stageStarted = Date.now();
   await ensureZoteroBackendReadyForBackfill();
@@ -65,6 +65,7 @@ export async function runZoteroTranslationBackfill({ argv = process.argv, recove
   const input = await prepareStage3BackfillInput({
     argv,
     summaryPath: paths.summaryPath,
+    committedSummary,
     legacySummaryPath: paths.legacySummaryPath,
     runtimeStatePath: paths.runtimeStatePath,
     now: TODAY,

@@ -406,7 +406,10 @@ export async function runZoteroLiteratureFilter({
     stage1: makeStage("stage1", scriptPaths.stage1, () => runResearchOsPipeline()),
     zoteroBackendReady: makeStage("zotero_backend_ready", scriptPaths.zoteroReady, () => checkZoteroBackendReadyStage()),
     stage2: makeStage("stage2_writeback", scriptPaths.stage2, () => runZoteroWriteback({ recovery: recoveryCoordinator || stage2Recovery })),
-    stage3: makeStage("stage3_translation", scriptPaths.stage3, () => runZoteroTranslationBackfill({ recovery: recoveryCoordinator })),
+    stage3: makeStage("stage3_translation", scriptPaths.stage3, () => runZoteroTranslationBackfill({
+      recovery: recoveryCoordinator,
+      committedSummary: artifacts.writeback_summary.legacyArtifactName ? undefined : artifacts.writeback_summary.data ?? undefined,
+    })),
     stage4: makeStage("stage4_exports", scriptPaths.stage4, () => finalizeResearchOsExports()),
   };
 

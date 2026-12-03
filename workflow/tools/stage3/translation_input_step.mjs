@@ -6,6 +6,7 @@ import { collectExistingItemsMissingShortTitle } from "./translation_pool_scan.m
 export async function prepareStage3BackfillInput({
   argv = [],
   summaryPath,
+  committedSummary,
   legacySummaryPath = null,
   runtimeStatePath,
   now,
@@ -14,12 +15,14 @@ export async function prepareStage3BackfillInput({
   mcpToolCall,
 } = {}) {
   const callZotero = zoteroBackendCall || mcpToolCall;
-  let summary;
-  try {
-    summary = JSON.parse(await fs.readFile(summaryPath, "utf8"));
-  } catch (err) {
-    if (!legacySummaryPath) throw err;
-    summary = JSON.parse(await fs.readFile(legacySummaryPath, "utf8"));
+  let summary = committedSummary;
+  if (summary === undefined) {
+    try {
+      summary = JSON.parse(await fs.readFile(summaryPath, "utf8"));
+    } catch (err) {
+      if (!legacySummaryPath) throw err;
+      summary = JSON.parse(await fs.readFile(legacySummaryPath, "utf8"));
+    }
   }
   const limitArg = argv.find((x) => x.startsWith("--limit="));
   const limit = limitArg ? Number(limitArg.split("=")[1]) : null;
