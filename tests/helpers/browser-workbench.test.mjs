@@ -7,6 +7,8 @@ import { browserEnvironment, startBrowserWorkbench } from '../../desktop/browser
 import { ConfigService } from '../../workflow/tools/lib/control_config_service.mjs';
 import { resolveApplicationRuntimeContext, resolveRuntimePaths } from '../../workflow/tools/lib/runtime_config.mjs';
 import { createControlServices } from '../../workflow/tools/lib/control_application_services.mjs';
+import { acquireCoreAdmission } from '../../workflow/tools/lib/core_maintenance.mjs';
+import { releaseRunLease } from '../../workflow/tools/recovery/operation_ledger.mjs';
 
 test('real browser and desktop services reopen the same isolated workspace with protected writes', async t => {
   const base = path.resolve('tests/runs/browser-workbench'); await fs.mkdir(base, { recursive: true });
@@ -17,15 +19,29 @@ test('real browser and desktop services reopen the same isolated workspace with 
   const env = { PAPERECHO_APPLICATION_ROOT: app, PAPERECHO_LAYOUT: 'installed', PAPERECHO_DATA_ROOT: data, PAPERECHO_SKIP_DOTENV: '1', PATH: '' };
   let running = await startBrowserWorkbench({ applicationRoot: app, env, port: 0 });
   t.after(() => { running.server.closeAllConnections(); running.server.close(); });
-  const request = async (route, body, origin = running.url) => {
+  const request = async (route, body, origin = running.url, revision) => {
     const session = await fetch(running.url + '/api/session'); const { token } = await session.json();
-    return fetch(running.url + route, { method: body ? 'POST' : 'GET', headers: { cookie: session.headers.get('set-cookie').split(';')[0], Origin: origin, 'X-CSRF-Token': token, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    return fetch(running.url + route, { method: body ? 'POST' : 'GET', headers: { cookie: session.headers.get('set-cookie').split(';')[0], Origin: origin, 'X-CSRF-Token': token, 'Content-Type': 'application/json', ...(revision ? {'If-Match':revision} : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
   };
   assert.equal((await fetch(running.url)).status, 200);
   assert.match(await (await fetch(running.url + '/ai-capabilities.js')).text(), /capabilities/);
   assert.equal((await request('/api/settings', { id: 'runtime.mode', value: 'local' }, 'https://untrusted.invalid')).status, 403);
   assert.equal((await fetch(running.url + '/api/settings')).status, 403);
-  assert.equal((await request('/api/settings', { id: 'runtime.mode', value: 'local' })).status, 200);
+  const baseRevision = (await request('/api/settings')).headers.get('etag');
+  const changeMode = confirmed => request('/api/settings', { id:'runtime.mode', value:'local', confirmed },running.url,baseRevision);
+  assert.equal((await (await changeMode(false)).json()).error, 'SETTING_CONFIRMATION_REQUIRED');
+  const lease = await acquireCoreAdmission(running.paths, 'runner');
+  assert.equal(lease.acquired, true);
+  try { assert.equal((await (await changeMode(true)).json()).error, 'CORE_WORKSPACE_BUSY'); }
+  finally { await releaseRunLease(lease); }
+  assert.equal((await changeMode(true)).status, 200);
+  const firstOwner = JSON.parse(await fs.readFile(running.paths.configPath, 'utf8'));
+  assert.equal(firstOwner.schemaVersion, 6);
+  assert.equal(firstOwner.mode, 'local');
+  assert.equal(firstOwner.sources.description, undefined);
+  assert.equal(firstOwner.review.feedback_learning.enabled, true);
+  assert.equal(firstOwner.review.feedback_learning.article_feedback_values, undefined);
+  assert.equal(firstOwner.common.email.enabled, false);
   const activePort = running.server.address().port;
   const changed = await startBrowserWorkbench({ applicationRoot: app, env, port: activePort, statusOnly: true });
   assert.deepEqual(changed, { status: 'restart_required' });
@@ -39,7 +55,7 @@ test('real browser and desktop services reopen the same isolated workspace with 
   const desktop = createControlServices({ root: app, context, env });
   assert.equal(desktop.config.configPath, running.paths.configPath);
   assert.equal((await desktop.config.list()).find(row => row.id === 'runtime.mode').value, 'local');
-  await desktop.config.updateMany([{ id: 'radar.enabled', value: true }, { id: 'general.profile', value: 'radar' }]);
+  await desktop.config.updateMany([{ id: 'radar.enabled', value: true }, { id: 'general.profile', value: 'radar' }],{baseRevision:await desktop.config.revision(),confirmed:true});
   // Desktop services close with their owner process; a new browser startup must reread disk.
   running = await startBrowserWorkbench({ applicationRoot: app, env, port: 0 });
   assert.equal((await (await request('/api/settings')).json()).find(row => row.id === 'general.profile').value, 'radar');
@@ -58,9 +74,11 @@ test('real browser and desktop services reopen the same isolated workspace with 
   running = await startBrowserWorkbench({ applicationRoot: app, env, port: 0 });
   assert.equal((await (await request('/api/settings')).json()).find(row => row.id === 'general.profile').value, 'radar');
   assert.equal(running.paths.userDataRoot, data);
-  // Independent owners use the same atomic lock; disjoint edits must both survive.
-  const second = new ConfigService({root:data,env,configPath:context.configPath});
-  await Promise.all([desktop.config.update('general.profile','complete'),second.update('radar.enabled',false)]);
+  const second = new ConfigService({root:data,env,configPath:context.configPath,canonicalOnly:true});
+  const revision = await second.revision();
+  await desktop.config.update('general.profile','complete',{baseRevision:revision,confirmed:true});
+  await assert.rejects(second.update('radar.enabled',false,{baseRevision:revision,confirmed:true}),/SETTING_REVISION_CONFLICT/);
+  await second.update('radar.enabled',false,{baseRevision:await second.revision(),confirmed:true});
   const latest = await second.list();
   assert.equal(latest.find(row=>row.id==='general.profile').value,'complete');
   assert.equal(latest.find(row=>row.id==='radar.enabled').value,false);

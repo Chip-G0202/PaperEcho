@@ -99,9 +99,9 @@ function normalizeOutput(output, rows, focusIds, fingerprint, rulesText) {
   return { attributions:[...attributions.values()], suggestions };
 }
 
-export async function analyzeRatingFeedback({ root, reviewRoot, workflowRules, config = {}, runtime = resolveLlmRuntime(), llmClient } = {}) {
+export async function analyzeRatingFeedback({ root, reviewRoot, workflowRules, ratingSnapshot, config = {}, runtime = resolveLlmRuntime(), llmClient } = {}) {
   const [{ rows, undoCount }, snapshot, log] = await Promise.all([
-    readRatingEvidence(reviewRoot), loadRatingRuleSnapshot({ root, reviewRoot, workflowRules }), readLog(ruleSuggestionsLogPath(reviewRoot)),
+    readRatingEvidence(reviewRoot), ratingSnapshot || loadRatingRuleSnapshot({ root, reviewRoot, workflowRules }), readLog(ruleSuggestionsLogPath(reviewRoot)),
   ]);
   const previous = log.rating_learning || {};
   const completed = previous.completed || {};

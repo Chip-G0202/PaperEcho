@@ -329,18 +329,52 @@ test('research POST only saves; successful workflow publishes for existing accep
   const decision = { id: suggestions[0].id, decision: 'accepted', humanApproval: true };
   assert.equal((await app.post('/api/decision', decision)).json.status, 'accepted');
   assert.equal((await app.post('/api/decision', decision)).json.duplicate, true);
-  assert.equal((await app.post('/api/settings', { id: 'translation.model', value: 'new-model' })).status, 200);
-  assert.equal((await app.post('/api/settings', { updates: [{ id: 'translation.model', value: 'batch-model' }, { id: 'translation.temperature', value: 0.4 }] })).status, 200);
+  const saveSetting = async value => app.post('/api/settings',value,{'if-match':(await app.get('/api/settings')).headers.etag});
+  assert.equal((await saveSetting({ id: 'translation.model', value: 'new-model' })).status, 200);
+  assert.equal((await saveSetting({ updates: [{ id: 'translation.model', value: 'batch-model' }, { id: 'translation.temperature', value: 0.4 }] })).status, 200);
   assert.equal(JSON.parse(await fs.readFile(path.join(app.root, 'config', 'paperecho.config.json'))).translation.model, 'batch-model');
-  assert.equal((await app.post('/api/settings', { id: 'translation.temperature', value: 20 })).status, 400);
-  assert.equal((await app.post('/api/settings', { id: 'rss.sources', value: [{ name: '中文 RSS', url: 'https://example.com/rss', enabled: false }] })).status, 200);
-  assert.equal((await app.post('/api/settings', { id: 'rss.sources', value: [{ name: 'x', url: 'file:///sensitive', enabled: true }] })).status, 400);
+  assert.equal((await saveSetting({ id: 'translation.temperature', value: 20 })).status, 400);
+  assert.equal((await saveSetting({ id: 'rss.sources', value: [{ name: '中文 RSS', url: 'https://example.com/rss', enabled: false }] })).status, 200);
+  assert.equal((await saveSetting({ id: 'rss.sources', value: [{ name: 'x', url: 'file:///sensitive', enabled: true }] })).status, 400);
   for (const route of ['/api/settings', '/api/credentials', '/api/status', '/api/suggestions']) {
     const response = await app.get(route);
     assert.equal(response.text.includes('fixture-private-key'), false);
     assert.equal(response.text.includes(app.root), false);
   }
   assert.equal((await app.get('/api/credentials')).json.find((item) => item.id === 'SMTP_PASS').configured, true);
+});
+
+test('settings reject missing and stale revisions without overwriting a peer or manual edit',async t => {
+  const app = await setup(t);
+  const route = '/api/settings';
+  const configPath = path.join(app.root,'config/paperecho.config.json');
+  const original = await app.get(route);
+  const etag = original.headers.etag;
+  assert.match(etag,/^"[a-f0-9]{64}"$/);
+  assert.equal(original.json.some(field=>['local.feedback','zotero.user','ai.credential_service'].includes(field.id)),false);
+  const contract = (await app.get('/api/settings/contract')).json;
+  assert.equal(contract.schemaVersion, 6);
+  assert.equal(contract.fields.find(field => field.id === 'web.userId').path, 'web.userId');
+  assert.equal(contract.fields.find(field => field.id === 'web.userId').confirmation, true);
+  assert.deepEqual(contract.fields.find(field => field.id === 'scheduler.time').validation,
+    original.json.find(field => field.id === 'scheduler.time').validation);
+  assert.equal(contract.fields.some(field => field.id === 'ai.credential_service'), false);
+  const peer = await Promise.all(['first-model','second-model'].map(value =>
+    app.post(route,{id:'translation.model',value},{'if-match':etag})));
+  assert.deepEqual(peer.map(result=>result.status).sort(),[200,409]);
+  const saved = await fs.readFile(configPath,'utf8');
+  assert.equal((await app.post(route,{id:'translation.model',value:'unversioned'})).status,428);
+  assert.equal(await fs.readFile(configPath,'utf8'),saved);
+  const updated = await app.get(route);
+  const manual = saved+'\n';
+  await fs.writeFile(configPath,manual);
+  assert.equal((await app.post(route,{id:'translation.model',value:'stale'}, {'if-match':updated.headers.etag})).status,409);
+  const current = await app.get(route);
+  assert.equal((await app.post(route,{id:'local.feedback',value:'historic.jsonl'},{'if-match':current.headers.etag})).json.error,'SETTING_UNKNOWN');
+  assert.equal((await app.post(route,{id:'zotero.user',value:'1'},{'if-match':current.headers.etag})).json.error,'SETTING_UNKNOWN');
+  assert.equal((await app.post(route,{id:'ai.credential_service',value:'fixture',confirmed:true},{'if-match':current.headers.etag})).json.error,'SETTING_UNKNOWN');
+  assert.equal(await fs.readFile(configPath,'utf8'),manual);
+  assert.equal((await app.post(route,{id:'translation.model',value:'retry'},{'if-match':current.headers.etag})).status,200);
 });
 
 test('credential HTTP replace/clear and high-risk decisions apply only validated mutations', async (t) => {

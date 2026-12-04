@@ -65,7 +65,7 @@ export function buildNormalizedFeedbackLearning(normalizedFeedbackRows = [], fee
  * @param {Object} options.workflowRules - Workflow rules
  * @returns {Promise<Object>} Preference learning results
  */
-export async function runPreferenceLearningPhase({ reviewRoot, root, pipeDir, now, workflowRules, learningLlmClient }) {
+export async function runPreferenceLearningPhase({ reviewRoot, root, pipeDir, now, workflowRules, ratingSnapshot, learningLlmClient }) {
   const manualStandardEvaluation = { status: "skipped", reason: "historical_input_preserved" };
   const feedbackLearning = buildNormalizedFeedbackLearning();
   const feedbackDiag = feedbackLearning.diagnostics || {};
@@ -174,7 +174,7 @@ export async function runPreferenceLearningPhase({ reviewRoot, root, pipeDir, no
     config: llmReviewConfig,
   });
   const llmPreferenceReport = await analyzeRatingFeedback({
-    root, reviewRoot, workflowRules,
+    root, reviewRoot, workflowRules, ratingSnapshot,
     config: llmReviewConfig, llmClient: learningLlmClient,
   });
   await fs.writeFile(llmPreferenceReportPath, JSON.stringify(llmPreferenceReport, null, 2), "utf8");

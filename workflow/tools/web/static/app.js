@@ -25,7 +25,7 @@ const decisionReceipts = new Map();
 const pageNames = { home: '概览 · Overview', weekly: '文献 · Literature', feedback: '反馈 · Feedback', settings: '设置 · Settings', system: '系统 · System', setup: '首次配置 · Setup' };
 const errorMessages = { SHARED_MODEL_PROVIDER_MISMATCH: '请检查 AI 服务地址；API Key 未保存。', SETTING_VALUE_INVALID: '请检查字段格式或允许范围，原设置未改变。', SEARCH_KEYWORD_OWNER_REQUIRED: '请使用检索词分组修改检索式。', CREDENTIAL_VALUE_INVALID: '请输入有效单行凭据（最多 4096 字符）；请勿同时包含两种引号。', CREDENTIAL_EXTERNALLY_MANAGED: '该凭据由外部环境管理，请在原入口修改。', CREDENTIAL_WRITE_FAILED: '凭据未保存，请检查本地配置权限后重试。', CREDENTIAL_ENV_FORMAT_UNSUPPORTED: '凭据文件格式无法安全编辑，原文件未改变。', WEEKLY_CHANGED_RELOAD: '当前文献已更新，请刷新页面后重试。' };
 // Keep the existing API/canonical values; the stored learning action is unchanged.
-Object.assign(errorMessages, { WORKBENCH_RESOURCE_CHANGED: '工作台已切换版本，请刷新页面后重试。', SESSION_REQUIRED: '会话已失效，请刷新页面后重试。', CSRF_REQUIRED: '安全校验未通过，请刷新页面后重试。', ORIGIN_REJECTED: '请求来源未通过安全校验。', CREDENTIAL_ACL_UNSAFE: '文件权限无法安全确认，凭据未保存，请在原配置入口检查权限。', CREDENTIAL_CONCURRENT_CHANGE: '凭据文件已被其他操作更改，请重新读取后重试。', CREDENTIAL_RECOVERY_REQUIRED: '凭据恢复未完成，请通过原配置入口检查后再继续。', CREDENTIAL_KEY_NOT_ALLOWED: '此凭据字段不允许修改。' });
+Object.assign(errorMessages, { WORKBENCH_RESOURCE_CHANGED: '工作台已切换版本，请刷新页面后重试。', SETTING_REVISION_CONFLICT: '配置已由其他入口更新。请刷新页面，核对最新设置后再保存。', SETTING_REVISION_REQUIRED: '请刷新配置页面后再保存。', SESSION_REQUIRED: '会话已失效，请刷新页面后重试。', CSRF_REQUIRED: '安全校验未通过，请刷新页面后重试。', ORIGIN_REJECTED: '请求来源未通过安全校验。', CREDENTIAL_ACL_UNSAFE: '文件权限无法安全确认，凭据未保存，请在原配置入口检查权限。', CREDENTIAL_CONCURRENT_CHANGE: '凭据文件已被其他操作更改，请重新读取后重试。', CREDENTIAL_RECOVERY_REQUIRED: '凭据恢复未完成，请通过原配置入口检查后再继续。', CREDENTIAL_KEY_NOT_ALLOWED: '此凭据字段不允许修改。' });
 Object.assign(errorMessages, {
   CREDENTIAL_ACL_RUNTIME_UNAVAILABLE: '安全校验运行时不可用，未保存。请完整解压官方程序包后重试；无需修改目录权限。',
   CREDENTIAL_ACL_CHECK_FAILED: '安全校验未能完成，未保存。请关闭并重启程序后重试；不要放宽目录权限。',
@@ -211,15 +211,25 @@ function keyboardHelp(title, rows, note = '在输入框中输入文字时，快�
   card.append(list, el('p', note, 'keyboard-note'));
   return card;
 }
-async function api(url, value, { announce = true } = {}) {
+async function api(url, value, { announce = true, settings } = {}) {
   const headers = typeof paperechoAssetBuild === 'string' ? { 'X-PaperEcho-Resource-Build': paperechoAssetBuild } : {};
+  if (url === '/api/settings' && settings?.revision) headers['If-Match'] = JSON.stringify(settings.revision);
+  if (url === '/api/settings' && value && (value.updates || [value]).some(update => settings?.find(row => row.id === update.id)?.requiresConfirmation)) {
+    if (!confirm('保存这些设置会改变后续任务的运行方式或目标。确认保存？')) throw new Error('已取消保存。');
+    value = { ...value, confirmed:true };
+  }
   const response = await fetch(url, value === undefined ? { headers } : { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(value) }).catch(() => { throw new Error('无法连接本地服务，请检查服务是否仍在运行。'); });
   const result = await response.json().catch(() => { throw new Error('服务响应暂不可用，请刷新页面后重试。'); });
   if (!response.ok) {
-    const error = new Error(errorMessages[result.error] || '操作未完成。请检查输入或刷新页面后重试；安全限制仍然有效。');
+    const message = result.error === 'CORE_WORKSPACE_BUSY' ? '工作区正在运行任务或维护，请完成后再保存。' : errorMessages[result.error];
+    const error = new Error(message || '操作未完成。请检查输入或刷新页面后重试；安全限制仍然有效。');
     if (response.status === 409 && result.error === 'RATING_REVISION_CONFLICT') error.rating = result.rating;
     throw error;
   }
+  if (url === '/api/settings' && value === undefined && Array.isArray(result)) {
+    result.revision = /^"([a-f0-9]{64})"$/.exec(response.headers?.get?.('etag') || '')?.[1];
+  }
+  if (url === '/api/settings' && settings && result.revision) settings.revision = result.revision;
   if (value !== undefined && ['/api/settings', '/api/credentials'].includes(url)) {
     if (announce) notice.textContent = '配置保存成功，诊断重新检查中…';
     await refreshConfigurationDiagnostics();
@@ -350,7 +360,7 @@ async function appendAiService(container, data, refreshModel, credentials) {
     sync();
     let persisted = false;
     try {
-      await api('/api/settings', { updates }, { announce: false });
+      await api('/api/settings', { updates }, { announce: false, settings:data });
       persisted = true;
       if (!previousBinding) clearCredentialInputs(credential);
       saved = submitted; drafts.delete(saved.provider); updateOptions();
@@ -1626,7 +1636,7 @@ function alignedSettingField(row, entry, input, context = '') {
 }
 function visibleSetting(setting) {
   if (backendQuerySettings.has(setting.id)) return false;
-  if (['sources.domain', 'review.master', 'review.batch', 'general.profile', 'weekly.email', 'feedback.enabled', 'zotero.user', 'zotero.batch'].includes(setting.id)) return false;
+  if (['sources.domain', 'review.master', 'review.batch', 'general.profile', 'weekly.email', 'feedback.enabled', 'zotero.batch'].includes(setting.id)) return false;
   if (setting.category === 'Search') return ['pubmed.days', 'openalex.days'].includes(setting.id);
   return setting.category !== 'Advanced';
 }
@@ -1635,7 +1645,7 @@ function currentSettingText(setting) {
   if (setting.value === null || setting.value === undefined || setting.value === '') return '未配置';
   const prefix = setting.ownerPresent === false ? '默认值 · ' : '';
   if (setting.type === 'url') { try { return `${prefix || '已配置 · '}${new URL(setting.value).hostname}`; } catch { return prefix ? `${prefix}已提供` : '已配置'; } }
-  if (['runtime.projectRoot', 'local.input', 'local.output', 'local.feedback', 'desktop.zoteroExe', 'translation.model', 'preference.model', 'web.userId'].includes(setting.id)) return `${prefix}${String(setting.value)}`;
+  if (['runtime.projectRoot', 'local.input', 'local.output', 'desktop.zoteroExe', 'translation.model', 'preference.model', 'web.userId'].includes(setting.id)) return `${prefix}${String(setting.value)}`;
   return `${prefix}${['number', 'integer'].includes(setting.type) ? String(setting.value) : '已配置'}`;
 }
 function settingNoteText(entry, context = '') {
@@ -1670,7 +1680,7 @@ function settingPlaceholder(setting) {
     'translation.endpoint': '例如：https://api.example.com/v1/chat/completions', 'preference.endpoint': '例如：https://api.example.com/v1/chat/completions',
     'email.recipient': '例如：name@example.com', 'smtp.host': '例如：smtp.example.com', 'smtp.port': '例如：465', 'smtp.user': '例如：name@example.com', 'smtp.from': '默认使用登录邮箱',
     'web.userId': '例如：1234567', 'zotero.batch': '例如：25', 'pubmed.days': '例如：10', 'openalex.days': '例如：10',
-    'runtime.projectRoot': '例如：C:\\Research\\PaperEcho', 'local.input': '例如：input', 'local.output': '例如：output', 'local.feedback': '例如：feedback', 'desktop.zoteroExe': '例如：C:\\Program Files\\Zotero\\zotero.exe',
+    'runtime.projectRoot': '例如：C:\\Research\\PaperEcho', 'local.input': '例如：input', 'local.output': '例如：output', 'desktop.zoteroExe': '例如：C:\\Program Files\\Zotero\\zotero.exe',
     'translation.temperature': '例如：0.1', 'preference.temperature': '例如：0.1', 'translation.timeout': '例如：30000', 'preference.timeout': '例如：30000',
     'review.batch': '例如：20', 'pubmed.limit': '例如：500', 'openalex.page_size': '例如：100', 'weekly.interval': '例如：7',
   };
@@ -1759,7 +1769,7 @@ const runtimePaths = {
   web: { title: 'Zotero Web', summary: '通过 Zotero 官方 Web API v3 访问个人文库。', fit: '适合不依赖本机 Zotero Desktop，或需要远程访问个人文库的场景。', data: '提供数字 User ID 与写入凭据。', result: '由既有 Web backend owner 完成读取与写入。', needs: '不需要 Zotero Desktop；需要具有个人文库写权限的 API Key。' },
 };
 const runtimePathFields = {
-  local: [{ id: 'local.input', required: true }, { id: 'local.output', required: true }, { id: 'local.feedback', required: false }],
+  local: [{ id: 'local.input', required: true }, { id: 'local.output', required: true }],
   desktop: [{ id: 'desktop.zoteroExe', required: false }],
   web: [{ id: 'web.userId', required: true }],
 };
@@ -1846,7 +1856,7 @@ async function appendModelSettings(container, data, credentials) {
       return rows;
     });
     if (!updates.length) { status.textContent = '开关未改变。'; return; }
-    await api('/api/settings', { updates }, { announce: false }); controls.forEach(c => { c.before = c.input.checked; });
+    await api('/api/settings', { updates }, { announce: false, settings:data }); controls.forEach(c => { c.before = c.input.checked; });
     for (const update of updates) { const item = data.find(row => row.id === update.id); if (item) item.value = update.value; }
     status.textContent = `开关已保存，下次工作流生效。${missingHint()}`;
   }), status);
@@ -1880,7 +1890,7 @@ function appendSourceSettings(body, data, credentials, appendControls, view) {
     const focused = document.activeElement;
     panel.inert = true;
     try {
-      await api('/api/settings', { updates }, { announce: false });
+      await api('/api/settings', { updates }, { announce: false, settings:data });
       return updates;
     } finally {
       saving = false; panel.inert = false;
@@ -2100,7 +2110,7 @@ async function appendAutomationSettings(body, data) {
       }
       save.textContent = '保存中…';
       try {
-        const result = await api('/api/settings', { id, value }, { announce: false });
+        const result = await api('/api/settings', { id, value }, { announce: false, settings:data });
         entry.value = value;
         if (hint) { entry.enabled = true; hint.textContent = `允许范围：${input.min}–${input.max} 天`; }
         taskStatus.textContent = registrationText(result.scheduling);
@@ -2210,7 +2220,7 @@ async function settings(group = settingsGroup, view = settingsView) {
       const updates = values.map(([id, value]) => ({ id, value }));
       const committed = options.persist
         ? await options.persist(updates)
-        : (await api('/api/settings', { updates }, { announce: false }), updates);
+        : (await api('/api/settings', { updates }, { announce: false, settings:data }), updates);
       for (const entry of saves) {
         const submitted = updates.find(update => update.id === entry.setting.id);
         if (!submitted && !(entry.setting.writeIds || []).some(id => updates.some(update => update.id === id))) continue;
@@ -2280,7 +2290,7 @@ async function settings(group = settingsGroup, view = settingsView) {
     section.append(workspace);
     function sync() { for (const [name, panel] of Object.entries(panels)) panel.hidden = name !== selectedMode; workspace.hidden = selectedMode === 'local'; if (save) save.textContent = selectedMode === 'web' ? '保存 Zotero Web 配置' : '保存运行路径'; }
     sync();
-    const actions = el('div', undefined, 'actions group-save section-actions'); save = button('', async () => { const selected = options.value; if (!selected) throw new Error('请先选择一种运行路径。'); const selectedRecords = records.filter((entry) => entry.pathName === selected || entry.pathName === 'shared' && selected !== 'local'); const updates = [{ id: 'runtime.mode', value: selected }]; for (const record of selectedRecords) { const value = settingValue(record.entry, record.input); if (record.required && value === undefined && !String(record.entry.value || '').trim()) throw Object.assign(new Error(`请先填写${record.entry.description}，原设置未改变。`), { field: record.input }); if (record.input.checkValidity?.() === false) throw Object.assign(new Error('请按字段要求输入有效值，原设置未改变。'), { field: record.input }); if (value !== undefined) updates.push({ id: record.entry.id, value }); } await api('/api/settings', { updates }); mode.value = selected; mode.ownerPresent = true; current.textContent = `当前运行路径：${runtimePaths[selected].title}`; current.className = 'runtime-current'; for (const record of selectedRecords) { const value = settingValue(record.entry, record.input); record.entry.ownerPresent = true; if (value !== undefined) { record.entry.value = value; if (record.input.dataset?.replacement === 'true') record.input.value = ''; } if (record.currentValue) record.currentValue.textContent = settingNoteText(record.entry, record.entry.id === 'web.userId' ? 'Zotero 数字 User ID，PaperEcho 的 Web 路径使用个人文库' : '留空保留当前值'); } panels[selected].querySelector('.runtime-readiness').textContent = readinessFor[selected](); notice.textContent = selected === 'web' ? 'Zotero Web 配置已保存；下次运行生效。连接状态仍由运行前检测确认。' : '“运行路径”已保存，下次运行生效；连接与路径可用性仍由运行前检查确认。'; }); save.className = 'primary'; actions.append(save); section.append(actions); sync(); body.append(section); return;
+    const actions = el('div', undefined, 'actions group-save section-actions'); save = button('', async () => { const selected = options.value; if (!selected) throw new Error('请先选择一种运行路径。'); const selectedRecords = records.filter((entry) => entry.pathName === selected || entry.pathName === 'shared' && selected !== 'local'); const updates = [{ id: 'runtime.mode', value: selected }]; for (const record of selectedRecords) { const value = settingValue(record.entry, record.input); if (record.required && value === undefined && !String(record.entry.value || '').trim()) throw Object.assign(new Error(`请先填写${record.entry.description}，原设置未改变。`), { field: record.input }); if (record.input.checkValidity?.() === false) throw Object.assign(new Error('请按字段要求输入有效值，原设置未改变。'), { field: record.input }); if (value !== undefined) updates.push({ id: record.entry.id, value }); } await api('/api/settings', { updates }, { settings:data }); mode.value = selected; mode.ownerPresent = true; current.textContent = `当前运行路径：${runtimePaths[selected].title}`; current.className = 'runtime-current'; for (const record of selectedRecords) { const value = settingValue(record.entry, record.input); record.entry.ownerPresent = true; if (value !== undefined) { record.entry.value = value; if (record.input.dataset?.replacement === 'true') record.input.value = ''; } if (record.currentValue) record.currentValue.textContent = settingNoteText(record.entry, record.entry.id === 'web.userId' ? 'Zotero 数字 User ID，PaperEcho 的 Web 路径使用个人文库' : '留空保留当前值'); } panels[selected].querySelector('.runtime-readiness').textContent = readinessFor[selected](); notice.textContent = selected === 'web' ? 'Zotero Web 配置已保存；下次运行生效。连接状态仍由运行前检测确认。' : '“运行路径”已保存，下次运行生效；连接与路径可用性仍由运行前检查确认。'; }); save.className = 'primary'; actions.append(save); section.append(actions); sync(); body.append(section); return;
   }
   if (settingsGroup === 'connections' && settingsView === 'notifications') {
     const preferences = el('section', undefined, 'settings-section notification-preferences');
@@ -2402,7 +2412,7 @@ async function settings(group = settingsGroup, view = settingsView) {
           });
           const enableId = `${channel.id}.enabled`;
           if (enable.checked !== channel.enabled) updates.push({ id: enableId, value: enable.checked });
-          if (updates.length) await api('/api/settings', { updates }, { announce: false });
+          if (updates.length) await api('/api/settings', { updates }, { announce: false, settings:data });
           await refresh();
           const enableEntry = data.find(entry => entry.id === enableId);
           if (enableEntry) enableEntry.value = channel.enabled;
@@ -2526,7 +2536,7 @@ async function setup() {
       if (!form.reportValidity()) return;
       const updates = [{ id: 'runtime.mode', value: mode.value }];
       for (const [id, input] of controls) if (input.value.trim()) updates.push({ id, value: input.value.trim() });
-      await api('/api/settings', { updates }); setupDraft.clear();
+      await api('/api/settings', { updates }, { settings:entries }); setupDraft.clear();
       notice.textContent = '基础配置已保存；运行路径将在下次启动时采用，当前检查读取已保存配置。';
       await go(3);
     });

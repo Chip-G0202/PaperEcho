@@ -266,7 +266,7 @@ export async function updatePubMedPmcKeywordGroups(filePath, modifications = {})
   if (readApplicationConfig({ root })) {
     const target = applicationConfigPath({ root });
     return withAtomicJsonLock(target, async () => {
-      const candidate = readApplicationConfig({ root });
+      const candidate = readApplicationConfig({ root, configPath:target });
       const before = candidate.pubmed || {};
       const beforeGroups = loadPubMedKeywordGroupsFromConfig(before);
       const nextGroups = applyKeywordModifications(beforeGroups, modifications);

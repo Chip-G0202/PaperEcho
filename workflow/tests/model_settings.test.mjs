@@ -92,10 +92,12 @@ test('shared secure storage never modifies legacy values and redacts the new key
   assert.equal(JSON.stringify(await service.list()).includes('dummy-shared-secret'), false);
   await service.clear(SHARED_MODEL_KEY); assert.ok((await fs.readFile(file, 'utf8')).startsWith(before));
   const { ConfigService } = await import('../tools/lib/control_config_service.mjs');
-  const config = new ConfigService({ root, env });
-  await config.updateMany([{ id:'ai.enabled', value:true }, { id:'ai.provider', value:'compatible' }, { id:'ai.endpoint', value:'https://provider.invalid/v1' }, { id:'ai.model', value:'dummy' }, { id:'ai.thinking', value:false }]);
+  await fs.mkdir(path.join(root, 'config'), { recursive:true });
+  await fs.writeFile(path.join(root, 'config/paperecho.config.json'), JSON.stringify({ schemaVersion:6, mode:'local' }));
+  const config = new ConfigService({ root, env, canonicalOnly:true });
+  await config.updateMany([{ id:'ai.enabled', value:true }, { id:'ai.provider', value:'compatible' }, { id:'ai.endpoint', value:'https://provider.invalid/v1' }, { id:'ai.model', value:'dummy' }, { id:'ai.thinking', value:false }], { baseRevision:await config.revision(), confirmed:true });
   await service.replace(SHARED_MODEL_KEY, 'dummy-bound');
-  await config.update('ai.endpoint', 'https://other.invalid/v1');
+  await config.update('ai.endpoint', 'https://other.invalid/v1', { baseRevision:await config.revision(), confirmed:true });
   assert.equal((await service.list()).find(row => row.id === SHARED_MODEL_KEY).effectiveConfigured, false);
   assert.equal(await service.withModelCredential('compatible|https://other.invalid/v1', key => key), '');
   assert.ok((await fs.readFile(file, 'utf8')).startsWith(before));

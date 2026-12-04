@@ -129,7 +129,10 @@ test('real HTTP startup and save are wired, and closing backend does not delete 
   assert.ok(f.native.calls.includes('query'));
   const session = await fetch(running.url + '/api/session'); const cookie = session.headers.get('set-cookie').split(';')[0];
   const token = (await session.json()).token;
-  const save = await fetch(running.url + '/api/settings', { method:'POST', headers:{'Content-Type':'application/json',Cookie:cookie,Origin:running.url,'X-CSRF-Token':token}, body:JSON.stringify({id:'radar.enabled',value:true}) });
+  const headers = {'Content-Type':'application/json',Cookie:cookie,Origin:running.url,'X-CSRF-Token':token};
+  const settings = await fetch(running.url + '/api/settings', { headers });
+  await settings.json();
+  const save = await fetch(running.url + '/api/settings', { method:'POST', headers:{...headers,'If-Match':settings.headers.get('etag')}, body:JSON.stringify({id:'radar.enabled',value:true,confirmed:true}) });
   assert.equal(save.status,200); assert.equal((await save.json()).scheduling.state,'registered');
   const state = await fetch(running.url + '/api/schedule-status',{headers:{Cookie:cookie}});
   assert.equal((await state.json()).registration.state,'registered');

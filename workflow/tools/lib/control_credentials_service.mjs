@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseEnvFile } from './env_file_parser.mjs';
@@ -8,6 +9,9 @@ import { secureCredentialFile, credentialSecurityRuntimeAvailable } from './cred
 import { resolveRuntimePaths, assertRuntimeDataPath } from './runtime_config.mjs';
 import { ConfigService } from './control_config_service.mjs';
 import { modelCredentials, SHARED_MODEL_KEY } from './model_credentials.mjs';
+import { applicationConfigPath } from './application_config.mjs';
+import { acquireCoreAdmission } from './core_maintenance.mjs';
+import { releaseRunLease } from '../recovery/operation_ledger.mjs';
 export { CONTROL_SECRET_NAMES } from './credential_registry.mjs';
 export { inspect as inspectCredentialText };
 
@@ -57,7 +61,7 @@ export class SecretService {
   async list() {
     let state; let reason;
     try { state = await this.#read(); } catch { reason = '本地凭据文件不可安全编辑；请通过现有环境配置入口检查格式和权限。'; }
-    const modelEnv = { ...this.#env };
+    const modelEnv = this.#modelEnvironment();
     for (const id of [SHARED_MODEL_KEY, 'TITLE_TRANSLATION_API_KEY', 'PREFERENCE_LEARNING_API_KEY']) modelEnv[id] = this.#value(id, state) || '';
     let sharedState;
     try { sharedState = modelCredentials(modelEnv); } catch { sharedState = { compatible: false }; }
@@ -115,20 +119,31 @@ export class SecretService {
     return operation(secret);
   }
   async withModelCredential(serviceIdentity, operation) {
-    const state = await this.#read(); const env = { ...this.#env };
+    const state = await this.#read(); const env = this.#modelEnvironment();
     for (const id of [SHARED_MODEL_KEY, 'TITLE_TRANSLATION_API_KEY', 'PREFERENCE_LEARNING_API_KEY']) env[id] = this.#value(id, state) || '';
     const current = modelCredentials(env);
     if (current.serviceIdentity !== serviceIdentity) return operation('');
     return operation(current.preference);
   }
+  #modelEnvironment() {
+    const target = applicationConfigPath({ root:this.#root, env:this.#env });
+    if (!this.#env.PAPERECHO_APPLICATION_CONFIG && existsSync(target)) return { ...this.#env, PAPERECHO_APPLICATION_CONFIG:target };
+    return { ...this.#env };
+  }
   async #write(id, value, clear) {
     if (!CONTROL_SECRET_NAMES.includes(id)) throw new Error('CREDENTIAL_KEY_NOT_ALLOWED');
     if (typeof value !== 'string' || (!clear && !value.length) || value.length > 4096 || /[\r\n\u0000-\u001f\u007f]/.test(value) || (value.includes('"') && value.includes("'"))) throw new Error('CREDENTIAL_VALUE_INVALID');
     if (!this.#file) throw new Error('SECRET_WRITE_OWNER_UNAVAILABLE');
+    let admission;
     try {
+      const paths = resolveRuntimePaths({ applicationRoot:this.#root, env:this.#env });
+      if (paths.layout === 'installed') {
+        admission = await acquireCoreAdmission(paths, 'credentials');
+        if (!admission.acquired) throw new Error('CORE_WORKSPACE_BUSY');
+      }
       return await withAtomicJsonLock(this.#file, async () => {
         const before = await this.#read();
-        if (id === SHARED_MODEL_KEY && !clear && !modelCredentials(this.#env).compatible) throw new Error('SHARED_MODEL_PROVIDER_MISMATCH');
+        if (id === SHARED_MODEL_KEY && !clear && !modelCredentials(this.#modelEnvironment()).compatible) throw new Error('SHARED_MODEL_PROVIDER_MISMATCH');
         if (!this.#origin(id, before).writable) throw new Error('CREDENTIAL_EXTERNALLY_MANAGED');
         this.#seen.add(value);
         const quote = value.includes('"') ? "'" : '"';
@@ -142,24 +157,39 @@ export class SecretService {
         const parsed = inspect(next);
         if (parsed.values[id] !== value) throw new Error('CREDENTIAL_VALUE_INVALID');
         for (const key of Object.keys(before.values)) if (key !== id && parsed.values[key] !== before.values[key]) throw new Error('CREDENTIAL_ENV_FORMAT_UNSUPPORTED');
+        let bindingEdit;
+        if (id === SHARED_MODEL_KEY && !clear) {
+          const config = new ConfigService({ root:this.#root, env:this.#env, canonicalOnly:true });
+          const { entries:settings, revision } = await config.listSnapshot();
+          const endpoint = settings.find(row => row.id === 'ai.endpoint')?.value;
+          const provider = settings.find(row => row.id === 'ai.provider')?.value || 'compatible';
+          if (endpoint) {
+            const url = new URL(endpoint);
+            const binding = `${provider}|${url.origin + url.pathname.replace(/\/+$/, '').replace(/\/(chat\/completions|messages)$/, '')}`;
+            bindingEdit = () => config.persistMany([{id:'ai.credential_service',value:binding}],{baseRevision:revision,credentialBinding:true});
+          }
+        }
         await this.#save(next, before);
+        try { await bindingEdit?.(); }
+        catch (error) {
+          try {
+            const saved = await this.#read();
+            if (saved.text !== next) throw new Error('CREDENTIAL_CONCURRENT_CHANGE');
+            if (before.exists) await this.#save(before.text,saved);
+            else await fs.unlink(this.#file);
+          } catch { throw new Error('CREDENTIAL_RECOVERY_REQUIRED'); }
+          throw error;
+        }
         this.#seen.add(value);
         this.#env[id] = value;
         markLocalCredential(this.#env, id, this.#file);
-        if (id === SHARED_MODEL_KEY && !clear) {
-          const config = new ConfigService({ root: this.#root, env: this.#env, canonicalOnly: true });
-          const settings = await config.list();
-          const endpoint = settings.find(row => row.id === 'ai.endpoint')?.value;
-          const provider = settings.find(row => row.id === 'ai.provider')?.value || 'compatible';
-          if (endpoint) { const u = new URL(endpoint); await config.update('ai.credential_service', `${provider}|${u.origin + u.pathname.replace(/\/+$/, '').replace(/\/(chat\/completions|messages)$/, '')}`); }
-        }
         return { id, configured: Boolean(value), storageClass: value ? 'local-managed' : 'unconfigured', status: clear ? 'cleared' : 'replaced', savedToFile: true, currentServiceUpdated: true, workflowEffect: 'on-next-start-unless-externally-overridden' };
       // Native ACL checks can exceed the shared 5s default; waiting remains bounded.
       }, { timeoutMs: 15000, staleMs: Infinity }); // Never steal a credential lock from a slow live writer.
     } catch (error) {
-      const allowed = ['CREDENTIAL_EXTERNALLY_MANAGED', 'CREDENTIAL_ENV_FORMAT_UNSUPPORTED', 'CREDENTIAL_ENV_PATH_UNSAFE', 'CREDENTIAL_VALUE_INVALID', 'CREDENTIAL_ACL_UNSAFE', 'CREDENTIAL_ACL_RUNTIME_UNAVAILABLE', 'CREDENTIAL_ACL_CHECK_FAILED', 'CREDENTIAL_CONCURRENT_CHANGE', 'CREDENTIAL_RECOVERY_REQUIRED'];
+      const allowed = ['CREDENTIAL_EXTERNALLY_MANAGED', 'SETTING_REVISION_CONFLICT', 'CORE_WORKSPACE_BUSY', 'CREDENTIAL_ENV_FORMAT_UNSUPPORTED', 'CREDENTIAL_ENV_PATH_UNSAFE', 'CREDENTIAL_VALUE_INVALID', 'CREDENTIAL_ACL_UNSAFE', 'CREDENTIAL_ACL_RUNTIME_UNAVAILABLE', 'CREDENTIAL_ACL_CHECK_FAILED', 'CREDENTIAL_CONCURRENT_CHANGE', 'CREDENTIAL_RECOVERY_REQUIRED'];
       throw new Error(allowed.includes(error.message) || error.message === 'SHARED_MODEL_PROVIDER_MISMATCH' ? error.message : 'CREDENTIAL_WRITE_FAILED');
-    }
+    } finally { if (admission?.acquired) await releaseRunLease(admission); }
   }
   async #save(next, before) {
     const permission = this.#atomicOptions?.secureFile || secureCredentialFile;

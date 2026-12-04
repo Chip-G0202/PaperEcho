@@ -61,12 +61,14 @@ export function applicationConfigPath({ root, env = process.env, configPath } = 
   return path.resolve(configPath || env.PAPERECHO_APPLICATION_CONFIG || env.PAPERECHO_CONFIG || path.join(root || env.ZOTERO_PROJECT_ROOT || process.cwd(), 'config', 'paperecho.config.json'));
 }
 export function readApplicationConfig(options = {}) {
-  const file = applicationConfigPath(options);
+  const env = options.env || process.env;
+  const snapshot = !options.configPath && env.PAPERECHO_CONFIG_SNAPSHOT;
+  const file = applicationConfigPath(snapshot ? { ...options, configPath:snapshot } : options);
   let config;
   try { config = JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (error) {
     if (error.code !== 'ENOENT') throw new Error('APPLICATION_CONFIG_UNREADABLE');
-    const env = options.env || process.env;
+    if (snapshot) throw new Error('APPLICATION_CONFIG_SNAPSHOT_MISSING');
     if (env.PAPERECHO_LOCAL_INVOCATION_DEFAULTS !== '1') return null;
     const { resourceRoot } = resolveRuntimePaths({ applicationRoot: options.root, env });
     config = JSON.parse(fs.readFileSync(path.join(resourceRoot, 'config', 'paperecho.config.example.json'), 'utf8'));

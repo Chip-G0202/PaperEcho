@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { watchProductionChild } from "./child_watchdog.mjs";
 import { writeAtomicJson } from "../lib/atomic_json.mjs";
@@ -21,9 +23,10 @@ import { notifyRunFailure } from "../notification/failure_notifier.mjs";
 import { processHealthNotifications } from "../notification/health_notifier.mjs";
 import { emailDeliveryPolicy } from '../notification/policy.mjs';
 import { redactSecrets, secretValues, copyEnvironment } from '../lib/credential_registry.mjs';
-import { resolveRuntimePaths, buildRuntimeConfig } from '../lib/runtime_config.mjs';
+import { resolveRuntimePaths, buildRuntimeConfig, assertRuntimeDataPath } from '../lib/runtime_config.mjs';
 import { RuntimeLog } from '../lib/runtime_logging.mjs';
 import { inspectRestoreTransaction } from '../recovery/restore_transaction_status.mjs';
+import { assertNonSecret, normalizeNotificationPreferences, readApplicationConfig } from '../lib/application_config.mjs';
 
 const loadedCore = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 export function redactText(text, env = process.env) {
@@ -260,7 +263,32 @@ async function executeMain(argv, dependencies) {
     stdout.write(`${JSON.stringify({ ...validation, type: "result", schemaVersion: RUNNER_SCHEMA_VERSION })}\n`);
     return validation.exitCode;
     };
-    if (!plan.runRoot) return execute();
+    const executeWithConfig = async () => {
+      if (!resolved.config || !options.configPath) return execute();
+      const snapshot = path.join(path.dirname(options.configPath), `.paperecho-run-${randomUUID()}.json`);
+      try {
+        assertRuntimeDataPath(paths, snapshot);
+        assertNonSecret(resolved.config);
+        const current = normalizeNotificationPreferences(readApplicationConfig({ env:resolved.env, configPath:options.configPath }));
+        if (JSON.stringify(current) !== JSON.stringify(resolved.config)) {
+          stderr.write(JSON.stringify({ type:'runner_error', status:'failed', code:'RUNNER_CONFIG_CHANGED_RETRY' }) + '\n');
+          return EXIT_CODES.configuration;
+        }
+        await fs.writeFile(snapshot, JSON.stringify(resolved.config), { flag:'wx', mode:0o600 });
+      } catch {
+        stderr.write(JSON.stringify({ type:'runner_error', status:'failed', code:'RUNNER_CONFIG_SNAPSHOT_FAILED' }) + '\n');
+        return EXIT_CODES.configuration;
+      }
+      // Read from the admitted snapshot while keeping the actual owner path for writers.
+      plan.childEnv = copyEnvironment(plan.childEnv, { PAPERECHO_CONFIG_SNAPSHOT:snapshot });
+      try { return await execute(); }
+      finally {
+        if (!retainLease) await fs.unlink(snapshot).catch(async () => {
+          await dependencies.runtimeLog.write('RUNNER_CONFIG_SNAPSHOT_CLEANUP_FAILED', { runId:plan.runId });
+        });
+      }
+    };
+    if (!plan.runRoot) return executeWithConfig();
     const runtime = buildRuntimeConfig({ cwd: plan.cwd, env: resolved.env });
     await assertActiveCore(paths, resolved.env, loadedCore);
     const lease = await acquireStartupWorkflowLease({ runRoot: plan.runRoot, runId: plan.runId, profile: options.profile,
@@ -271,7 +299,7 @@ async function executeMain(argv, dependencies) {
       return EXIT_CODES.pipeline;
     }
     plan.childEnv = copyEnvironment(plan.childEnv, { PAPERECHO_PARENT_WORKFLOW_LEASE: lease.lease.ownerId });
-    try { return await execute(); }
+    try { return await executeWithConfig(); }
     finally { if (!retainLease) await releaseRunLease(lease); }
   } finally { if (admission && !retainLease) await releaseRunLease(admission); }
 }

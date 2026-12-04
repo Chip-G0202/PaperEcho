@@ -2,15 +2,18 @@ import { crossrefContactValid } from './crossref_request_policy.mjs';
 import { automationSetting, automationEnabled, schedulerConfig } from './automation_schedule_policy.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
-import { writeAtomicJson, withAtomicJsonLock } from './atomic_json.mjs';
-import { validateRunnerConfigObject } from '../runner/config_loader.mjs';
+import { readBoundedBytes, writeAtomicJson, withAtomicJsonLock } from './atomic_json.mjs';
+import { assertActiveConfigContract, validateRunnerConfigObject } from '../runner/config_loader.mjs';
 import { buildPubMedQueryFromKeywordGroups, loadSourceSelectionConfig } from './literature_config.mjs';
 import { readApplicationConfig, applicationConfigPath, APPLICATION_SCHEMA_VERSION, DOMAIN_SECTIONS, isValidRssPublicationTitle } from './application_config.mjs';
 import { sanitizeSourceUrl } from '../stage1/source_state.mjs';
 import { migrateApplicationConfig, upgradeNotificationConfig, upgradeNotificationChannelsConfig, upgradeOutboundChannelsConfig } from './application_config_migration.mjs';
 import { isValidSmtpHost } from '../stage5/email_sender.mjs';
 import { resolveRuntimePaths } from './runtime_config.mjs';
+import { acquireCoreAdmission } from './core_maintenance.mjs';
+import { releaseRunLease } from '../recovery/operation_ledger.mjs';
 
 const INITIAL_OWNER_VALUES = Object.freeze({
   'title_translation.config.json': { enabled: true },
@@ -22,6 +25,20 @@ const OWNER_PATH_ENV = Object.freeze({
   'title_translation.config.json': 'TITLE_TRANSLATION_CONFIG_PATH',
   'preference_learning.config.json': 'PREFERENCE_LEARNING_CONFIG_PATH',
 });
+
+function initialConfiguration(example) {
+  const candidate = structuredClone(example);
+  for (const section of ['sources', 'rss', 'pubmed', 'openalex', 'review']) delete candidate[section]?.description;
+  if (candidate.review?.feedback_learning) {
+    // The previous relative-feedback explanations belong in the reference, not the saved settings.
+    const { enabled } = candidate.review.feedback_learning;
+    candidate.review.feedback_learning = { enabled };
+  }
+  for (const [section, fields] of [
+    ['desktop', ['zoteroExe']], ['web', ['userId']], ['local', ['input', 'outputRoot']],
+  ]) for (const field of fields) if (candidate[section]?.[field] === null) delete candidate[section][field];
+  return candidate;
+}
 
 const definitions = [];
 function setting(id, category, file, key, type, description, validation = {}) {
@@ -140,14 +157,54 @@ for (const [id, category, key, type, description, validation] of [
   ['runtime.projectRoot', 'Runtime', 'common.projectRoot', 'string', '项目根目录', { maxLength: 2000 }],
   ['local.input', 'Runtime', 'local.input', 'string', '本地输入目录', { maxLength: 2000 }],
   ['local.output', 'Runtime', 'local.outputRoot', 'string', '本地输出目录', { maxLength: 2000 }],
-  ['local.feedback', 'Runtime', 'local.feedback', 'string', '本地反馈目录', { maxLength: 2000 }],
   ['desktop.zoteroExe', 'Runtime', 'desktop.zoteroExe', 'string', 'Zotero Desktop 程序路径', { maxLength: 2000 }],
   ['web.userId', 'Runtime', 'web.userId', 'string', 'Zotero User ID', { pattern: '^\\d+$' }],
   ['web.apiBase', 'Advanced', 'web.apiBase', 'url', 'Zotero Web API 地址（测试/开发覆盖）'],
-  ['zotero.user', 'Zotero', 'web.userId', 'string', 'Zotero Web 用户 ID', { pattern: '^\\d+$' }],
   ['zotero.batch', 'Zotero', 'desktop.writebackBatchSize', 'integer', 'Zotero 写入批大小', { min: 1, max: 50 }],
 ]) setting(id, category, 'paperecho.config.json', key, type, description, validation);
 export const CONFIG_REGISTRY = Object.freeze(definitions);
+const ownerOnly = new Set(['ai.credential_service']);
+function changesOperationalTarget(id) {
+  return /^(?:runtime\.(?:mode|projectRoot)$|local\.output$|web\.|desktop\.(?:zoteroExe|cliTool)$|ai\.(?:endpoint|provider|credential_service|enabled|api_version)$|(?:translation|preference)\.endpoint$|scheduler\.|email\.|smtp\.|(?:qq|wechat|feishu|wecom)\.)/.test(id)
+    || automationSetting(id);
+}
+const proposalFields = {
+  'runtime.mode': { required:'always', effect:'restart', confirmation:true },
+  'web.userId': { modes:['web'], required:'web', confirmation:true },
+  'local.input': { modes:['local'], required:'local', confirmation:true },
+  'local.output': { modes:['local'], advanced:true },
+  'sources.override': { modes:['desktop','web'], confirmation:true },
+  'rss.sources': { modes:['desktop','web'] },
+  'pubmed.query': { modes:['desktop','web'] },
+  'openalex.query': { modes:['desktop','web'] },
+  'ai.provider': { required:'shared_model', confirmation:true },
+  'ai.endpoint': { required:'shared_model', confirmation:true },
+  'ai.model': { required:'shared_model', confirmation:true },
+  'translation.model': { advanced:true },
+  'preference.model': { advanced:true },
+  'translation.enabled': { default:true },
+  'preference.enabled': {},
+  'radar.enabled': { modes:['desktop','web'], confirmation:true },
+  'weekly.interval': { default:7, confirmation:true },
+  'scheduler.time': { default:'15:00', confirmation:true },
+  'email.enabled': { confirmation:true },
+  'smtp.port': { default:465, confirmation:true },
+};
+
+export function configurationContract() {
+  const fields = CONFIG_REGISTRY.filter(({id})=>Object.hasOwn(proposalFields,id)).map(definition => {
+    const { id, file, key, type, description, validation, advanced, reload } = definition;
+    const section = DOMAIN_SECTIONS[file];
+    return { id, path:section ? `${section}.${key}` : key, type, description, validation,
+      sensitive:false, proposedByAI:true, advanced, effect:reload, requiresConfirmation:changesOperationalTarget(id),
+      impact:changesOperationalTarget(id) ? 'operational_target_or_schedule' : 'next_run_settings', ...proposalFields[id] };
+  });
+  return { schemaVersion:APPLICATION_SCHEMA_VERSION, fields, independentOwners:[
+    { id:'research-rules', owner:'screening_standards.md', proposedByAI:true, confirmation:true, effect:'next_run' },
+    { id:'credentials', owner:'SecretService', sensitive:true, proposedByAI:false, confirmation:true, effect:'next_run' },
+  ] };
+}
+
 const get = (object, key) => key.split('.').reduce((value, part) => value?.[part], object);
 function put(object, key, value) {
   const parts = key.split('.');
@@ -200,6 +257,9 @@ export function validateSetting(definition, value) {
     if (new Set(value.map((entry) => entry.url)).size !== value.length) fail();
   }
 }
+const configurationRevision = bytes => createHash('sha256').update(bytes).digest('hex');
+const absentRevision = configurationRevision('paperecho-config-not-initialized');
+
 export class ConfigService {
   constructor({ root, env = process.env, atomicOptions, verify = async () => {}, configPath, runtimeMode = '', afterSave, canonicalOnly = false }) { Object.assign(this, { root, env, atomicOptions, verify, configPath, runtimeMode, afterSave, canonicalOnly }); }
   ownerPath(file) {
@@ -252,6 +312,7 @@ export class ConfigService {
     const result = [];
     const owners = new Map();
     for (const definition of CONFIG_REGISTRY) {
+      if (ownerOnly.has(definition.id)) continue;
       let value = null;
       let available = true;
       let ownerPresent = true;
@@ -276,7 +337,7 @@ export class ConfigService {
       }
       catch (error) { if (error.code !== 'ENOENT') throw error; available = false; }
       const { file, key, ...publicDefinition } = definition;
-      result.push({ ...publicDefinition, value: definition.id === 'wechat.uid' ? null : value, ...(definition.id === 'weekly.interval' ? { enabled: owners.get(definition.file)?.value?.weekly?.enabled !== false && owners.get(definition.file)?.value?.profile !== 'radar' } : {}), ...(definition.id === 'wechat.uid' ? { configured: Boolean(value) } : {}), available, ownerPresent, effectiveValue: definition.id === 'runtime.mode' ? this.runtimeMode || value : undefined });
+      result.push({ ...publicDefinition, ...(changesOperationalTarget(definition.id) && { requiresConfirmation:true }), value: definition.id === 'wechat.uid' ? null : value, ...(definition.id === 'weekly.interval' ? { enabled: owners.get(definition.file)?.value?.weekly?.enabled !== false && owners.get(definition.file)?.value?.profile !== 'radar' } : {}), ...(definition.id === 'wechat.uid' ? { configured: Boolean(value) } : {}), available, ownerPresent, effectiveValue: definition.id === 'runtime.mode' ? this.runtimeMode || value : undefined });
     }
 
     if (result.find(row => row.id === 'ai.enabled')?.value !== true) {
@@ -294,9 +355,21 @@ export class ConfigService {
     }
     return result;
   }
-  async update(id, value) {
-    const result = await this.updateMany([{ id, value }]);
-    return { ...result.results[0], ...(result.scheduling ? { scheduling: result.scheduling } : {}) };
+  async revision(file = applicationConfigPath({ root:this.root, env:this.env, configPath:this.configPath })) {
+    const bytes = await readBoundedBytes(path.dirname(file),file,{maxBytes:1024*1024});
+    return bytes ? configurationRevision(bytes) : absentRevision;
+  }
+  async listSnapshot() {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const revision = await this.revision();
+      const entries = await this.list();
+      if (await this.revision() === revision) return { revision, entries };
+    }
+    throw new Error('SETTING_REVISION_CONFLICT');
+  }
+  async update(id, value, options) {
+    const result = await this.updateMany([{ id, value }], options);
+    return { ...result.results[0], ...(result.revision ? { revision:result.revision } : {}), ...(result.scheduling ? { scheduling: result.scheduling } : {}) };
   }
   async ensureAutomationSchedule() {
     const initial = await this.readOwnerOrTemplate('paperecho.config.json');
@@ -322,23 +395,42 @@ export class ConfigService {
     const entries = await this.list(); const value = id => entries.find(row => row.id === id)?.value;
     try { const u = new URL(value('ai.endpoint')); return `${value('ai.provider') || 'compatible'}|${u.origin + u.pathname.replace(/\/+$/, '').replace(/\/(chat\/completions|messages)$/, '')}`; } catch { return ''; }
   }
-  async updateMany(updates) {
-    const result = await this.persistMany(updates);
-    if (this.afterSave) {
-      try { result.scheduling = await this.afterSave(updates); }
-      catch { result.scheduling = { state: 'failed', code: 'SCHEDULER_SYNC_FAILED' }; }
+  async updateMany(updates, options) {
+    let admission;
+    if (this.canonicalOnly && Array.isArray(updates) && updates.some(row => typeof row?.id === 'string' && changesOperationalTarget(row.id))) {
+      if (options?.confirmed !== true && options?.credentialBinding !== true) throw new Error('SETTING_CONFIRMATION_REQUIRED');
+      const paths = resolveRuntimePaths({ applicationRoot:this.root, env:this.env });
+      if (paths.layout === 'installed') {
+        admission = await acquireCoreAdmission(paths, 'settings');
+        if (!admission.acquired) throw new Error('CORE_WORKSPACE_BUSY');
+      }
     }
-    return result;
+    try {
+      const result = await this.persistMany(updates, options);
+      if (this.afterSave) {
+        try { result.scheduling = await this.afterSave(updates); }
+        catch { result.scheduling = { state: 'failed', code: 'SCHEDULER_SYNC_FAILED' }; }
+      }
+      return result;
+    } finally { if (admission?.acquired) await releaseRunLease(admission); }
   }
-  async persistMany(updates) {
+  async persistMany(updates, { baseRevision, credentialBinding = false } = {}) {
+    if ((this.canonicalOnly || baseRevision !== undefined) && !/^[a-f0-9]{64}$/.test(baseRevision || '')) throw new Error('SETTING_REVISION_REQUIRED');
+    const ensureRevision = async target => {
+      if (baseRevision !== undefined && await this.revision(target) !== baseRevision) throw new Error('SETTING_REVISION_CONFLICT');
+    };
+    const verifyCanonicalSnapshot = target => async temporary => {
+      await verifyCanonical(temporary);
+      await ensureRevision(target);
+    };
     if (!Array.isArray(updates) || updates.length < 1 || updates.length > 50) throw new Error('SETTING_BATCH_INVALID');
     if (new Set(updates.map((entry) => entry?.id)).size !== updates.length) throw new Error('SETTING_BATCH_INVALID');
     if (updates.some((entry) => !entry || Object.keys(entry).some((key) => !['id', 'value'].includes(key)))) throw new Error('SETTING_BATCH_INVALID');
     const resolved = updates.map(({ id, value }) => {
       // Legacy UI alias was the very same channel flag; never a second owner.
-      if (id === 'weekly.email') id = 'email.enabled';
+      if (id === 'weekly.email' && !this.canonicalOnly) id = 'email.enabled';
       const definition = CONFIG_REGISTRY.find((entry) => entry.id === id);
-      if (!definition) throw new Error('SETTING_UNKNOWN');
+      if (!definition || ownerOnly.has(id) && !credentialBinding) throw new Error('SETTING_UNKNOWN');
       validateSetting(definition, value);
       return { id, value, definition };
     });
@@ -365,15 +457,18 @@ export class ConfigService {
       }
       if (automationEdit) candidate.scheduler = schedulerConfig(automationEnabled(candidate), candidate.scheduler?.time);
       validateRunnerConfigObject(candidate);
+      assertActiveConfigContract(candidate);
       return candidate;
     };
     const verifyCanonical = async temporary => {
       const readback = JSON.parse(await fs.readFile(temporary, 'utf8'));
       validateRunnerConfigObject(readback);
+      assertActiveConfigContract(readback);
       for (const { definition } of resolved) await this.verify(DOMAIN_SECTIONS[definition.file] ? readback[DOMAIN_SECTIONS[definition.file]] : readback, definition);
       await this.atomicOptions?.validateTemporary?.(temporary);
     };
-    const receipt = () => ({ saved: true, results: resolved.map(({ id, definition }) => ({ id, saved: true, reload: definition.reload })) });
+    const receipt = candidate => ({ saved:true,
+      ...(candidate && { revision:configurationRevision(JSON.stringify(candidate,null,2)+'\n') }), results: resolved.map(({ id, definition }) => ({ id, saved: true, reload: definition.reload })) });
     if (!await this.hasSavedOwner('paperecho.config.json')) {
       const template = await this.readTemplate().catch(error => {
         if (error.code !== 'ENOENT') throw error;
@@ -384,12 +479,13 @@ export class ConfigService {
         if (!legacyOwners.some(Boolean)) {
           const target = applicationConfigPath({ root: this.root, env: this.env, configPath: this.configPath });
           return withAtomicJsonLock(target, async () => {
+            await ensureRevision(target);
             const current = readApplicationConfig({ root: this.root, env: this.env, configPath: target });
             if (!current && await this.hasSavedOwner('paperecho.config.json')) throw new Error('CONFIG_MIGRATION_REQUIRED');
-            const candidate = current || template;
+            const candidate = current || initialConfiguration(template);
             await prepareCanonical(candidate);
-            await writeAtomicJson(target, candidate, { ...this.atomicOptions, validateTemporary: verifyCanonical });
-            return receipt();
+            await writeAtomicJson(target, candidate, { ...this.atomicOptions, validateTemporary:verifyCanonicalSnapshot(target) });
+            return receipt(candidate);
           });
         }
         if (!this.canonicalOnly && ownerFiles.includes('paperecho.config.json')) {
@@ -409,17 +505,19 @@ export class ConfigService {
     if (readApplicationConfig({ root: this.root, env: this.env, configPath: this.configPath })) {
       const target = applicationConfigPath({ root: this.root, env: this.env, configPath: this.configPath });
       return withAtomicJsonLock(target, async () => {
+        await ensureRevision(target);
         const current = readApplicationConfig({ root: this.root, env: this.env, configPath: target });
         const candidate = outboundEdit ? upgradeOutboundChannelsConfig(current) : qqEdit ? upgradeNotificationChannelsConfig(current) : notificationEdit ? upgradeNotificationConfig(current) : current;
         await prepareCanonical(candidate);
         await writeAtomicJson(target, candidate, { ...this.atomicOptions, validateTemporary: async temporary => {
           const readback = JSON.parse(await fs.readFile(temporary, 'utf8'));
           if (JSON.stringify(readback) !== JSON.stringify(candidate)) throw new Error('SETTING_VERIFY_FAILED');
-          await verifyCanonical(temporary);
+          await verifyCanonicalSnapshot(target)(temporary);
         } });
-        return receipt();
+        return receipt(candidate);
       });
     }
+    if (baseRevision !== undefined) throw new Error('CONFIG_MIGRATION_REQUIRED');
     const withLocks = (index, operation) => index >= ownerFiles.length
       ? operation()
       : withAtomicJsonLock(this.ownerPath(ownerFiles[index]), () => withLocks(index + 1, operation));

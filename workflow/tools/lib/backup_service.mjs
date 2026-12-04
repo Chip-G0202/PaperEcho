@@ -15,6 +15,7 @@ import { SecretService, inspectCredentialText } from './control_credentials_serv
 const owners = ['config', 'secrets', 'research-feedback', 'rules', 'review-history', 'results', 'run-recovery', 'local-state', 'user-input'];
 const inside = (root, file) => { const r = path.relative(root, file); return r !== '..' && !r.startsWith('..' + path.sep) && !path.isAbsolute(r); };
 const absent = async file => { try { await fs.lstat(file); return false; } catch (e) { if (e.code === 'ENOENT') return true; throw e; } };
+const runnerConfigSnapshot = file => /^\.paperecho-run-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.json$/.test(path.basename(file));
 const category = name => name === '.env' ? 'secrets' : name.startsWith('config/') ? 'config' : /research_evaluations\//.test(name) ? 'research-feedback'
   : /screening_standards|rule_suggestions/.test(name) ? 'rules' : /paper_feedback|feedback-admissions-|semantic-recovery-|manual|feedback\//i.test(name) ? 'review-history'
     : /\/runs\/|run_manifests\/|source_state\/|runtime_state\.json|schedule_decisions\//.test(name) ? 'run-recovery' : /\/state\//.test(name) ? 'local-state' : name.startsWith('review_results/') ? 'results' : 'user-input';
@@ -44,6 +45,7 @@ export async function inspectBackupSources(p, context) {
       return;
     }
     const relative = path.relative(p.userDataRoot, file).split(path.sep).join('/'); backupPath(relative);
+    if (runnerConfigSnapshot(file)) return;
     if (/\.lock$|\.lease\.json$|\.tmp$/.test(relative)) throw backupError('BACKUP_ACTIVE_STATE');
     if (cacheFiles.has(file)) return;
     if (stat.size > BACKUP_LIMITS.fileBytes || entries.size >= BACKUP_LIMITS.files || (totalBytes += stat.size) > BACKUP_LIMITS.totalBytes) throw backupError('BACKUP_LIMIT_EXCEEDED');
@@ -232,7 +234,7 @@ export class BackupService {
                 for (const entry of (await boundedDirectory(file, BACKUP_LIMITS.files)).sort((a, b) => a.name.localeCompare(b.name))) await walk(path.join(file, entry.name)); return;
               }
               if (/\.lock$|\.lease\.json$|\.tmp$/.test(relative)) throw backupError('BACKUP_ACTIVE_STATE');
-              if (cacheFiles.has(file)) { excluded.push({ path: relative, reason: 'rebuildable-cache' }); return; }
+              if (cacheFiles.has(file) || runnerConfigSnapshot(file)) { excluded.push({ path: relative, reason: 'rebuildable-cache' }); return; }
               if (stat.size > BACKUP_LIMITS.fileBytes || map.size >= BACKUP_LIMITS.files) throw backupError('BACKUP_LIMIT_EXCEEDED');
               total += stat.size; if (total > BACKUP_LIMITS.totalBytes) throw backupError('BACKUP_LIMIT_EXCEEDED');
               const bytes = await readBackupFile(file, BACKUP_LIMITS.fileBytes); const after = await fs.lstat(file);

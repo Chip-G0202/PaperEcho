@@ -1160,7 +1160,7 @@ test('runtime path presents three exclusive modes and only the selected owner fi
   assert.match(panels.web.textContent, /Zotero Web 配置.*api\.zotero\.org.*API v3.*基础配置：完整.*运行前检测尚未执行.*Zotero User ID.*个人文库.*写入权限.*API Key/); assert.doesNotMatch(panels.web.textContent, /群组文库|Group ID|API 地址（测试|Zotero Desktop 程序路径|本地反馈目录|已连接/);
   assert.match(section.querySelector('.runtime-shared-panel').textContent, /PaperEcho 本地工作区.*不是 Zotero Web API 配置.*项目根目录/);
   choices.forEach((input) => { input.checked = input.value === 'local'; }); choices.find((input) => input.value === 'local').listeners.change();
-  assert.match(panels.local.textContent, /本地输入目录.*本地输出目录.*本地反馈目录/); assert.doesNotMatch(panels.local.textContent, /项目根目录|Zotero/);
+  assert.match(panels.local.textContent, /本地输入目录.*本地输出目录/); assert.doesNotMatch(panels.local.textContent, /项目根目录|Zotero|本地反馈目录/);
   panels.local.querySelectorAll('input').find((input) => /本地输入目录/.test(input.getAttribute('aria-label'))).value = 'fixture.jsonl';
   panels.local.querySelectorAll('input').find((input) => /本地输出目录/.test(input.getAttribute('aria-label'))).value = 'fixture-output';
   await byText(section, '保存运行路径').click(); assert.equal(JSON.stringify(calls[0][1].updates), JSON.stringify([{ id: 'runtime.mode', value: 'local' }, { id: 'local.input', value: 'fixture.jsonl' }, { id: 'local.output', value: 'fixture-output' }]));

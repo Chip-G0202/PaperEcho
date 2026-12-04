@@ -97,7 +97,8 @@ test('isolated HTTP research submission defers LLM until workflow preparation us
   });
   const session = await request('/api/session');
   const auth = { cookie: session.headers['set-cookie'][0].split(';')[0], origin: running.url, 'x-csrf-token': session.value.token, 'content-type': 'application/json' };
-  const saved = await request('/api/settings', { updates: [{ id: 'preference.model', value: 'model-A' }, { id: 'preference.endpoint', value: 'https://a.example/v1/chat/completions' }] }, auth);
+  const revision = (await request('/api/settings', null, auth)).headers.etag;
+  const saved = await request('/api/settings', { confirmed:true, updates: [{ id: 'preference.model', value: 'model-A' }, { id: 'preference.endpoint', value: 'https://a.example/v1/chat/completions' }] }, { ...auth, 'if-match':revision });
   assert.equal(saved.status, 200);
   const result = await request('/api/research', { text: '优先关注机制研究', requestId: 'config-regression' }, auth);
   assert.equal(result.status, 200);

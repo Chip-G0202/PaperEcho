@@ -9,6 +9,9 @@ import { resolveRunnerConfiguration } from "../tools/runner/config_loader.mjs";
 import { EXIT_CODES } from "../tools/runner/constants.mjs";
 import { main as runnerMain, redactText } from "../tools/runner/main.mjs";
 import { buildExecutionPlan, runPreflight } from "../tools/runner/preflight.mjs";
+import { applicationConfigPath, readApplicationConfig } from "../tools/lib/application_config.mjs";
+import { loadPubMedPmcSearchConfig, loadSourceSelectionConfig } from "../tools/lib/literature_config.mjs";
+import { loadRatingRuleSnapshot } from "../tools/stage1/llm_rule_context.mjs";
 
 function sink() {
   let value = "";
@@ -49,6 +52,35 @@ function configFor(mode, paths, overrides = {}) {
     ...overrides,
   };
 }
+
+test("documented Schema 6 starter configurations select their modes and have effective research intent", async (t) => {
+  const text = await fs.readFile(new URL("../../docs/configuration.md", import.meta.url), "utf8");
+  const section = text.split("## 8. Schema 6 起步配置")[1].split("## 9.")[0];
+  const configs = [...section.matchAll(/```json\n([\s\S]*?)\n```/g)].map(match => JSON.parse(match[1]));
+  assert.deepEqual(configs.map(config => config.mode), ["desktop", "web", "local", "desktop", "web", "local"]);
+  for (const [index, config] of configs.entries()) {
+    const paths = await fixture(t);
+    const canonical = path.join(paths.root, "config", "paperecho.config.json");
+    await fs.mkdir(path.dirname(canonical));
+    await writeConfig(canonical, config);
+    const resolved = await resolveRunnerConfiguration(parse(["--check", "--config", canonical], paths.root), { cwd:paths.root, env:{} });
+    assert.equal(resolved.options.mode, config.mode);
+    if (index < 3) continue;
+    assert.equal(resolved.options.llmMode, "disabled");
+    assert.equal(resolved.env.PAPERECHO_EMAIL_ENABLED, "false");
+    const rules = await loadRatingRuleSnapshot({ root:paths.root, reviewRoot:paths.outputRoot });
+    assert.equal(rules.hasResearchIntent, true);
+    if (config.mode === "local") {
+      assert.equal(resolved.options.input, path.join(paths.root, "input", "items.jsonl"));
+      continue;
+    }
+    assert.deepEqual(loadSourceSelectionConfig({ root:paths.root }).enabled_sources, ["pubmed_pmc"]);
+    assert.equal(loadSourceSelectionConfig({ sourceConfig:{ ...config.sources, override_enabled_sources:[] } }).enabled_sources.length, 0);
+    const pubmed = loadPubMedPmcSearchConfig({ root:paths.root });
+    assert.equal(pubmed.query, config.pubmed.query);
+    assert.equal(pubmed.days_back, 10);
+  }
+});
 
 test("one enabled module selects Desktop, Web, or Local and reuses common settings", async (t) => {
   for (const mode of ["desktop", "web", "local"]) {
@@ -318,6 +350,48 @@ test("ready unified config reaches one selected production mapping", async (t) =
   assert.equal(code, 0);
   assert.equal(seenOptions.mode, "local");
   assert.equal(productionCalls, 1);
+});
+
+test("production readers use the admitted config while the next run sees edits", async (t) => {
+  const paths = await fixture(t);
+  const original = configFor("local", paths, { pubmed:{ query:"original" }, translation:{ enabled:false } });
+  await writeConfig(paths.configPath, original);
+  const queries = [];
+  const snapshots = [];
+  const deps = {
+    cwd:paths.root, repoRoot:paths.root, env:{ PAPERECHO_CONFIG_SNAPSHOT:"ignored" },
+    stdout:sink(), stderr:sink(), runtimeLog:{ write:async () => {} },
+    runPreflightImpl:async () => ({ canRun:true, requiredMissing:[] }),
+    runProductionImpl:async ({ childEnv }) => {
+      const snapshot = childEnv.PAPERECHO_CONFIG_SNAPSHOT;
+      snapshots.push(snapshot);
+      assert.equal(path.dirname(snapshot), paths.root);
+      assert.equal(applicationConfigPath({ env:childEnv }), paths.configPath);
+      if (queries.length === 0) {
+        await writeConfig(paths.configPath, { ...original, pubmed:{ query:"edited" }, translation:{ enabled:true } });
+      }
+      const active = readApplicationConfig({ env:childEnv });
+      queries.push([active.pubmed.query, active.translation.enabled]);
+      assert.equal(readApplicationConfig({ env:childEnv, configPath:paths.configPath }).pubmed.query, "edited");
+      return { code:0, stdout:"{}", stderr:"", childExitConfirmed:true };
+    },
+    validateProductionResultImpl:async () => ({ exitCode:0 }),
+  };
+  for (let index = 0; index < 2; index++) {
+    assert.equal(await runnerMain(["--run", "--config", paths.configPath], deps), 0, deps.stderr.text());
+  }
+  assert.deepEqual(queries, [["original", false], ["edited", true]]);
+  for (const snapshot of snapshots) await assert.rejects(fs.access(snapshot), { code:"ENOENT" });
+  const changedDuringPreflight = {
+    ...deps,
+    runPreflightImpl:async () => {
+      await writeConfig(paths.configPath, original);
+      return { canRun:true, requiredMissing:[] };
+    },
+  };
+  assert.equal(await runnerMain(["--run", "--config", paths.configPath], changedDuringPreflight), EXIT_CODES.configuration);
+  assert.match(deps.stderr.text(), /RUNNER_CONFIG_CHANGED_RETRY/);
+  assert.equal(queries.length, 2);
 });
 
 test("execution plans map Desktop/Web to Stage0 semantics and strip Zotero from Local", async (t) => {

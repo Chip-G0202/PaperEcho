@@ -50,7 +50,7 @@ import {
   radarRunArtifactDir,
 } from "./radar_step.mjs";
 import { buildClassificationContext } from "./classification_fingerprint.mjs";
-import { loadRatingRuleSnapshot, loadRatingWorkflowRules } from "./llm_rule_context.mjs";
+import { loadRatingRuleSnapshot } from "./llm_rule_context.mjs";
 import { getDefaultZoteroLibraryIndexPath } from "../lib/zotero_library_index_store.mjs";
 import { runWeeklyIntegrityMonitor } from "../integrity/main.mjs";
 import { excludeConfirmedRetractionsFromWeekly } from "../integrity/mutation_plan.mjs";
@@ -205,13 +205,15 @@ export async function runResearchOsPipeline({
   const pubmedPmcConfig = loadPubMedPmcSearchConfig({ root: ROOT, now: new Date() });
   emitRunProgress('feedback_learning', 'running');
   const llmPreferenceStarted = Date.now();
-  const learningRules = suppliedRatingSnapshot?.workflowRules || loadRatingWorkflowRules(ROOT);
+  const ratingSnapshot = suppliedRatingSnapshot || await loadRatingRuleSnapshot({ root: ROOT, reviewRoot: REVIEW_ROOT });
+  const learningRules = ratingSnapshot.workflowRules;
   const preferenceLearning = radarProfile || learningRules.invalid ? radarPreferenceLearningPlaceholder() : await runPreferenceLearningPhase({
     reviewRoot: REVIEW_ROOT,
     root: ROOT,
     pipeDir,
     now,
     workflowRules: learningRules,
+    ratingSnapshot,
     learningLlmClient,
   });
 
@@ -435,7 +437,6 @@ export async function runResearchOsPipeline({
     duplicate_removed_count: dedupeResult.diagnostics.duplicate_removed_count,
   };
   finishRunPhase('dedupe', {}, Date.now()-dedupeStarted);
-  const ratingSnapshot = suppliedRatingSnapshot || await loadRatingRuleSnapshot({ root: ROOT, reviewRoot: REVIEW_ROOT });
   report.triage_standards = ratingSnapshot.audit;
   if (!ratingSnapshot.hasResearchIntent) report.failures.push({ stage: "triage_standards", reason: ratingSnapshot.configInvalid ? "rating_configuration_invalid" : "research_intent_missing" });
   const humanDecisions = radarProfile ? [] : currentPaperFeedback(await readCanonicalFeedback(REVIEW_ROOT));

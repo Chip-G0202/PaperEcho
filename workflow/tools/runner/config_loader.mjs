@@ -260,6 +260,10 @@ export function validateRunnerConfigObject(config) {
   return config;
 }
 
+export function assertActiveConfigContract(config) {
+  if (config?.local?.feedback) fail('MIGRATION_LEGACY_LOCAL_FEEDBACK_INPUT_REVIEW', '旧版相对反馈需保留为历史记录，当前人工评级请使用工作台');
+}
+
 function selectConfigMode(config) {
   if (!config) return { mode: "", source: "none", enabled: [] };
   const enabled = [...MODES].filter((mode) => config?.[mode]?.enabled === true);
@@ -309,6 +313,7 @@ export async function resolveRunnerConfiguration(cliOptions, dependencies = {}) 
       .some(file => existsSync(path.join(paths.userDataRoot, 'config', file)));
     if (legacyOwners) fail('MIGRATION_CANONICAL_CONFIG_REQUIRED', '发现旧版配置文件，请迁移工作区');
   }
+  if (!historical) assertActiveConfigContract(loaded.config);
   const config = normalizeNotificationPreferences(loaded.config);
   const configSelection = selectConfigMode(config);
   const warnings = [];
@@ -326,6 +331,7 @@ export async function resolveRunnerConfiguration(cliOptions, dependencies = {}) 
   const pathSection = validatePathSection(mode, config?.[mode]);
   const configDir = loaded.configPath ? path.dirname(loaded.configPath) : cwd;
   const effectiveEnv = copyEnvironment(env);
+  delete effectiveEnv.PAPERECHO_CONFIG_SNAPSHOT;
   delete effectiveEnv.PAPERECHO_LOCAL_INVOCATION_DEFAULTS;
   if (oneShotLocal) effectiveEnv.PAPERECHO_LOCAL_INVOCATION_DEFAULTS = "1";
   if (paths.layout !== 'dev') {
@@ -434,7 +440,7 @@ export async function resolveRunnerConfiguration(cliOptions, dependencies = {}) 
   const input = provided.input ? cliOptions.input : resolveRelative(pathSection.input, configDir);
   const outputRoot = provided.outputRoot ? cliOptions.outputRoot : resolveRelative(pathSection.outputRoot, configDir) || (paths.layout !== 'dev' && mode === 'local' ? path.join(paths.userDataRoot, 'review_results', 'local') : '');
   const feedback = provided.feedback ? cliOptions.feedback : resolveRelative(pathSection.feedback, configDir);
-  if (!historical && (feedback || config?.local?.feedback)) {
+  if (!historical && feedback) {
     fail('MIGRATION_LEGACY_LOCAL_FEEDBACK_INPUT_REVIEW', '旧版相对反馈需保留为历史记录，当前人工评级请使用工作台');
   }
   const statePaths = [effectiveEnv.ZOTERO_PROJECT_ROOT, effectiveEnv.review_results_OUTPUT_ROOT, effectiveEnv.review_results_ROOT,

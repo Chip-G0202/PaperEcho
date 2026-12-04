@@ -338,7 +338,7 @@ RuntimeLog 并发定向检查可运行 `node --test --test-name-pattern="concurr
 | 路径/来源 | Git | 用户创建或编辑 | 可存 Secret | 读取者/适用路径 | 必需与缺失行为 |
 |---|---|---|---|---|---|
 | `docs/paperecho-setup-template.md` | 提交 | 填写副本或直接提供答案 | 否 | Codex；不被运行时读取 | 可选问卷；缺失不影响 Runner |
-| `config/paperecho.config.example.json` | 提交 | 只复制，不写个人值 | 否 | 示例与验证 | 必须保持有效 JSON、schema v2、三路径及可靠性通知默认 disabled |
+| `config/paperecho.config.example.json` | 提交 | 高级参考 | 否 | 示例与验证 | Schema 6，三路径和高级参数的完整参考 |
 | `config/paperecho.config.json` | 忽略 | 是 | 否，只存 secret 环境变量名 | Runner；三路径 | 使用 `--config` 指定却缺失/无效时 blocked；未使用统一文件时 direct Runner 仍需显式 `--mode` |
 | `.env.example` | 提交 | 只复制 | 否 | 环境变量目录 | 可选模板 |
 | `.env` / 进程环境 / secret store | 忽略或外部 | 是 | 是 | env bootstrap、Runner、领域 owner；按功能 | Web key 必需；SMTP/LLM/期刊 key 仅在相应功能被要求时生效或阻塞 |
@@ -438,25 +438,70 @@ Local 的 `state/`、`runs/`、`exports/`、feedback 和 checkpoint 均从 `outp
 
 API key、SMTP 密码、token 和用户密码只放环境变量、本地 `.env` 或系统 secret store。统一 JSON 只填写 `apiKeyEnv`、`passwordEnv` 等环境变量名称。不要提交 `.env` 或 `config/paperecho.config.json`，不要把 secret 粘贴到聊天、CLI 参数、日志或文档中。Runner/preflight 只报告 secret 是否存在并对生产输出脱敏。
 
-## 8. 三条路径最小示例
+## 8. Schema 6 起步配置
 
-Desktop：
-
-```json
-{"schemaVersion":1,"mode":"desktop","common":{},"desktop":{"enabled":true,"cliTool":"zotero-cli"}}
-```
-
-Web，另在 `.env` 中留空模板对应位置填写 `ZOTERO_API_KEY`：
+**最小结构**只用于确认主配置可解析。下面三个对象分别保存到各自工作区的 `config/paperecho.config.json`。
 
 ```json
-{"schemaVersion":1,"mode":"web","common":{},"web":{"enabled":true,"apiKeyEnv":"ZOTERO_API_KEY"}}
+{"schemaVersion":6,"mode":"desktop"}
 ```
-
-Local：
 
 ```json
-{"schemaVersion":1,"mode":"local","common":{},"local":{"enabled":true,"input":"../input/items.jsonl","outputRoot":"../review_results/local"}}
+{"schemaVersion":6,"mode":"web"}
 ```
+
+```json
+{"schemaVersion":6,"mode":"local"}
+```
+
+**推荐起步**示例追踪远程医疗与血压管理研究。可先替换研究问题和查询，按需在工作台「研究规则」补充阅读偏好。Desktop 预检需要可发现的 Zotero Desktop 和 `zotero-cli`。Web 还需将示例 User ID 改为目标个人文库的数字 ID，并在凭据页保存有该文库权限的 Zotero API Key。两种模式正式运行都会将通过交付门禁的文献写入配置的文库。Local 使用用户提供的 JSON 或 JSONL，需准备可读输入和独立可写输出目录。
+
+Desktop
+
+```json
+{
+  "schemaVersion": 6,
+  "mode": "desktop",
+  "common": {"llm":{"enabled":false},"email":{"enabled":false}},
+  "sources": {"research_domain":"biomedical","override_enabled_sources":["pubmed_pmc"]},
+  "pubmed": {"query":"Telemedicine[MeSH Terms] AND Hypertension[MeSH Terms]"},
+  "review": {"triage":{"research_focus":{"primary_question":"远程随访能否改善成年高血压患者的血压控制？"}}}
+}
+```
+
+Web
+
+```json
+{
+  "schemaVersion": 6,
+  "mode": "web",
+  "web": {"userId":"123456"},
+  "common": {"llm":{"enabled":false},"email":{"enabled":false}},
+  "sources": {"research_domain":"biomedical","override_enabled_sources":["pubmed_pmc"]},
+  "pubmed": {"query":"Telemedicine[MeSH Terms] AND Hypertension[MeSH Terms]"},
+  "review": {"triage":{"research_focus":{"primary_question":"远程随访能否改善成年高血压患者的血压控制？"}}}
+}
+```
+
+Local
+
+```json
+{
+  "schemaVersion": 6,
+  "mode": "local",
+  "local": {"input":"../input/items.jsonl","outputRoot":"../review_results/local"},
+  "common": {"llm":{"enabled":false},"email":{"enabled":false}},
+  "review": {"triage":{"research_focus":{"primary_question":"远程随访能否改善成年高血压患者的血压控制？"}}}
+}
+```
+
+这些示例从 PubMed 默认近 10 天、周报默认 7 天和常规运行档起步。将 `override_enabled_sources` 设为 `[]` 会显式关闭所有来源，缺失或 `null` 使用研究领域预设。辅助模型、通知和调度按需配置。启用 AI 时，可在「AI 服务」保存一套连接，在「凭据」保存对应密钥，再按需为单项任务设置覆盖。不同服务的凭据分开管理，Hermes 等 Agent 专有环境变量只在注入该变量的进程中可用。
+
+**完整高级参考**见 [主配置示例](../config/paperecho.config.example.json)。该文件同时列出三条路径的高级参数和示例值。日常只需维护一份非敏感 JSON，研究规则继续归工作台「研究规则」管理。保留已配置的合法自定义路径，按需添加高级字段。
+
+正式程序化设置入口是本地工作台的 `GET /api/settings` 和 `POST /api/settings`。通过同一会话读取字段和 `ETag`，在保存时原样传入 `If-Match`，并沿用本地会话、Origin 和 CSRF 校验。涉及运行或交付目标的变更需明确确认。收到 409 时重新读取并预览更改。高级用户直接编辑 JSON 后，旧页面修订也会失效。保存期间仍应避免外部编辑器并发覆盖文件。
+
+会话认证后的 `GET /api/settings/contract` 提供正式字段路径、可写类型、校验及适用信息，可用于将来生成配置草案。先校验、预览，再由用户确认后按修订保存。Runner 使用启动时的非敏感配置快照，评级和反馈学习使用同一轮研究规则。通常在下一轮生效。工作台正在提供旧的文库或运行模式时，按页面提示重启。
 
 ## 9. Codex 使用示例
 

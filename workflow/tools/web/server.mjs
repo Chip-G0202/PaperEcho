@@ -1,3 +1,4 @@
+import { configurationContract } from '../lib/control_config_service.mjs';
 import { testArxivConnection } from '../stage1/arxiv_source.mjs';
 import { applicationConfigPath } from '../lib/application_config.mjs';
 import { testCrossrefConnection, testEuropePmcConnection, testSemanticScholarConnection } from '../stage1/retrieval_sources.mjs';
@@ -198,7 +199,12 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
         }));
         if (decoded === '/api/feedback/zotero/batch') return send(200, await services.zoteroSync?.batchStatus() || { available:false });
         if (decoded === '/api/pending-summary') return send(200, await services.review.pendingSummary());
-        if (decoded === '/api/settings') return send(200, await services.config.list());
+        if (decoded === '/api/settings/contract') return send(200, configurationContract());
+        if (decoded === '/api/settings') {
+          const snapshot = await services.config.listSnapshot();
+          res.setHeader('ETag', `"${snapshot.revision}"`);
+          return send(200, snapshot.entries);
+        }
         if (decoded === '/api/credentials') return send(200, await services.secrets.list());
         if (decoded === '/api/notifications') return send(200, await services.notifications.settings());
         if (decoded === '/api/suggestions') {
@@ -306,11 +312,18 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       }
       if (decoded === '/api/research') return send(200, await services.feedback.submit({ kind: 'research_evaluation', text: input.text, requestId: input.requestId }));
       if (decoded === '/api/decision') return send(200, await services.feedback.submit({ kind: 'rule_decision', id: input.id, decision: input.decision, revisedRule: input.revisedRule, humanApproval: input.humanApproval }));
-      if (decoded === '/api/settings') return send(200, Array.isArray(input.updates) ? await services.config.updateMany(input.updates) : await services.config.update(input.id, input.value));
+      if (decoded === '/api/settings') {
+        const baseRevision = /^"([a-f0-9]{64})"$/.exec(req.headers['if-match'] || '')?.[1];
+        if (!baseRevision) return send(428, { error:'SETTING_REVISION_REQUIRED' });
+        const options = { baseRevision, confirmed:input.confirmed === true };
+        return send(200, Array.isArray(input.updates) ? await services.config.updateMany(input.updates, options) : await services.config.update(input.id, input.value, options));
+      }
       return send(404, { error: 'NOT_FOUND' });
     } catch (error) {
       if (res.headersSent) { res.end(); return; }
-      const code = /^[A-Z][A-Z_]{1,80}$/.test(error.message || '') ? error.message : 'REQUEST_FAILED';
+      const diagnostic = error.code || error.message;
+      const code = /^[A-Z][A-Z_]{1,80}$/.test(diagnostic || '') ? diagnostic : 'REQUEST_FAILED';
+      if (['SETTING_REVISION_CONFLICT', 'CORE_WORKSPACE_BUSY'].includes(code)) return send(409, { error:code });
       if (code === 'RATING_REVISION_CONFLICT') {
         if (!services.zoteroSync && error.rating) delete error.rating.zoteroSync;
         return send(409, { error:code, rating:error.rating });
