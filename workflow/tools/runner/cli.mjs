@@ -8,6 +8,7 @@ import { runFixedModeLauncher } from './launcher.mjs';
 import { isSupportedNodeVersion } from '../lib/node_runtime_support.mjs';
 
 const runnerPath = fileURLToPath(new URL('./main.mjs', import.meta.url));
+const loadedRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 const help = `PaperEcho CLI
   check  --mode <desktop|web|local> [--config <file>]
   run    --mode <desktop|web|local> [--config <file>]
@@ -20,6 +21,10 @@ const help = `PaperEcho CLI
   migrate <absolute-backup-path> [--archive-to <absolute-path>|--prepare-to <absolute-path>] [--password-stdin]
   migrate <absolute-backup-path> --activate <selection> --source-root <absolute-path> --confirm-quiescent
   migrate <absolute-backup-path> --rollback <selection> --confirm-quiescent
+  core inspect
+  core select <absolute-workspace>
+  core bind <approved-build> --confirm-quiescent
+  core switch <approved-build> <expected-revision> --confirm-quiescent
   version
 `;
 
@@ -39,11 +44,44 @@ export async function cliMain(argv, { stdout = process.stdout, stderr = process.
     stdout.write(JSON.stringify({ schemaVersion: 1, type: 'version', version: pkg.version }) + '\n');
     return EXIT_CODES.success;
   }
-  if (env.PAPERECHO_WORKSPACE_SELECTION && command !== 'migrate') {
-    if (args.some(arg => /^--(?:user-data-root|config|output-root)(?:=|$)/.test(arg))) return fail('MIGRATION_SELECTION_CONFLICT');
-    const { resolveStartupEnvironment } = await import('../lib/startup_location.mjs');
-    try { env = await resolveStartupEnvironment({ applicationRoot: env.PAPERECHO_APPLICATION_ROOT, env }); }
-    catch (error) { return fail(/^MIGRATION_[A-Z_]+$/.test(error.code) ? error.code : 'MIGRATION_SELECTION_UNAVAILABLE'); }
+  const explicitTarget = args.some(arg => /^--(?:user-data-root|config|output-root)(?:=|$)/.test(arg));
+  if (env.PAPERECHO_WORKSPACE_SELECTION && command !== 'migrate' && explicitTarget) return fail('MIGRATION_SELECTION_CONFLICT');
+  if (command !== 'migrate' && (env.PAPERECHO_WORKSPACE_SELECTION || env.PAPERECHO_LAYOUT === 'installed' && !explicitTarget)) {
+    const { resolveFormalStartupEnvironment } = await import('../lib/startup_location.mjs');
+    try { env = await resolveFormalStartupEnvironment({ applicationRoot: env.PAPERECHO_APPLICATION_ROOT, env }); }
+    catch (error) { return fail(/^(?:MIGRATION|STARTUP|RUNTIME|INSPECTION|CREDENTIAL)_[A-Z_]+$/.test(error.code || error.message) ? error.code || error.message : 'STARTUP_SELECTION_UNAVAILABLE'); }
+  }
+  if (command === 'core') {
+    const { inspectCoreFiles } = await import('../lib/active_core.mjs');
+    try {
+      if (args.length === 1 && args[0] === 'inspect') {
+        stdout.write(JSON.stringify(await inspectCoreFiles(loadedRoot)) + '\n');
+      } else if (args.length === 2 && args[0] === 'select') {
+        const { selectBoundWorkspace } = await import('../lib/core_binding_service.mjs');
+        stdout.write(JSON.stringify(await selectBoundWorkspace({ workspace:args[1], env })) + '\n');
+      } else if (/^[a-f0-9]{64}$/.test(args[1] || '') && args.at(-1) === '--confirm-quiescent'
+        && (args[0] === 'bind' && args.length === 3 || args[0] === 'switch' && args.length === 4 && /^[1-9]\d*$/.test(args[2]))) {
+        const { resolveRuntimePaths } = await import('../lib/runtime_config.mjs');
+        const { bindInitialCore, switchActiveCore } = await import('../lib/core_binding_service.mjs');
+        const paths = resolveRuntimePaths({ applicationRoot:loadedRoot, env });
+        const operation = args[0] === 'switch' ? switchActiveCore : bindInitialCore;
+        stdout.write(JSON.stringify(await operation({ paths, env, loadedRoot, expectedBuild:args[1], revision:Number(args[2]), confirmQuiescent:true })) + '\n');
+      } else return fail('CLI_ARGUMENT_INVALID');
+      return EXIT_CODES.success;
+    } catch (error) { return fail(/^(CORE|STARTUP)_[A-Z_]+$/.test(error.code) ? error.code : 'CORE_SETUP_FAILED'); }
+  }
+  if (env.PAPERECHO_LAYOUT === 'installed' && command !== 'migrate' && !explicitTarget) {
+    try {
+      const { resolveRuntimePaths } = await import('../lib/runtime_config.mjs');
+      const { activeCoreEnvironment } = await import('../lib/active_core.mjs');
+      const active = await activeCoreEnvironment(resolveRuntimePaths({ applicationRoot:loadedRoot, env }), env);
+      if (active.binding && active.binding.resourceRoot !== loadedRoot) {
+        const target = path.join(active.binding.resourceRoot, 'workflow/tools/runner/cli.mjs');
+        const entry = await import(pathToFileURL(target).href);
+        return await entry.cliMain(argv, { stdout, stderr, env:active.env });
+      }
+      env = active.env;
+    } catch (error) { return fail(/^CORE_[A-Z_]+$/.test(error.code) ? error.code : 'CORE_BINDING_UNAVAILABLE'); }
   }
   if (command === 'doctor') {
     const validConfig = args.length === 0 || args.length === 1 && /^--config=.+$/.test(args[0])
@@ -112,16 +150,22 @@ export async function cliMain(argv, { stdout = process.stdout, stderr = process.
       else return fail('CLI_ARGUMENT_INVALID');
     }
     if (stop && !open) return fail('CLI_ARGUMENT_INVALID');
-    const { launchControlCenter, LAUNCH_ERRORS } = await import('../web/launcher.mjs');
+    const { LAUNCH_ERRORS } = await import('../web/launcher.mjs');
     try {
-      const result = await launchControlCenter({ root: runtimeEnv.PAPERECHO_APPLICATION_ROOT,
-        env: runtimeEnv, stop, statusOnly: command === 'status', port, ...(open ? {} : { openBrowser: async () => {} }) });
+      const { resolveRuntimePaths } = await import('../lib/runtime_config.mjs');
+      const { activeCoreEnvironment } = await import('../lib/active_core.mjs');
+      const active = await activeCoreEnvironment(resolveRuntimePaths({ applicationRoot:loadedRoot, env:runtimeEnv }), runtimeEnv);
+      const entry = new URL('../web/launcher.mjs', import.meta.url);
+      const { launchControlCenter } = await import(active.binding
+        ? pathToFileURL(path.join(active.binding.resourceRoot, 'workflow/tools/web/launcher.mjs')).href : entry.href);
+      const result = await launchControlCenter({ root: active.env.PAPERECHO_APPLICATION_ROOT,
+        env: active.env, stop, statusOnly: command === 'status', port, ...(open ? {} : { openBrowser: async () => {} }) });
       stdout.write(JSON.stringify({ schemaVersion: 1, type: 'workbench', ...result }) + '\n');
       return EXIT_CODES.success;
     } catch (error) {
-      const code = Object.hasOwn(LAUNCH_ERRORS, error.message) ? error.message : 'START_FAILED';
+      const code = /^CORE_[A-Z_]+$/.test(error.code) ? error.code : Object.hasOwn(LAUNCH_ERRORS, error.message) ? error.message : 'START_FAILED';
       stderr.write(JSON.stringify({ schemaVersion: 1, type: 'cli-error', code, ...(code === 'BROWSER_FAILED' ? { url: error.workspaceUrl } : {}) }) + '\n');
-      return LAUNCH_ERRORS[code][0];
+      return (LAUNCH_ERRORS[code] || LAUNCH_ERRORS.START_FAILED)[0];
     }
   }
   if (!['check', 'run', 'resume'].includes(command)) return fail('CLI_ARGUMENT_INVALID');

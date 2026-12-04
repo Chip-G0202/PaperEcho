@@ -24,8 +24,8 @@ export async function matchesBrowserWorkbenchOwner(record, env) {
 }
 export async function browserEnvironment({ applicationRoot, env = process.env } = {}) {
   const { root, resources, modules } = locations(applicationRoot, env);
-  const { resolveStartupEnvironment } = await load(modules, 'workflow/tools/lib/startup_location.mjs');
-  const selected = await resolveStartupEnvironment({ applicationRoot: root, env });
+  const { resolveFormalStartupEnvironment } = await load(modules, 'workflow/tools/lib/startup_location.mjs');
+  const selected = await resolveFormalStartupEnvironment({ applicationRoot: root, env });
   const next = { ...selected, PAPERECHO_LAYOUT: selected.PAPERECHO_LAYOUT || 'installed', PAPERECHO_APPLICATION_ROOT: root, PAPERECHO_RESOURCE_ROOT: resources };
   if (next.PAPERECHO_LAYOUT === 'dev') throw new Error('BROWSER_DEV_LAYOUT_FORBIDDEN');
   if (!next.PAPERECHO_DATA_ROOT && !next.PAPERECHO_WORKSPACE_ID) next.PAPERECHO_WORKSPACE_ID = 'default';
@@ -35,36 +35,41 @@ export async function startBrowserWorkbench({ applicationRoot, env = process.env
   const { root, modules } = locations(applicationRoot, env);
   const { isSupportedNodeVersion } = await load(modules, 'workflow/tools/lib/node_runtime_support.mjs');
   if (!isSupportedNodeVersion()) throw new Error('RUNTIME_REQUIRED');
-  const runtimeEnv = await browserEnvironment({ applicationRoot: root, env });
+  let runtimeEnv = await browserEnvironment({ applicationRoot: root, env });
+  const bootstrap = await load(modules, 'workflow/tools/lib/runtime_config.mjs');
+  const { activeCoreEnvironment } = await load(modules, 'workflow/tools/lib/active_core.mjs');
+  const active = await activeCoreEnvironment(bootstrap.resolveRuntimePaths({ applicationRoot:root, env:runtimeEnv }), runtimeEnv);
+  runtimeEnv = active.env;
+  const core = active.binding?.resourceRoot || modules;
+  const application = active.binding?.applicationRoot || root;
   // The existing dotenv module resolves its default path before checking skip.
   // Bind only the selected bootstrap paths during first import, never user secrets.
   const bootstrapKeys = ['PAPERECHO_SKIP_DOTENV','PAPERECHO_LAYOUT','PAPERECHO_APPLICATION_ROOT','PAPERECHO_RESOURCE_ROOT','PAPERECHO_DATA_ROOT','PAPERECHO_CACHE_ROOT','PAPERECHO_WORKSPACE_ID'];
   const previous = new Map(bootstrapKeys.map(key => [key, process.env[key]]));
   for (const key of bootstrapKeys) { if (runtimeEnv[key] === undefined) delete process.env[key]; else process.env[key] = runtimeEnv[key]; }
   process.env.PAPERECHO_SKIP_DOTENV = '1';
-  let runtime, web, dotenv, launcher, owners;
+  let runtime, web, launcher, owners;
   try {
-    [runtime, web, dotenv, launcher, owners] = await Promise.all([
-      load(modules, 'workflow/tools/lib/runtime_config.mjs'), load(modules, 'workflow/tools/web/server.mjs'),
-      load(modules, 'workflow/tools/lib/env_file_bootstrap.mjs'), load(modules, 'workflow/tools/web/launcher.mjs'),
-      load(modules, 'workflow/tools/lib/control_application_services.mjs'),
+    [runtime, web, launcher, owners] = await Promise.all([
+      load(core, 'workflow/tools/lib/runtime_config.mjs'), load(core, 'workflow/tools/web/server.mjs'),
+      load(core, 'workflow/tools/web/launcher.mjs'),
+      load(core, 'workflow/tools/lib/control_application_services.mjs'),
     ]);
   } finally { for (const [key, value] of previous) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
-  const paths = runtime.prepareRuntimePaths(runtime.resolveRuntimePaths({ applicationRoot: root, env: runtimeEnv }), { readOnly: statusOnly });
-  dotenv.loadDotEnv({ env: runtimeEnv });
-  const startup = await web.resolveControlCenterStartup({ root, env: runtimeEnv, readOnly: statusOnly });
-  const instance = web.controlCenterInstance(root, startup.context);
-  const ports = port === 0 ? [0] : launcher.controlCenterPorts(instance, port);
-  const workspace = web.controlCenterWorkspace(root, startup.context);
-  const probe = (url, id) => launcher.inspectControlCenter(url, id, undefined, workspace);
+  const paths = runtime.prepareRuntimePaths(runtime.resolveRuntimePaths({ applicationRoot: application, env: runtimeEnv }), { readOnly: statusOnly });
+  const startup = await web.resolveControlCenterStartup({ root:application, env: runtimeEnv, readOnly: statusOnly });
+  const instance = web.controlCenterInstance(application, startup.context);
+  const ports = port === 0 ? [] : launcher.controlCenterPorts(instance, port);
+  const build = await web.controlCenterBuild();
+  const discover = (wait = true) => launcher.discoverWorkspaceControlCenter(startup, ports, { wait, build });
   if (statusOnly) {
-    const found = await launcher.discoverControlCenter(ports, instance, probe, { wait: false });
+    const found = await discover(false);
     return found?.status === 'same' ? { status: 'ready', url: found.url }
       : { status: found?.status === 'changed' ? 'restart_required' : found?.status === 'starting' ? 'starting' : 'not_running' };
   }
   let running;
-  for (let attempt = 0; attempt < ports.length; attempt++) {
-    const selected = port === 0 ? { port: 0, status: 'vacant' } : await launcher.discoverControlCenter(ports, instance, probe);
+  for (let attempt = 0; attempt < Math.max(2, ports.length); attempt++) {
+    const selected = await discover() || (port === 0 ? { port: 0, status: 'vacant' } : null);
     if (!selected) throw new Error('PORT_OCCUPIED');
     if (selected.status === 'changed') throw new Error('WORKBENCH_RESTART_REQUIRED');
     if (selected.status === 'same') { running = { url: selected.url, owned: false, close: async () => {} }; break; }
@@ -75,13 +80,11 @@ export async function startBrowserWorkbench({ applicationRoot, env = process.env
     services.automation = { status: () => automation.status(), reconcile: () => automation.status() };
     try {
       const server = await web.startControlCenter({ ...startup, services, host: '127.0.0.1', port: selected.port, allowShutdown: false });
-      running = { ...server, owned: true, close: async () => {
-        server.server.closeAllConnections(); await new Promise(resolve => server.server.close(resolve));
-      } }; break;
-    } catch (error) { if (error.code !== 'EADDRINUSE' || port === 0) throw error; }
+      running = { ...server, owned: true }; break;
+    } catch (error) { if (error.code !== 'EADDRINUSE' && error.message !== 'WORKBENCH_ALREADY_RUNNING') throw error; }
   }
   if (!running) throw new Error('PORT_OCCUPIED');
-  try { await launcher.waitUntilReady(() => launcher.probeControlCenter(running.url, instance)); }
+  try { await launcher.waitUntilReady(() => launcher.inspectControlCenter(running.url, instance, undefined, web.controlCenterWorkspace(application, startup.context), build).then(status => status === 'same')); }
   catch (error) { await running.close(); throw error; }
   let browserOpened = false;
   if (openBrowser) {
@@ -115,7 +118,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     if (statusOnly) console.log(JSON.stringify({ status: 'unavailable', error: /^[A-Z][A-Z0-9_]{1,80}$/.test(diagnostic || '') ? diagnostic : 'START_FAILED' }));
     else {
       if (/^[A-Z][A-Z0-9_]{1,80}$/.test(diagnostic || '')) console.error(`错误代码：${diagnostic}`);
-      const messages = { WORKBENCH_RESTART_REQUIRED: '此工作区的配置已改变，请从原入口停止现有服务后重开。',
+      const messages = { WORKBENCH_RESTART_REQUIRED: '此工作区的配置或构建不同，请从原入口停止现有服务后重开。',
         PORT_OCCUPIED: '候选端口被无法确认的程序占用，请检查端口占用后重试。',
         MIGRATION_CANONICAL_CONFIG_REQUIRED: '此工作区使用旧版配置，请参照升级文档从备份迁移。',
         MIGRATION_FEEDBACK_ADMISSIONS_REQUIRED: '请使用原加密备份重新执行 migrate --activate，再打开工作台。' };

@@ -45,7 +45,7 @@ export async function startShell({ root, show = true } = {}) {
       await runtimeLog?.write('GUI_EXIT', { subsystem: 'gui' });
       if (relaunch) {
         // Drop only internally derived bootstrap overrides after old-owner logging ends.
-        for (const key of ['PAPERECHO_LAYOUT', 'PAPERECHO_DATA_ROOT', 'PAPERECHO_WORKSPACE_ID', 'PAPERECHO_CACHE_ROOT']) {
+        for (const key of ['PAPERECHO_LAYOUT', 'PAPERECHO_DATA_ROOT', 'PAPERECHO_WORKSPACE_ID', 'PAPERECHO_CACHE_ROOT', 'PAPERECHO_APPLICATION_ROOT', 'PAPERECHO_RESOURCE_ROOT']) {
           if (startupEnv[key] === undefined) delete process.env[key]; else process.env[key] = startupEnv[key];
         }
         try { app.relaunch({ args: process.argv.slice(1) }); }
@@ -81,7 +81,7 @@ export async function startShell({ root, show = true } = {}) {
     return loginStartup(app, action === 'set' ? { enabled } : {});
   });
   ipcMain.handle('first-run-directory', async (event, action) => {
-    if (!app.isPackaged || process.platform !== 'win32' || !lease?.owned || !trustedFirstRunFrame(event, window.webContents, origin) || !['status', 'choose'].includes(action)) return { available: false, error: 'STARTUP_SELECTION_UNAVAILABLE' };
+    if (!app.isPackaged || !['darwin', 'win32'].includes(process.platform) || !lease?.owned || !trustedFirstRunFrame(event, window.webContents, origin) || !['status', 'choose'].includes(action)) return { available: false, error: 'STARTUP_SELECTION_UNAVAILABLE' };
     if (selectingDirectory) return { available: false, error: 'STARTUP_SELECTION_BUSY' };
     try {
       const owner = await import(pathToFileURL(path.join(process.resourcesPath, 'core/workflow/tools/lib/startup_location.mjs')).href);
@@ -90,8 +90,8 @@ export async function startShell({ root, show = true } = {}) {
       if (action === 'status') return { available: true };
       selectingDirectory = true;
       return await selectFirstRunDirectory({ paths: packagedPaths, env: startupEnv, owner,
-        choose: () => dialog.showOpenDialog(window, { title: '选择空白数据目录', properties: ['openDirectory', 'dontAddToRecent'] }),
-        confirm: async target => (await dialog.showMessageBox(window, { type: 'question', title: '确认数据目录', message: '保存位置并重新启动 PaperEcho？', detail: `新目录：${target}\n仅用于首次空白配置，不会迁移或删除旧目录。重新启动后才能继续配置。`, buttons: ['取消', '保存并重新启动'], defaultId: 0, cancelId: 0 })).response === 1,
+        choose: () => dialog.showOpenDialog(window, { title: '选择数据目录', properties: ['openDirectory', 'dontAddToRecent'] }),
+        confirm: async target => (await dialog.showMessageBox(window, { type: 'question', title: '确认数据目录', message: '保存位置并重新启动 PaperEcho？', detail: `新目录：${target}\n请选择空白目录或已确认核心的工作区。保存后将重启。`, buttons: ['取消', '保存并重新启动'], defaultId: 0, cancelId: 0 })).response === 1,
         restart: async () => { await lease.close(); lease = null; relaunch = true; setImmediate(() => app.quit()); },
       });
     } catch (error) {

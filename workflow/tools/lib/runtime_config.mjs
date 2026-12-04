@@ -123,6 +123,8 @@ function assertNoLinkedAncestors(value, fsApi) {
     if (path.dirname(current) === current) break;
   }
 }
+// This lease follows the workspace even when an entry point overrides its cache.
+export const workbenchLeaseRoot = dataRoot => path.resolve(dataRoot, '.cache', 'workbench');
 export function assertRuntimeDataPath(paths, value, { cache = false, fsApi = fs } = {}) {
   if (paths.layout === 'dev') return value;
   if (!path.isAbsolute(value)) pathFailure('RUNTIME_DATA_PATH_ABSOLUTE_REQUIRED');

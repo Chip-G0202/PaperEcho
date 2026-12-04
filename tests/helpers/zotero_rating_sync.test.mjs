@@ -60,6 +60,17 @@ async function fixture(t) {
   return f;
 }
 
+test('a superseded core leaves durable Zotero intents pending without external calls', async t => {
+  const f = await fixture(t);
+  await f.submit('A');
+  f.sync.authorize = async () => { throw new Error('CORE_ENTRY_MISMATCH'); };
+  f.sync.backendFactory = () => assert.fail('superseded core must never open Zotero');
+  f.sync.request();
+  await f.drain();
+  assert.equal((await f.latest()).zotero_sync.status,'pending');
+  assert.equal(f.calls.length,0);
+});
+
 test('Zotero status receipts share one feedback snapshot and never expose bindings', async t => {
   const f = await fixture(t);
   const first = await f.submit('A');

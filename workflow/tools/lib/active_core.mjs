@@ -1,0 +1,125 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { readBoundedBytes } from './atomic_json.mjs';
+import { secureCredentialFile } from './credential_file_security.mjs';
+import { startupLocationFile } from './startup_location.mjs';
+
+const error = code => Object.assign(new Error(code), { code });
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const hex = /^[0-9a-f]{64}$/;
+const protocol = 1;
+const schema = 6;
+const coreEntries = [
+  'package.json', 'workflow/tools/lib/active_core.mjs', 'workflow/tools/runner/cli.mjs', 'workflow/tools/runner/main.mjs',
+  'workflow/tools/web/server.mjs', 'workflow/tools/web/static/index.html', 'workflow/tools/web/static/app.js',
+  'workflow/tools/web/static/styles.css', 'workflow/tools/web/static/paperecho-mark.svg',
+  'workflow/tools/lib/ai_capabilities.cjs', 'config/paperecho.config.example.json',
+];
+const stateOwners = new Set([
+  'workflow/tools/lib/application_config.mjs',
+  'workflow/tools/lib/control_feedback_service.mjs',
+  'workflow/tools/lib/control_review_query_service.mjs',
+  'workflow/tools/lib/rating_feedback_evidence.mjs',
+  'workflow/tools/lib/zotero_rating_sync.mjs',
+  'workflow/tools/local/local_repository.mjs',
+  'workflow/tools/recovery/operation_ledger.mjs',
+  'workflow/tools/recovery/run_recovery.mjs',
+  'workflow/tools/runner/config_loader.mjs',
+  'workflow/tools/stage1/rating_feedback_learning.mjs',
+  'workflow/tools/stage1/source_state.mjs',
+]);
+const optionalResources = ['package-lock.json', 'build-identity.json', 'config/prompt-title-translation.md', 'config/prompt-preference-learning.md'];
+const within = (root, file) => {
+  const relative = path.relative(root, file);
+  return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep));
+};
+
+async function safeDirectory(directory) {
+  if (!path.isAbsolute(directory) || path.resolve(directory) !== directory) throw error('CORE_PATH_INVALID');
+  const st = await fs.lstat(directory);
+  if (!st.isDirectory() || await fs.realpath(directory) !== directory) throw error('CORE_PATH_UNSAFE');
+  return st;
+}
+
+// Validate bytes with the caller's trusted code before loading a candidate module.
+export async function inspectCoreFiles(resourceRoot) {
+  await safeDirectory(resourceRoot);
+  const files = new Set([...coreEntries, ...optionalResources, ...stateOwners]);
+  async function walk(directory) {
+    for (const entry of await fs.readdir(path.join(resourceRoot, directory), { withFileTypes: true })) {
+      const file = directory + '/' + entry.name;
+      if (entry.isSymbolicLink()) throw error('CORE_PATH_UNSAFE');
+      if (entry.isDirectory()) await walk(file);
+      else if (/\.(mjs|cjs|js|py|ps1)$/.test(entry.name)) files.add(file);
+      if (files.size > 4000) throw error('CORE_INSPECTION_LIMIT');
+    }
+  }
+  await walk('workflow/tools');
+  const hash = createHash('sha256');
+  const contract = createHash('sha256');
+  let metadata, totalBytes = 0;
+  for (const file of [...files].sort()) {
+    const bytes = await readBoundedBytes(resourceRoot, path.join(resourceRoot, file), { maxBytes: 4 * 1024 * 1024 });
+    if (bytes === null) {
+      if (optionalResources.includes(file)) continue;
+      throw error('CORE_RESOURCE_MISSING');
+    }
+    totalBytes += bytes.length;
+    if (totalBytes > 32 * 1024 * 1024) throw error('CORE_INSPECTION_LIMIT');
+    if (file === 'package.json') metadata = JSON.parse(bytes.toString('utf8'));
+    const key = JSON.stringify([file, bytes.length]);
+    hash.update(key).update(bytes);
+    if (stateOwners.has(file)) contract.update(key).update(bytes);
+  }
+  if (!['paperecho', 'paperecho-core'].includes(metadata?.name)) throw error('CORE_PRODUCT_UNRECOGNIZED');
+  return Object.freeze({ build: hash.digest('hex'), kind: metadata.name === 'paperecho-core' ? 'installed' : 'source',
+    dataSchema: schema, dataContract:contract.digest('hex'), protocol });
+}
+
+export function activeCoreRecordPath(workspace, env) {
+  return path.join(path.dirname(startupLocationFile(env)), 'cores', digest(path.resolve(workspace).normalize('NFC').toLowerCase()) + '.json');
+}
+
+export const coreTransitionPath = record => record + '.pending';
+
+export async function readActiveCore(workspace, env, { verifyFiles = true, allowTransition = false } = {}) {
+  const recordPath = activeCoreRecordPath(workspace, env);
+  if (!allowTransition && await readBoundedBytes(path.dirname(recordPath), coreTransitionPath(recordPath), { maxBytes:4096 })) {
+    throw error('CORE_RECOVERY_REQUIRED');
+  }
+  const bytes = await readBoundedBytes(path.dirname(recordPath), recordPath, { maxBytes: 8192 });
+  if (!bytes) return null;
+  await secureCredentialFile(recordPath, { checkOnly: true });
+  let record;
+  try { record = JSON.parse(bytes.toString('utf8')); } catch { throw error('CORE_BINDING_INVALID'); }
+  if (record?.schemaVersion !== 1 || !Number.isSafeInteger(record.revision) || record.revision < 1
+    || record.workspace !== workspace || typeof record.workspaceIdentity !== 'string'
+    || typeof record.applicationRoot !== 'string' || typeof record.resourceRoot !== 'string'
+    || !hex.test(record.build || '') || !['installed', 'source'].includes(record.kind)
+    || record.dataSchema !== schema || record.protocol !== protocol || !hex.test(record.dataContract || '')) throw error('CORE_BINDING_INVALID');
+  const data = await safeDirectory(workspace);
+  if (record.workspaceIdentity !== `${data.dev}:${data.ino}`) throw error('CORE_WORKSPACE_REPLACED');
+  if (within(workspace, record.applicationRoot) || within(record.applicationRoot, workspace)
+    || !within(record.applicationRoot, record.resourceRoot)) throw error('CORE_WORKSPACE_OVERLAP');
+  if (record.kind === 'source' && record.applicationRoot !== record.resourceRoot) throw error('CORE_BINDING_INVALID');
+  if (verifyFiles) {
+    await safeDirectory(record.applicationRoot);
+    const actual = await inspectCoreFiles(record.resourceRoot);
+    if (record.build !== actual.build || record.kind !== actual.kind || record.dataContract !== actual.dataContract) throw error('CORE_BUILD_CHANGED');
+  }
+  return Object.freeze(record);
+}
+
+export async function activeCoreEnvironment(paths, env) {
+  if (paths.layout !== 'installed' || !['darwin', 'win32'].includes(process.platform)) return { env, binding:null };
+  const binding = await readActiveCore(paths.userDataRoot, env);
+  return binding ? { binding, env: { ...env, PAPERECHO_DATA_ROOT: paths.userDataRoot,
+    PAPERECHO_APPLICATION_ROOT: binding.applicationRoot, PAPERECHO_RESOURCE_ROOT: binding.resourceRoot } } : { env, binding:null };
+}
+
+export async function assertActiveCore(paths, env, loadedRoot) {
+  if (paths.layout !== 'installed' || !['darwin', 'win32'].includes(process.platform)) return;
+  const binding = await readActiveCore(paths.userDataRoot, env);
+  if (binding && binding.resourceRoot !== path.resolve(loadedRoot)) throw error('CORE_ENTRY_MISMATCH');
+}

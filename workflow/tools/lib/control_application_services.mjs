@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url';
+import { assertActiveCore } from './active_core.mjs';
 import { inspectStartupRecovery } from '../recovery/run_recovery.mjs';
 import { activeMigrationWorkspace } from '../recovery/workspace_migration_selection.mjs';
 import { ZoteroRatingSync, createRatingBackend } from './zotero_rating_sync.mjs';
@@ -40,6 +42,7 @@ export function createControlServices({ root, reviewRoot, env = process.env, llm
   const zoteroSync = ['desktop','web'].includes(context.mode) && !['radar', 'daily_radar'].includes(env.PAPERECHO_RUN_PROFILE)
     ? new ZoteroRatingSync({ reviewRoot, backend:context.mode === 'desktop' ? 'cli' : 'web_api',
       recoveryBlocked,
+      authorize: () => assertActiveCore(context, env, fileURLToPath(new URL('../../../', import.meta.url))),
       libraryId:context.mode === 'web' ? `user:${env.ZOTERO_USER_ID || ''}` : undefined,
       backendFactory: async kind => {
       if (kind !== { desktop:'cli', web:'web_api' }[context.mode]) throw new Error('ZOTERO_LIBRARY_UNVERIFIED');

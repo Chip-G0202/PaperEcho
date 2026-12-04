@@ -50,10 +50,11 @@ export function startupDiagnostic(error, stage) {
     : /TIMEOUT|TIMEDOUT/.test(code) ? 'TIMEOUT'
     : stage === 'page' ? 'CONNECTION' : 'SERVICE';
   const detail = /^[A-Z][A-Z_0-9]{1,80}$/.test(code) ? code : 'UNCLASSIFIED';
-  const migrationHints = { MIGRATION_CANONICAL_CONFIG_REQUIRED: '此工作区使用旧版配置，请参照升级文档从备份迁移。',
+  const startupHints = { WORKBENCH_RESTART_REQUIRED: '此工作区已由其他配置或构建启动。请从原入口停止服务，再打开对应版本。',
+    WORKBENCH_BRIDGE_INCOMPATIBLE: '此桌面外壳与核心接口版本不兼容。请使用对应版本的桌面应用或网页工作台。', MIGRATION_CANONICAL_CONFIG_REQUIRED: '此工作区使用旧版配置，请参照升级文档从备份迁移。',
     MIGRATION_FEEDBACK_ADMISSIONS_REQUIRED: '请使用原加密备份重新执行 migrate --activate，再打开工作台。' };
   const descriptions = { PERMISSION: '权限检查失败', RESOURCE: '程序资源缺失', TIMEOUT: '本地服务响应超时', CONNECTION: '页面连接失败', SERVICE: '本地服务启动失败' };
-  return { kind, detail, page: 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'"><title>PaperEcho</title><p>PaperEcho 无法连接本地工作空间。</p><p>${descriptions[kind]}（${kind}/${detail}）。${migrationHints[detail] || '请保留此错误代码，关闭窗口后检查配置或反馈问题。'}</p>`) };
+  return { kind, detail, page: 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'"><title>PaperEcho</title><p>PaperEcho 无法连接本地工作空间。</p><p>${descriptions[kind]}（${kind}/${detail}）。${startupHints[detail] || '请保留此错误代码，关闭窗口后检查配置或反馈问题。'}</p>`) };
 }
 export function allowedDocument(value, origin) {
   try { const u = new URL(value); return u.origin === origin && u.pathname === '/' && !u.search && !u.username && !u.password; } catch { return false; }
@@ -89,8 +90,8 @@ export async function acquireServer(root, { port = 8765, env } = {}) {
   // Never bootstrap the development .env or inherit provider credentials in this sandbox-only PoC.
   if (!env) process.env.PAPERECHO_SKIP_DOTENV = '1';
   const moduleRoot = env ? env.PAPERECHO_RESOURCE_ROOT : repo;
-  const { resolveControlCenterStartup, controlCenterInstance, controlCenterWorkspace, startControlCenter } = await import(pathToFileURL(path.join(moduleRoot, 'workflow/tools/web/server.mjs')).href);
-  const { controlCenterPorts, discoverControlCenter, inspectControlCenter } = await import(pathToFileURL(path.join(moduleRoot, 'workflow/tools/web/launcher.mjs')).href);
+  const { resolveControlCenterStartup, controlCenterInstance, controlCenterBuild, startControlCenter } = await import(pathToFileURL(path.join(moduleRoot, 'workflow/tools/web/server.mjs')).href);
+  const { controlCenterPorts, discoverWorkspaceControlCenter } = await import(pathToFileURL(path.join(moduleRoot, 'workflow/tools/web/launcher.mjs')).href);
   if (env) {
     const { copyEnvironment } = await import(pathToFileURL(path.join(moduleRoot, 'workflow/tools/lib/credential_registry.mjs')).href);
     env = copyEnvironment(env, { ELECTRON_RUN_AS_NODE: '1' });
@@ -101,9 +102,10 @@ export async function acquireServer(root, { port = 8765, env } = {}) {
   }
   const instance = controlCenterInstance(root, startup.context);
   const ports = controlCenterPorts(instance, port);
+  const build = await controlCenterBuild();
+  if (build.bridgeProtocol !== 1) throw new Error('WORKBENCH_BRIDGE_INCOMPATIBLE');
   for (let attempt = 0; attempt < ports.length; attempt++) {
-    const selected = await discoverControlCenter(ports, instance,
-      (url, id) => inspectControlCenter(url, id, undefined, controlCenterWorkspace(root, startup.context)));
+    const selected = await discoverWorkspaceControlCenter(startup, ports, { build });
     if (selected?.status === 'changed') throw new Error('WORKBENCH_RESTART_REQUIRED');
     if (!selected) throw new Error('PORT_OCCUPIED');
     if (selected.status === 'same') {
@@ -115,11 +117,8 @@ export async function acquireServer(root, { port = 8765, env } = {}) {
     }
     try {
       const running = await startControlCenter({ ...startup, port: selected.port, allowShutdown: false });
-      return { ...running, owned: true, context: startup.context, close: async () => {
-        running.server.closeAllConnections();
-        await new Promise(resolve => running.server.close(resolve));
-      } };
-    } catch (error) { if (error.code !== 'EADDRINUSE') throw error; }
+      return { ...running, owned: true, context: startup.context };
+    } catch (error) { if (error.code !== 'EADDRINUSE' && error.message !== 'WORKBENCH_ALREADY_RUNNING') throw error; }
   }
   throw new Error('PORT_OCCUPIED');
 }

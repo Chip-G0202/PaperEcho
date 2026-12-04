@@ -63,8 +63,8 @@ export async function recoverRatingBindings(reviewRoot, summary) {
 }
 
 export class ZoteroRatingSync {
-  constructor({ reviewRoot, backendFactory, backend, libraryId, recoveryBlocked, defer = (fn, ms) => setTimeout(fn, ms).unref() }) {
-    Object.assign(this, { reviewRoot, backendFactory, backend, libraryId, recoveryBlocked, defer });
+  constructor({ reviewRoot, backendFactory, backend, libraryId, recoveryBlocked, authorize, defer = (fn, ms) => setTimeout(fn, ms).unref() }) {
+    Object.assign(this, { reviewRoot, backendFactory, backend, libraryId, recoveryBlocked, authorize, defer });
   }
 
   async current() { return currentPaperFeedback(await readCanonicalFeedback(this.reviewRoot)); }
@@ -195,6 +195,7 @@ export class ZoteroRatingSync {
       try {
         if (!(await this.current()).some(row => runnable.has(row.zotero_sync?.status))) return;
         await withZoteroRatingMutation(this.reviewRoot, async () => {
+          await this.authorize?.();
           for (let round = 0; round < 8; round++) {
             const entry = (await this.current()).find(row => runnable.has(row.zotero_sync?.status));
             if (!entry || await this.recoveryBlocked?.()) return;

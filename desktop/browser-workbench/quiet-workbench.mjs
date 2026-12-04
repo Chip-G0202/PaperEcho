@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
-const codes = { PORT_OCCUPIED: '启动端口被无法确认的程序占用，请关闭冲突程序后重试。', BROWSER_FAILED: '服务已启动，但无法打开默认浏览器。请检查默认浏览器设置。', WORKBENCH_RESTART_REQUIRED: '此工作区配置已改变，请使用停止入口关闭现有服务后再打开。', WORKBENCH_NOT_OWNED: '没有找到由此入口启动的后台；不会关闭桌面应用或其他服务。' };
+const codes = { PORT_OCCUPIED: '启动端口被无法确认的程序占用，请关闭冲突程序后重试。', BROWSER_FAILED: '服务已启动，但无法打开默认浏览器。请检查默认浏览器设置。', WORKBENCH_RESTART_REQUIRED: '运行中的工作台使用其他配置或构建，请使用停止入口关闭现有服务后再打开。', WORKBENCH_NOT_OWNED: '没有找到由此入口启动的后台；不会关闭桌面应用或其他服务。' };
 export function safeError(error) {
   const value = error?.code || error?.message || '';
   return ['PORT_OCCUPIED','BROWSER_FAILED','WORKBENCH_NOT_OWNED','WORKBENCH_RESTART_REQUIRED'].includes(value) ? value : 'WORKBENCH_START_FAILED';

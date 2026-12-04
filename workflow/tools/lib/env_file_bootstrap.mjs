@@ -11,8 +11,9 @@ export function resolveDotEnvPath({ env = process.env } = {}) {
   return assertRuntimeDataPath(paths, paths.secretPath);
 }
 
-export function loadDotEnv({ env = process.env, envPath = resolveDotEnvPath({ env }) } = {}) {
+export function loadDotEnv({ env = process.env, envPath } = {}) {
   if (env.PAPERECHO_SKIP_DOTENV === '1') return env;
+  envPath ||= resolveDotEnvPath({ env });
   const paths = resolveRuntimePaths({ env });
   assertRuntimeDataPath(paths, path.resolve(envPath));
   if (!fs.existsSync(envPath)) return;
@@ -46,4 +47,6 @@ export function environmentForControlChild(env) {
   return child;
 }
 
-if (!process.argv.some(x => ['--upgrade-preflight', '--upgrade-dry-run', '--upgrade-execute', '--upgrade-recover', '--upgrade-rollback', '--schedule-preflight', '--schedule-dry-run', '--backup', '--verify-backup', '--restore-backup', '--restore-existing', '--restore-preflight', '--restore-recover', '--restore-rollback'].includes(x))) loadDotEnv();
+// Installed commands resolve their saved location before loading any secrets.
+const awaitingInstalledLocation = process.env.PAPERECHO_LAYOUT === 'installed' && !process.env.PAPERECHO_DATA_ROOT && !process.env.PAPERECHO_WORKSPACE_ID;
+if (!awaitingInstalledLocation && !process.argv.some(x => ['--upgrade-preflight', '--upgrade-dry-run', '--upgrade-execute', '--upgrade-recover', '--upgrade-rollback', '--schedule-preflight', '--schedule-dry-run', '--backup', '--verify-backup', '--restore-backup', '--restore-existing', '--restore-preflight', '--restore-recover', '--restore-rollback'].includes(x))) loadDotEnv();

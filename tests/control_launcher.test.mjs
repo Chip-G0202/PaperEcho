@@ -4,8 +4,10 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { restoreTargetKey, restoreTransactionRoot } from '../workflow/tools/recovery/restore_transaction_status.mjs';
 import { fileURLToPath } from 'node:url';
-import { startControlCenter, resolveControlCenterStartup, controlCenterInstance, CONTROL_CENTER_HOST, CONTROL_CENTER_PORT } from '../workflow/tools/web/server.mjs';
+import { startControlCenter, resolveControlCenterStartup, controlCenterInstance, controlCenterWorkspace, controlCenterBuild, CONTROL_CENTER_HOST, CONTROL_CENTER_PORT } from '../workflow/tools/web/server.mjs';
 import { launchControlCenter, probeControlCenter, inspectControlCenter, controlCenterPorts, discoverControlCenter, waitUntilReady, browserInvocation, requestLocal, LAUNCH_ERRORS } from '../workflow/tools/web/launcher.mjs';
 const repo = fileURLToPath(new URL('../', import.meta.url));
 async function fixture(t) {
@@ -40,6 +42,58 @@ test('already-running same instance opens once without spawn; another workspace 
   assert.equal(result.status, 'reused'); assert.equal(opened, 1);
   assert.equal(await inspectControlCenter(app.url, controlCenterInstance(`${root}-other`)), 'other');
 });
+test('a workbench admits one HTTP owner across ports and verifies the build before reuse', async t => {
+  const root = await fixture(t);
+  const results = await Promise.allSettled([0, 0].map(port =>
+    startControlCenter({ root, port, services: mockServices })));
+  const started = results.filter(result => result.status === 'fulfilled');
+  try {
+    assert.equal(started.length, 1);
+    assert.match(results.find(result => result.status === 'rejected').reason.message, /WORKBENCH_ALREADY_RUNNING/);
+    const [owner] = started.map(result => result.value);
+    const build = await controlCenterBuild();
+    const startup = { root, context: {} };
+    const instance = controlCenterInstance(root);
+    const workspace = controlCenterWorkspace(root);
+    const expectedPort = owner.server.address().port === 8765 ? 8766 : 8765;
+    const reused = await launchControlCenter({ root, port: expectedPort, resolveStartup: async () => startup,
+      statusOnly: true, spawnImpl: () => assert.fail('duplicate child') });
+    assert.deepEqual(reused, { status: 'ready', url: owner.url });
+    assert.equal(await inspectControlCenter(owner.url, instance, undefined, workspace, build), 'same');
+    for (const key of Object.keys(build)) {
+      assert.equal(await inspectControlCenter(owner.url, instance, undefined, workspace, { ...build, [key]: 'different' }), 'changed');
+    }
+    const { status, json } = await requestLocal(owner.url + '/api/session',
+      { headers: { 'X-PaperEcho-Resource-Build': '0'.repeat(64) } });
+    assert.equal(status, 409);
+    assert.equal(json.error, 'WORKBENCH_RESOURCE_CHANGED');
+  } finally {
+    await Promise.all(started.map(result => result.value.close()));
+  }
+  const fresh = await startControlCenter({ root, port: 0, services: mockServices });
+  await fresh.close();
+});
+
+test('restore recovery can open the workbench while the protected workspace remains read-only', async t => {
+  const base = await fixture(t), root = path.join(base,'protected');
+  const transaction = restoreTransactionRoot(root);
+  await fs.mkdir(root);
+  await fs.mkdir(transaction);
+  await fs.writeFile(path.join(transaction,'status.json'), JSON.stringify({
+    owner:'paperecho-restore', schemaVersion:1, state:'PREPARED', operationId:randomUUID(),
+    targetKey:restoreTargetKey(root),
+  }));
+  const app = await startControlCenter({ root, port:0, services:mockServices });
+  try {
+    assert.equal((await requestLocal(app.url+'/api/ready')).status,200);
+    assert.deepEqual(await fs.readdir(root),[]);
+    assert.deepEqual(await launchControlCenter({root,statusOnly:true,resolveStartup:async()=>({root,context:{}})}),
+      {status:'ready',url:app.url});
+    await assert.rejects(startControlCenter({root,port:0,services:mockServices}),/WORKBENCH_ALREADY_RUNNING/);
+  } finally { await app.close(); }
+  assert.deepEqual(await fs.readdir(root),[]);
+});
+
 test('startup opens browser only after readiness and spawns a detached shell-free shared bootstrap', async () => {
   const events = []; let attempts = 0; const child = new EventEmitter(); child.unref = () => events.push('unref');
   await launchControlCenter({ root: repo, argv: ['--mode', 'local'], resolveStartup: async () => ({ root: repo, context: {} }), probe: async () => events.includes('spawn') && ++attempts >= 3 ? 'same' : 'vacant',

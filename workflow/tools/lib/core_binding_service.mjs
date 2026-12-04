@@ -1,0 +1,229 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { pathToFileURL } from 'node:url';
+import { acquireCoreAdmission } from './core_maintenance.mjs';
+import { withAtomicJsonLock, writeAtomicJson, readBoundedBytes, readBoundedJson } from './atomic_json.mjs';
+import { secureCredentialFile } from './credential_file_security.mjs';
+import { resolveApplicationRuntimeContext, workbenchLeaseRoot, assertRuntimeDataPath } from './runtime_config.mjs';
+import { acquireWorkflowLease, releaseRunLease } from '../recovery/operation_ledger.mjs';
+import { inspectRestoreTransaction } from '../recovery/restore_transaction_status.mjs';
+import { startupLocationFile } from './startup_location.mjs';
+import { activeCoreRecordPath, coreTransitionPath, inspectCoreFiles, readActiveCore } from './active_core.mjs';
+
+const fail = code => Object.assign(new Error(code), { code });
+const execute = promisify(execFile);
+const bindingLock = {
+  metadata:{ hostname:os.hostname() },
+  async canBreakStaleLock(file) {
+    try {
+      const bytes = await readBoundedBytes(path.dirname(file), file, { maxBytes:1024 });
+      const owner = JSON.parse(bytes.toString('utf8'));
+      if (owner.hostname !== os.hostname() || !Number.isSafeInteger(owner.pid) || owner.pid <= 1) return false;
+      try { process.kill(owner.pid, 0); } catch (error) { return error.code === 'ESRCH'; }
+    } catch { return false; }
+    return false;
+  },
+};
+
+// The probe gets a fresh local workspace, no provider configuration, and no
+// write permission outside its own directory. No candidate business run is started.
+async function probeCandidate(paths, env) {
+  assertRuntimeDataPath(paths, paths.cacheRoot, { cache:true });
+  await fs.mkdir(paths.cacheRoot, { recursive:true });
+  const temporary = await fs.mkdtemp(path.join(paths.cacheRoot, 'core-probe-'));
+  try {
+    const probeWorkspace = path.join(temporary, 'workspace');
+    await fs.mkdir(probeWorkspace);
+    const entry = pathToFileURL(path.join(paths.resourceRoot,'workflow/tools/web/server.mjs')).href;
+    const script = `
+      import assert from 'node:assert/strict';
+      import { startControlCenter, controlCenterBuild } from ${JSON.stringify(entry)};
+      const root = process.argv[1];
+      const app = await startControlCenter({ root, port:0, services:{ secrets:{ redact:text=>text } } });
+      try {
+        const ready = await fetch(app.url+'/api/ready');
+        assert.equal(ready.status,200);
+        const identity = await ready.json();
+        const expected = await controlCenterBuild();
+        assert.equal(identity.ready,true);
+        for (const key of Object.keys(expected)) assert.equal(identity[key],expected[key]);
+        assert.match(identity.coreBuild,/^[a-f0-9]{64}$/);
+        assert.equal(identity.bridgeProtocol,1);
+        const assets = await fetch(app.url+'/app.js');
+        assert.equal(assets.status,200);
+        assert.ok((await assets.text()).includes(identity.coreBuild));
+      } finally { await app.close(); }
+    `;
+    const clean = { HOME:temporary, USERPROFILE:temporary, LOCALAPPDATA:temporary, APPDATA:temporary,
+      TMPDIR:temporary, TEMP:temporary, TMP:temporary, PAPERECHO_SKIP_DOTENV:'1' };
+    if (process.versions.electron && env.ELECTRON_RUN_AS_NODE === '1') clean.ELECTRON_RUN_AS_NODE = '1';
+    // The probe uses the real durable lease (including fsync). Node's
+    // permission model disallows fsync, so use the platform isolation owner.
+    if (process.platform !== 'darwin') throw fail('CORE_CANDIDATE_PROBE_UNAVAILABLE');
+    const quote = JSON.stringify;
+    const policy = `(version 1)(allow default)(deny network*)
+      (allow network-bind (local ip "localhost:*"))
+      (allow network-inbound (local ip "localhost:*"))
+      (allow network-outbound (remote ip "localhost:*"))
+      (deny file-write*)(allow file-write* (subpath ${quote(temporary)}) (literal "/dev/null"))
+      (deny file-read-data (subpath ${quote(os.homedir())}) (subpath ${quote(paths.userDataRoot)}))
+      (allow file-read-data (subpath ${quote(temporary)})
+        (subpath ${quote(paths.resourceRoot)}) (subpath "/System") (subpath "/usr/lib")
+        (subpath "/Library/Apple") (subpath ${quote(path.dirname(process.execPath))})
+        (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))`;
+    try {
+      await execute('/usr/bin/sandbox-exec', ['-p', policy, process.execPath, '--input-type=module', '-e', script, probeWorkspace],
+        { env:clean, cwd:temporary, timeout:10000, maxBuffer:32768, windowsHide:true });
+    } catch { throw fail('CORE_CANDIDATE_NOT_READY'); }
+  } finally { await fs.rm(temporary, { recursive:true, force:true }); }
+}
+
+
+const receipt = binding => binding ? { revision:binding.revision, build:binding.build } : null;
+const sameReceipt = (actual, expected) => actual === null && expected === null
+  || Boolean(actual && expected && actual.revision === expected.revision && actual.build === expected.build);
+
+async function reconcileCoreTransition(workspace, env, record) {
+  const marker = coreTransitionPath(record);
+  const state = await readBoundedJson(path.dirname(marker), marker, { maxBytes:4096 });
+  if (!state) return;
+  await secureCredentialFile(marker, { checkOnly:true });
+  const actual = receipt(await readActiveCore(workspace, env, { verifyFiles:false, allowTransition:true }));
+  const valid = value => Number.isSafeInteger(value?.revision) && value.revision > 0 && /^[a-f0-9]{64}$/.test(value.build || '');
+  if (state.schemaVersion !== 1 || !valid(state.after) || !(state.before === null || valid(state.before))
+    || state.after.revision !== (state.before?.revision || 0) + 1) throw fail('CORE_RECOVERY_REQUIRED');
+  if (sameReceipt(actual, state.after)) await readActiveCore(workspace, env, { allowTransition:true });
+  else if (!sameReceipt(actual, state.before)) throw fail('CORE_RECOVERY_REQUIRED');
+  await fs.unlink(marker);
+}
+
+export const bindInitialCore = options => publishCore({ ...options, revision:0 });
+export const switchActiveCore = options => publishCore(options);
+
+async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, confirmQuiescent = false }) {
+  if (!Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER) throw fail('CORE_REVISION_INVALID');
+  if (!confirmQuiescent) throw fail('CORE_QUIESCENCE_CONFIRMATION_REQUIRED');
+  if (paths.layout !== 'installed' || !paths.explicitDataRoot || paths.resourceRoot !== loadedRoot || !['darwin', 'win32'].includes(process.platform)) {
+    throw fail('CORE_EXPLICIT_WORKSPACE_REQUIRED');
+  }
+  const { userDataRoot: workspace, resourceRoot, applicationRoot } = paths;
+  const identity = async () => {
+    const st = await fs.lstat(workspace);
+    if (!st.isDirectory() || await fs.realpath(workspace) !== workspace) throw fail('CORE_PATH_UNSAFE');
+    return `${st.dev}:${st.ino}`;
+  };
+  const workspaceIdentity = await identity();
+  if ((await fs.lstat(paths.configPath)).isSymbolicLink()) throw fail('CORE_PATH_UNSAFE');
+  const core = await inspectCoreFiles(resourceRoot);
+  if (core.build !== expectedBuild) throw fail('CORE_BUILD_CHANGED');
+  const context = await resolveApplicationRuntimeContext({ cwd: applicationRoot, env, readOnly:true });
+  assertRuntimeDataPath(paths, context.runRoot);
+  if (context.configPath !== paths.configPath) throw fail('CORE_WORKSPACE_CONFIG_REQUIRED');
+  const record = activeCoreRecordPath(workspace, env);
+  assertRuntimeDataPath({ layout:'installed', userDataRoot:path.dirname(record) }, record);
+  return withAtomicJsonLock(record, async () => {
+    if (inspectRestoreTransaction(workspace).blocking || await identity() !== workspaceIdentity) throw fail('CORE_WORKSPACE_UNAVAILABLE');
+    const leases = [];
+    try {
+      const admission = await acquireCoreAdmission(paths, 'maintenance');
+      if (!admission.acquired) throw fail('CORE_WORKSPACE_BUSY');
+      leases.push(admission);
+      const leaseRoot = assertRuntimeDataPath(paths, workbenchLeaseRoot(workspace));
+      // Share the existing HTTP and Runner locks. Older external programs must
+      // already have been paused by the operator's quiescence confirmation.
+      for (const runRoot of [leaseRoot, context.runRoot]) {
+        const prior = await readBoundedJson(runRoot, path.join(runRoot,'.workflow.lease.json'), { maxBytes:8192 });
+        // Only recover a lease created by this operation. A dead Runner
+        // can still have unresolved children or external effects.
+        const resumeMaintenance = prior?.profile === 'maintenance' && prior?.runId === 'core-association';
+        const lease = await acquireWorkflowLease({ runRoot, runId:'core-association', profile:'maintenance',
+          ttlMs:3000, allowTakeover:resumeMaintenance });
+        if (!lease.acquired) throw fail('CORE_WORKSPACE_BUSY');
+        leases.push(lease);
+      }
+      const { backupWriterLockTargets } = await import('./backup_service.mjs');
+      const writers = await backupWriterLockTargets(context, context, [context.runRoot]);
+      for (const file of [...writers.map(target => target + '.lock'), path.join(context.reviewRoot,'.zotero-rating-mutation.lock')]) {
+        try { await fs.lstat(file); throw fail('CORE_WORKSPACE_BUSY'); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }
+      const { withZoteroRatingMutation } = await import('./zotero_rating_sync.mjs');
+      try {
+        return await withZoteroRatingMutation(context.reviewRoot, async () => {
+          await reconcileCoreTransition(workspace, env, record);
+          const previous = await readActiveCore(workspace, env, { verifyFiles:false });
+          if (previous && revision === 0) throw fail('CORE_BINDING_EXISTS');
+          if ((previous?.revision || 0) !== revision) throw fail('CORE_REVISION_CONFLICT');
+          if (previous && previous.dataContract !== core.dataContract) throw fail('CORE_DATA_MIGRATION_REQUIRED');
+          if (previous) await probeCandidate(paths, env);
+          const next = { schemaVersion:1, revision:revision + 1, workspace, workspaceIdentity, applicationRoot, resourceRoot, ...core };
+          const marker = coreTransitionPath(record);
+          await writeAtomicJson(marker, { schemaVersion:1, before:receipt(previous), after:receipt(next) },
+            { validateTemporary:secureCredentialFile });
+          try {
+            await writeAtomicJson(record, next, { validateTemporary: async temporary => {
+              await secureCredentialFile(temporary);
+              if (await identity() !== workspaceIdentity || inspectRestoreTransaction(workspace).blocking) throw fail('CORE_WORKSPACE_UNAVAILABLE');
+              if ((await inspectCoreFiles(resourceRoot)).build !== expectedBuild) throw fail('CORE_BUILD_CHANGED');
+            } });
+            const published = await readActiveCore(workspace, env, { allowTransition:true });
+            if (!sameReceipt(receipt(published), receipt(next))) throw fail('CORE_BINDING_CHANGED');
+          } catch (error) {
+            try {
+              const actual = receipt(await readActiveCore(workspace, env, { verifyFiles:false, allowTransition:true }));
+              if (sameReceipt(actual, receipt(previous))) {
+                await fs.unlink(marker);
+                throw error;
+              }
+              if (!previous || !sameReceipt(actual, receipt(next))) throw fail('CORE_RECOVERY_REQUIRED');
+              await writeAtomicJson(record, previous, { validateTemporary:secureCredentialFile });
+              await readActiveCore(workspace, env, { allowTransition:true });
+              await fs.unlink(marker);
+            } catch (recoveryError) {
+              if (recoveryError === error) throw error;
+              throw fail('CORE_RECOVERY_REQUIRED');
+            }
+            throw fail('CORE_SWITCH_ROLLED_BACK');
+          }
+          await fs.unlink(marker);
+          return { revision:next.revision, ...core };
+        });
+      } catch (error) {
+        if (error.message.startsWith('ATOMIC_JSON_LOCK_TIMEOUT:')) throw fail('CORE_WORKSPACE_BUSY');
+        throw error;
+      }
+    } finally {
+      for (const lease of leases.reverse()) await releaseRunLease(lease);
+    }
+  }, bindingLock);
+}
+
+// Selecting an existing, approved workspace is separate from adding a binding.
+// Never change an established selection during discovery or first attachment.
+export async function selectBoundWorkspace({ workspace, env }) {
+  if (!path.isAbsolute(workspace) || path.resolve(workspace) !== workspace) throw fail('CORE_EXPLICIT_WORKSPACE_REQUIRED');
+  const binding = await readActiveCore(workspace, env);
+  if (!binding) throw fail('CORE_BINDING_REQUIRED');
+  const location = startupLocationFile(env);
+  assertRuntimeDataPath({ layout:'installed', userDataRoot:path.dirname(location) }, location);
+  return withAtomicJsonLock(location, async () => {
+    const bytes = await readBoundedBytes(path.dirname(location), location, { maxBytes:4096 });
+    if (bytes) {
+      await secureCredentialFile(location, { checkOnly:true });
+      const current = JSON.parse(bytes.toString('utf8'));
+      if (current.schemaVersion === 1 && current.dataRoot === workspace) return { selected:true };
+      throw fail('STARTUP_LOCATION_EXISTS');
+    }
+    await writeAtomicJson(location, { schemaVersion:1, dataRoot:workspace }, {
+      validateTemporary: async temporary => {
+        await secureCredentialFile(temporary);
+        const actual = await readActiveCore(workspace, env);
+        if (actual?.revision !== binding.revision || actual?.build !== binding.build) throw fail('CORE_BINDING_CHANGED');
+      },
+    });
+    return { selected:true };
+  }, { canBreakStaleLock: async () => false });
+}

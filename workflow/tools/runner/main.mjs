@@ -6,7 +6,9 @@ import { terminalWorkflowStatus, workflowLedgerStatus } from "../lib/orchestrato
 import { finishRunGroup } from "../lib/runtime_housekeeping.mjs";
 import { OperationLedgerStore, releaseRunLease } from "../recovery/operation_ledger.mjs";
 import { acquireStartupWorkflowLease, inspectStartupRecovery } from '../recovery/run_recovery.mjs';
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import { acquireCoreAdmission } from "../lib/core_maintenance.mjs";
+import { assertActiveCore } from "../lib/active_core.mjs";
 
 import "../lib/env_file_bootstrap.mjs";
 import { parseRunnerArgs } from "./args.mjs";
@@ -23,6 +25,7 @@ import { resolveRuntimePaths, buildRuntimeConfig } from '../lib/runtime_config.m
 import { RuntimeLog } from '../lib/runtime_logging.mjs';
 import { inspectRestoreTransaction } from '../recovery/restore_transaction_status.mjs';
 
+const loadedCore = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 export function redactText(text, env = process.env) {
   return redactSecrets(text, secretValues(env));
 }
@@ -138,10 +141,11 @@ async function executeMain(argv, dependencies) {
   let resolved;
   try {
     resolved = await (dependencies.resolveRunnerConfigurationImpl || resolveRunnerConfiguration)(cliOptions, { ...dependencies, readOnly: true });
+    await assertActiveCore(resolveRuntimePaths({ env:resolved.env }), resolved.env, loadedCore);
   } catch (error) {
     const archive = ['RUNTIME_HISTORICAL_ARCHIVE_READ_ONLY', 'MIGRATION_WORKSPACE_NOT_SELECTED'].includes(error.code);
     const migration = ['MIGRATION_CANONICAL_CONFIG_REQUIRED', 'MIGRATION_FEEDBACK_ADMISSIONS_REQUIRED', 'MIGRATION_PREPARED_EVIDENCE_MISSING', 'MIGRATION_LEGACY_LOCAL_FEEDBACK_INPUT_REVIEW', 'CONFIG_CANONICAL_REQUIRED'].includes(error.code);
-    const code = archive || migration ? error.code : error instanceof RunnerConfigurationError && /^CONFIG_[A-Z0-9_]+$/.test(error.code) ? error.code : 'CONFIG_INVALID';
+    const code = archive || migration || /^CORE_[A-Z_]+$/.test(error.code) ? error.code : error instanceof RunnerConfigurationError && /^CONFIG_[A-Z0-9_]+$/.test(error.code) ? error.code : 'CONFIG_INVALID';
     const message = archive ? '此历史归档只能审阅。请选择活动工作区继续。' : migration ? error.message : '检查配置格式、路径和运行模式。';
     stderr.write(`${JSON.stringify({ schemaVersion: 1, status: "invalid_configuration", code, error: message })}\n`);
     return EXIT_CODES.configuration;
@@ -179,88 +183,97 @@ async function executeMain(argv, dependencies) {
   const options = resolved.options;
   outputEnv = resolved.env;
   const runtimeDependencies = { ...dependencies, env: resolved.env };
-  const preflight = await (dependencies.runPreflightImpl || runPreflight)(options, runtimeDependencies);
-  await dependencies.runtimeLog.write(preflight.canRun ? 'RUNNER_PREFLIGHT_READY' : 'RUNNER_PREFLIGHT_BLOCKED', { runId: options.resume });
-  stdout.write(`${formatPreflightSummary(preflight)}\n${JSON.stringify({ type: "preflight", ...preflight })}\n`);
-  if (!preflight.canRun) return blockedExitCode(preflight);
-  if (options.action === "check") return EXIT_CODES.success;
-
-  const plan = (dependencies.buildExecutionPlanImpl || buildExecutionPlan)(options, runtimeDependencies);
-  // The parent owns the existing workflow lease through result/receipt writes.
+  const paths = resolveRuntimePaths({ env:resolved.env });
+  const admission = options.action !== 'check' && paths.layout === 'installed' ? await acquireCoreAdmission(paths, 'runner') : null;
+  if (admission && !admission.acquired) {
+    stdout.write(`${JSON.stringify({ type:'result', schemaVersion:RUNNER_SCHEMA_VERSION, status:'busy', code:'CORE_WORKSPACE_BUSY' })}\n`);
+    return EXIT_CODES.pipeline;
+  }
   let retainLease = false;
-  const execute = async () => {
-  dependencies.logRunId = plan.runId;
-  await dependencies.runtimeLog.write('RUNNER_ADMITTED', { runId: plan.runId });
-  let processResult;
-  try { processResult = await (dependencies.runProductionImpl || runProduction)(plan, dependencies); }
-  catch (error) {
-    retainLease = true; // A failed spawn contract does not prove the child exited.
-    stderr.write(`${JSON.stringify({ type: "runner_error", status: "failed", code: 'RUNNER_EXECUTION_FAILED', error: '检查本次运行登记状态。' })}\n`);
-    return EXIT_CODES.pipeline;
-  }
-  const productionReport = extractLastJsonObject(processResult.stdout);
-  retainLease = processResult.childExitConfirmed === false;
-  if (processResult.childExitConfirmed === true && processResult.code !== 0 && !productionReport) processResult.status = 'interrupted';
-  if (processResult.stderr) await dependencies.runtimeLog.write('CHILD_STDERR', { runId: plan.runId });
-  if (options.scheduledDaily && processResult.code === 0 && productionReport?.status === "skipped"
-    && productionReport?.skipReport?.reason === "duplicate_schedule_trigger") {
-    stdout.write(`${JSON.stringify({ type: "result", schemaVersion: RUNNER_SCHEMA_VERSION, status: "already_claimed", plannedSlot: options.scheduledDecision.plannedSlot, runId: productionReport?.schedule_decision?.businessRunId || null })}\n`);
-    return EXIT_CODES.success;
-  }
-  const terminal = terminalWorkflowStatus(processResult.status, productionReport?.status, processResult.code !== 0 ? "failed" : null);
-  if (["timed_out", "interrupted"].includes(terminal)) processResult.status = terminal;
-  if (["timed_out", "interrupted"].includes(processResult.status)) {
-    const result = { type: "result", schemaVersion: RUNNER_SCHEMA_VERSION, ok: false, status: processResult.status, runId: plan.runId, childExitConfirmed: processResult.childExitConfirmed, lastKnownPhase: productionReport?.last_known_phase || productionReport?.status || "unknown", sideEffects: "consult_current_run_ledger", exitCode: processResult.status === "interrupted" ? EXIT_CODES.canceled : EXIT_CODES.pipeline };
-    if (plan.runRoot && plan.runId) {
-      // Never race a live child. A confirmed exit lets the parent persist watchdog authority.
-      if (processResult.childExitConfirmed === true) {
-        await finishRunGroup({ manifestPath: path.join(plan.runRoot, plan.runId, "run_group.json"), status: terminal });
+  try {
+    const preflight = await (dependencies.runPreflightImpl || runPreflight)(options, runtimeDependencies);
+    await dependencies.runtimeLog.write(preflight.canRun ? 'RUNNER_PREFLIGHT_READY' : 'RUNNER_PREFLIGHT_BLOCKED', { runId: options.resume });
+    stdout.write(`${formatPreflightSummary(preflight)}\n${JSON.stringify({ type: "preflight", ...preflight })}\n`);
+    if (!preflight.canRun) return blockedExitCode(preflight);
+    if (options.action === "check") return EXIT_CODES.success;
+
+    const plan = (dependencies.buildExecutionPlanImpl || buildExecutionPlan)(options, runtimeDependencies);
+    // The parent owns the existing workflow lease through result/receipt writes.
+    const execute = async () => {
+    dependencies.logRunId = plan.runId;
+    await dependencies.runtimeLog.write('RUNNER_ADMITTED', { runId: plan.runId });
+    let processResult;
+    try { processResult = await (dependencies.runProductionImpl || runProduction)(plan, dependencies); }
+    catch (error) {
+      retainLease = true; // A failed spawn contract does not prove the child exited.
+      stderr.write(`${JSON.stringify({ type: "runner_error", status: "failed", code: 'RUNNER_EXECUTION_FAILED', error: '检查本次运行登记状态。' })}\n`);
+      return EXIT_CODES.pipeline;
+    }
+    const productionReport = extractLastJsonObject(processResult.stdout);
+    retainLease = processResult.childExitConfirmed === false;
+    if (processResult.childExitConfirmed === true && processResult.code !== 0 && !productionReport) processResult.status = 'interrupted';
+    if (processResult.stderr) await dependencies.runtimeLog.write('CHILD_STDERR', { runId: plan.runId });
+    if (options.scheduledDaily && processResult.code === 0 && productionReport?.status === "skipped"
+      && productionReport?.skipReport?.reason === "duplicate_schedule_trigger") {
+      stdout.write(`${JSON.stringify({ type: "result", schemaVersion: RUNNER_SCHEMA_VERSION, status: "already_claimed", plannedSlot: options.scheduledDecision.plannedSlot, runId: productionReport?.schedule_decision?.businessRunId || null })}\n`);
+      return EXIT_CODES.success;
+    }
+    const terminal = terminalWorkflowStatus(processResult.status, productionReport?.status, processResult.code !== 0 ? "failed" : null);
+    if (["timed_out", "interrupted"].includes(terminal)) processResult.status = terminal;
+    if (["timed_out", "interrupted"].includes(processResult.status)) {
+      const result = { type: "result", schemaVersion: RUNNER_SCHEMA_VERSION, ok: false, status: processResult.status, runId: plan.runId, childExitConfirmed: processResult.childExitConfirmed, lastKnownPhase: productionReport?.last_known_phase || productionReport?.status || "unknown", sideEffects: "consult_current_run_ledger", exitCode: processResult.status === "interrupted" ? EXIT_CODES.canceled : EXIT_CODES.pipeline };
+      if (plan.runRoot && plan.runId) {
+        // Never race a live child. A confirmed exit lets the parent persist watchdog authority.
+        if (processResult.childExitConfirmed === true) {
+          await finishRunGroup({ manifestPath: path.join(plan.runRoot, plan.runId, "run_group.json"), status: terminal });
+          try {
+            const store = await OperationLedgerStore.load({ runRoot: plan.runRoot, runId: plan.runId });
+            await store.setRunStatus(workflowLedgerStatus(terminal, store.ledger.operations), terminal);
+          } catch (error) { if (error?.code !== "ENOENT") result.ledgerStatusError = String(error?.message || error).slice(0, 160); }
+        }
+        await writeAtomicJson(path.join(plan.runRoot, plan.runId, "runner_report.json"), result);
+      }
+      stdout.write(`${JSON.stringify(result)}\n`);
+      return result.exitCode;
+    }
+    const notificationSchemaSupported = Number(resolved.env.PAPERECHO_CONFIG_SCHEMA_VERSION || 0) >= 2 && emailDeliveryPolicy('failure', { env: resolved.env }).required;
+    const recipient = String(options.email || resolved.env.PAPERFLOW_REPORT_TO || resolved.env.NOTIFICATION_EMAIL || "").trim();
+    if (processResult.code !== 0 && notificationSchemaSupported && /^(1|true|yes|on)$/i.test(String(resolved.env.PAPERECHO_FAILURE_NOTIFIER_ENABLED || ""))) {
+      const stage = failedStage(productionReport);
+      if (stage !== "stage5") {
         try {
-          const store = await OperationLedgerStore.load({ runRoot: plan.runRoot, runId: plan.runId });
-          await store.setRunStatus(workflowLedgerStatus(terminal, store.ledger.operations), terminal);
-        } catch (error) { if (error?.code !== "ENOENT") result.ledgerStatusError = String(error?.message || error).slice(0, 160); }
+          const notified = await (dependencies.notifyRunFailureImpl || notifyRunFailure)({ runRoot: plan.runRoot, runId: plan.runId, failureStage: stage, errorCategory: String(productionReport?.status || "production_entry_failed"), recipient, env: resolved.env, fsApi: dependencies.fsApi });
+          stdout.write(`${JSON.stringify({ type: "failure_notification", ...notificationSummary(notified) })}\n`);
+        } catch (error) {
+          stdout.write(`${JSON.stringify({ type: "failure_notification", status: "failed", reason: "notifier_internal_error" })}\n`);
+        }
       }
-      await writeAtomicJson(path.join(plan.runRoot, plan.runId, "runner_report.json"), result);
-    }
-    stdout.write(`${JSON.stringify(result)}\n`);
-    return result.exitCode;
-  }
-  const notificationSchemaSupported = Number(resolved.env.PAPERECHO_CONFIG_SCHEMA_VERSION || 0) >= 2 && emailDeliveryPolicy('failure', { env: resolved.env }).required;
-  const recipient = String(options.email || resolved.env.PAPERFLOW_REPORT_TO || resolved.env.NOTIFICATION_EMAIL || "").trim();
-  if (processResult.code !== 0 && notificationSchemaSupported && /^(1|true|yes|on)$/i.test(String(resolved.env.PAPERECHO_FAILURE_NOTIFIER_ENABLED || ""))) {
-    const stage = failedStage(productionReport);
-    if (stage !== "stage5") {
+    } else if (processResult.code === 0 && notificationSchemaSupported && /^(1|true|yes|on)$/i.test(String(resolved.env.PAPERECHO_HEALTH_NOTIFIER_ENABLED || ""))) {
       try {
-        const notified = await (dependencies.notifyRunFailureImpl || notifyRunFailure)({ runRoot: plan.runRoot, runId: plan.runId, failureStage: stage, errorCategory: String(productionReport?.status || "production_entry_failed"), recipient, env: resolved.env, fsApi: dependencies.fsApi });
-        stdout.write(`${JSON.stringify({ type: "failure_notification", ...notificationSummary(notified) })}\n`);
-      } catch (error) {
-        stdout.write(`${JSON.stringify({ type: "failure_notification", status: "failed", reason: "notifier_internal_error" })}\n`);
+        const health = await (dependencies.processHealthNotificationsImpl || processHealthNotifications)({ runRoot: plan.runRoot, runId: plan.runId, observations: productionReport?.notification_health_observations || [], recipient, env: resolved.env, fsApi: dependencies.fsApi });
+        stdout.write(`${JSON.stringify({ type: "health_notifications", status: health.status, eventCount: health.events?.length || 0, maxNotifications: health.maxNotifications || 0 })}\n`);
+      } catch {
+        stdout.write(`${JSON.stringify({ type: "health_notifications", status: "failed", reason: "health_notifier_internal_error" })}\n`);
       }
     }
-  } else if (processResult.code === 0 && notificationSchemaSupported && /^(1|true|yes|on)$/i.test(String(resolved.env.PAPERECHO_HEALTH_NOTIFIER_ENABLED || ""))) {
-    try {
-      const health = await (dependencies.processHealthNotificationsImpl || processHealthNotifications)({ runRoot: plan.runRoot, runId: plan.runId, observations: productionReport?.notification_health_observations || [], recipient, env: resolved.env, fsApi: dependencies.fsApi });
-      stdout.write(`${JSON.stringify({ type: "health_notifications", status: health.status, eventCount: health.events?.length || 0, maxNotifications: health.maxNotifications || 0 })}\n`);
-    } catch {
-      stdout.write(`${JSON.stringify({ type: "health_notifications", status: "failed", reason: "health_notifier_internal_error" })}\n`);
+    const validation = await (dependencies.validateProductionResultImpl || validateProductionResult)({ options, plan, processResult, fsApi: dependencies.fsApi });
+    stdout.write(`${JSON.stringify({ ...validation, type: "result", schemaVersion: RUNNER_SCHEMA_VERSION })}\n`);
+    return validation.exitCode;
+    };
+    if (!plan.runRoot) return execute();
+    const runtime = buildRuntimeConfig({ cwd: plan.cwd, env: resolved.env });
+    await assertActiveCore(paths, resolved.env, loadedCore);
+    const lease = await acquireStartupWorkflowLease({ runRoot: plan.runRoot, runId: plan.runId, profile: options.profile,
+      resumeRunId: options.resume, automatic: Boolean(options.scheduledDaily), researchRoot: options.mode === 'local' ? undefined : runtime.researchRoot,
+      dataRoots: [runtime.projectRoot, runtime.reviewRoot, options.outputRoot].filter(Boolean) });
+    if (!lease.acquired) {
+      stdout.write(`${JSON.stringify({ type: 'result', schemaVersion: RUNNER_SCHEMA_VERSION, status: 'recovery_required', code: lease.reason })}\n`);
+      return EXIT_CODES.pipeline;
     }
-  }
-  const validation = await (dependencies.validateProductionResultImpl || validateProductionResult)({ options, plan, processResult, fsApi: dependencies.fsApi });
-  stdout.write(`${JSON.stringify({ ...validation, type: "result", schemaVersion: RUNNER_SCHEMA_VERSION })}\n`);
-  return validation.exitCode;
-  };
-  if (!plan.runRoot) return execute();
-  const runtime = buildRuntimeConfig({ cwd: plan.cwd, env: resolved.env });
-  const lease = await acquireStartupWorkflowLease({ runRoot: plan.runRoot, runId: plan.runId, profile: options.profile,
-    resumeRunId: options.resume, automatic: Boolean(options.scheduledDaily), researchRoot: options.mode === 'local' ? undefined : runtime.researchRoot,
-    dataRoots: [runtime.projectRoot, runtime.reviewRoot, options.outputRoot].filter(Boolean) });
-  if (!lease.acquired) {
-    stdout.write(`${JSON.stringify({ type: 'result', schemaVersion: RUNNER_SCHEMA_VERSION, status: 'recovery_required', code: lease.reason })}\n`);
-    return EXIT_CODES.pipeline;
-  }
-  plan.childEnv = copyEnvironment(plan.childEnv, { PAPERECHO_PARENT_WORKFLOW_LEASE: lease.lease.ownerId });
-  try { return await execute(); }
-  finally { if (!retainLease) await releaseRunLease(lease); }
+    plan.childEnv = copyEnvironment(plan.childEnv, { PAPERECHO_PARENT_WORKFLOW_LEASE: lease.lease.ownerId });
+    try { return await execute(); }
+    finally { if (!retainLease) await releaseRunLease(lease); }
+  } finally { if (admission && !retainLease) await releaseRunLease(admission); }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {

@@ -1,7 +1,8 @@
 import { protectsDirectRating, withZoteroRatingMutation } from '../lib/zotero_rating_sync.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import { assertActiveCore } from "../lib/active_core.mjs";
 import { normalizeTitleForExistingDedupe, getLiteratureIdentityKeys } from "../lib/literature_identity.mjs";
 import { enrichmentAbort, withZoteroLookupSignal } from "../lib/zotero_lookup_scope.mjs";
 import { buildRuntimeConfig } from "../lib/runtime_config.mjs";
@@ -861,6 +862,9 @@ export async function runZoteroFeedbackCollectionCorrections({
   mcpToolCall = defaultMcpToolCall,
 } = {}) {
   const apply = argv.includes("--apply");
+  const mutates = apply || argv.includes("--apply-quarantine-drops");
+  const authorize = () => assertActiveCore(runtime, runtime.env || process.env, fileURLToPath(new URL("../../../", import.meta.url)));
+  if (mutates) await authorize();
   const quarantineDropItems = argv.includes("--apply-quarantine-drops") || argv.includes("--dry-run-quarantine-drops");
   const weekArg = argv.find((arg) => arg.startsWith("--review-week-root="));
   const reviewWeekRoot = weekArg ? weekArg.split("=").slice(1).join("=") : path.join(runtime.reviewRoot, "26 Week21");
@@ -884,15 +888,18 @@ export async function runZoteroFeedbackCollectionCorrections({
   plan.root_collection_key = collectionKey(root);
   Object.assign(plan, collectionGuard.audit, summarizeCollectionScopeBlocks(collectionScopeBlocks));
   if (quarantineDropItems && !plan.root_collection_key) throw new Error("root collection 文献池 not found");
-  if (apply || argv.includes("--apply-quarantine-drops")) {
-    await withZoteroRatingMutation(runtime.reviewRoot, () => applyCorrectionPlan(plan, {
-      mayMove: async action => !await protectsDirectRating(runtime.reviewRoot, action),
-      mcpToolCall,
-      applyMovesAndCleanup: apply,
-      applyDropQuarantine: argv.includes("--apply-quarantine-drops"),
-      collectionGuard,
-      collectionScopeBlocks,
-    }), 30000);
+  if (mutates) {
+    await withZoteroRatingMutation(runtime.reviewRoot, async () => {
+      await authorize();
+      return applyCorrectionPlan(plan, {
+        mayMove: async action => !await protectsDirectRating(runtime.reviewRoot, action),
+        mcpToolCall,
+        applyMovesAndCleanup: apply,
+        applyDropQuarantine: argv.includes("--apply-quarantine-drops"),
+        collectionGuard,
+        collectionScopeBlocks,
+      });
+    }, 30000);
     Object.assign(plan, summarizeCollectionScopeBlocks(collectionScopeBlocks));
   }
   const summary = summarize(plan, argv.includes("--apply-quarantine-drops") ? "apply-quarantine-drops" : quarantineDropItems ? "dry-run-quarantine-drops" : apply ? "apply" : "dry-run");

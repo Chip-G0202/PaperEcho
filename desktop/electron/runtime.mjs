@@ -3,16 +3,21 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolveRuntimePaths, prepareRuntimePaths } from '../../workflow/tools/lib/runtime_config.mjs';
 import { inspectRestoreTransaction, restoreTransactionRoot } from '../../workflow/tools/recovery/restore_transaction_status.mjs';
-import { resolveStartupEnvironment } from '../../workflow/tools/lib/startup_location.mjs';
+import { activeCoreEnvironment } from '../../workflow/tools/lib/active_core.mjs';
+import { resolveFormalStartupEnvironment } from '../../workflow/tools/lib/startup_location.mjs';
 
 export async function preparePackagedStartup(options = {}) {
   const core = fileURLToPath(new URL('../../', import.meta.url));
   const applicationRoot = path.resolve(core, '../..');
   bindPackagedPowerShell({ core });
-  const selected = await resolveStartupEnvironment({ applicationRoot, env: process.env });
+  const selected = await resolveFormalStartupEnvironment({ applicationRoot, env: process.env });
+  const embedded = { ...selected, PAPERECHO_LAYOUT: selected.PAPERECHO_LAYOUT || 'installed',
+    PAPERECHO_APPLICATION_ROOT:applicationRoot, PAPERECHO_RESOURCE_ROOT:path.resolve(core) };
+  if (!embedded.PAPERECHO_DATA_ROOT && !embedded.PAPERECHO_WORKSPACE_ID) embedded.PAPERECHO_WORKSPACE_ID = 'default';
+  const active = await activeCoreEnvironment(resolveRuntimePaths({ applicationRoot, env:embedded }), embedded);
   delete process.env.PAPERECHO_WORKSPACE_SELECTION;
-  Object.assign(process.env, selected);
-  return preparePackagedRuntime(options);
+  Object.assign(process.env, active.env);
+  return preparePackagedRuntime({ ...options, binding:active.binding });
 }
 
 export function bindPackagedPowerShell({ core, env = process.env, platform = process.platform }) {
@@ -45,14 +50,14 @@ export function applyHeadlessRuntimeArguments(argv, env = process.env) {
 }
 
 // This file lives in resources/core, shared by the packaged GUI and console entry.
-export function preparePackagedRuntime({ readOnly = false } = {}) {
+export function preparePackagedRuntime({ readOnly = false, binding } = {}) {
   const core = fileURLToPath(new URL('../../', import.meta.url));
   const applicationRoot = path.resolve(core, '../..');
   if (process.env.PAPERECHO_LAYOUT === 'dev') throw new Error('PACKAGED_DEV_LAYOUT_FORBIDDEN');
   Object.assign(process.env, {
     PAPERECHO_LAYOUT: process.env.PAPERECHO_LAYOUT || 'installed',
-    PAPERECHO_APPLICATION_ROOT: applicationRoot,
-    PAPERECHO_RESOURCE_ROOT: core,
+    PAPERECHO_APPLICATION_ROOT: binding?.applicationRoot || applicationRoot,
+    PAPERECHO_RESOURCE_ROOT: binding?.resourceRoot || core,
   });
   // A stable packaged workspace lets a fresh GUI reach setup; Headless uses the same owner.
   if (!process.env.PAPERECHO_DATA_ROOT && !process.env.PAPERECHO_WORKSPACE_ID) process.env.PAPERECHO_WORKSPACE_ID = 'default';

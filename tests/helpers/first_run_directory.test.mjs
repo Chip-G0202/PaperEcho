@@ -22,7 +22,7 @@ async function fixture(t) {
   });
   const applicationRoot = path.join(root, 'program'), target = path.join(root, '中文 数据');
   await fs.mkdir(applicationRoot); await fs.mkdir(target);
-  const env = { LOCALAPPDATA: path.join(root, 'profile') };
+  const env = { LOCALAPPDATA: path.join(root, 'profile'), HOME: path.join(root, 'home') };
   // LOCALAPPDATA alone does not isolate macOS: its installed layout uses homeDir.
   const preparePaths = env => {
     const paths = resolveRuntimePaths({ applicationRoot, env, homeDir: path.join(root, 'home'), platform: process.platform === 'win32' ? 'win32' : 'darwin' });
@@ -54,11 +54,11 @@ test('native picker cancel and confirmation cancel never save or restart', async
 test('only persisted Phase A selection permits restart; cold resolution uses the selected directory', async t => {
   const f = await fixture(t);
   const result = await f.run({ restart: async () => {
-    const env = await owner.resolveStartupEnvironment({ applicationRoot: f.paths.applicationRoot, env: f.env, platform: 'win32' });
+    const env = await owner.resolveStartupEnvironment({ applicationRoot: f.paths.applicationRoot, env: f.env });
     assert.equal(env.PAPERECHO_DATA_ROOT, f.target);
   } });
   assert.equal(result.status, 'restarting'); assert.notEqual(result.status, 'ready');
-  const fresh = await owner.resolveStartupEnvironment({ applicationRoot: f.paths.applicationRoot, env: f.env, platform: 'win32' });
+  const fresh = await owner.resolveStartupEnvironment({ applicationRoot: f.paths.applicationRoot, env: f.env });
   const active = f.preparePaths({ ...fresh, PAPERECHO_LAYOUT: 'installed' });
   assert.equal(active.userDataRoot, f.target); await fs.writeFile(active.configPath, '{}');
   await assert.rejects(fs.access(f.paths.configPath));

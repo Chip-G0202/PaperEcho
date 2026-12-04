@@ -10,9 +10,13 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { createControlServices } from '../lib/control_application_services.mjs';
-import '../lib/env_file_bootstrap.mjs';
-import { resolveApplicationRuntimeContext } from '../lib/runtime_config.mjs';
-import { assertRestoreWritable, restoreIdentity, inspectRestoreTransaction } from '../recovery/restore_transaction_status.mjs';
+import { loadDotEnv } from '../lib/env_file_bootstrap.mjs';
+import { copyEnvironment } from '../lib/credential_registry.mjs';
+import { resolveApplicationRuntimeContext, assertRuntimeDataPath, workbenchLeaseRoot } from '../lib/runtime_config.mjs';
+import { assertActiveCore } from '../lib/active_core.mjs';
+import { readBoundedJson } from '../lib/atomic_json.mjs';
+import { acquireWorkflowLease, inspectWorkflowLease, releaseRunLease } from '../recovery/operation_ledger.mjs';
+import { assertRestoreWritable, restoreIdentity, inspectRestoreTransaction, restoreTransactionRoot } from '../recovery/restore_transaction_status.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const CONTROL_CENTER_HOST = '127.0.0.1';
@@ -27,10 +31,69 @@ export function controlCenterWorkspace(root, context = {}) {
   return createHash('sha256').update(path.resolve(context.userDataRoot || root)).digest('hex');
 }
 export async function resolveControlCenterStartup({ root = CONTROL_CENTER_ROOT, env = process.env, argv = [], readOnly = false } = {}) {
+  // These environment roots are selected before any command imports its services.
+  if (['installed', 'portable'].includes(env.PAPERECHO_LAYOUT)) {
+    env = copyEnvironment(env);
+    loadDotEnv({ env });
+  }
   const context = await resolveApplicationRuntimeContext({ cwd: root, env, argv, readOnly });
   return { root, env: context.layout !== 'dev' ? context.env : env, argv, context };
 }
 const assets = new Map([['/ai-capabilities.js', ['../lib/ai_capabilities.cjs', 'text/javascript; charset=utf-8']],['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/styles.css', ['styles.css', 'text/css; charset=utf-8']], ['/paperecho-mark.svg', ['paperecho-mark.svg', 'image/svg+xml']]]);
+// A browser may outlive its backend. Pin assets and identity to the process
+// that loaded the API so an in-place core update cannot mix two builds.
+let buildSnapshot;
+export const CONTROL_CENTER_BRIDGE_PROTOCOL = 1;
+async function snapshotWorkbench() {
+  const files = new Map(await Promise.all([...assets].map(async ([route, [name, type]]) => [
+    route, [await fs.readFile(path.resolve(here, name.startsWith('../') ? name : 'static/' + name)), type],
+  ])));
+  const hash = createHash('sha256');
+  for (const [route, [bytes]] of files) hash.update(route).update(':' + bytes.length + ':').update(bytes);
+  const assetBuild = hash.digest('hex');
+  const api = createHash('sha256');
+  async function hashCode(directory) {
+    const entries = await fs.readdir(directory, { withFileTypes: true });
+    for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) await hashCode(file);
+      else if (entry.isFile() && /\.(mjs|cjs|py|ps1)$/.test(entry.name)) {
+        const bytes = await fs.readFile(file);
+        api.update(path.relative(CONTROL_CENTER_ROOT, file).split(path.sep).join('/')).update(':' + bytes.length + ':').update(bytes);
+      }
+    }
+  }
+  await hashCode(path.resolve(here, '..'));
+  const packageBytes = await fs.readFile(path.join(CONTROL_CENTER_ROOT, 'package.json'));
+  const current = await readUpdateBuild();
+  const apiBuild = api.digest('hex');
+  const coreBuild = createHash('sha256').update(apiBuild).update(assetBuild).update(packageBytes).update(current.commit || '').digest('hex');
+  const identity = Object.freeze({ coreBuild, apiBuild, assetBuild, bridgeProtocol: CONTROL_CENTER_BRIDGE_PROTOCOL });
+  const [app, type] = files.get('/app.js');
+  files.set('/app.js', [Buffer.concat([Buffer.from(`const paperechoAssetBuild = "${coreBuild}";\n`), app]), type]);
+  return { identity, files, current };
+}
+function workbenchSnapshot() { return buildSnapshot ||= snapshotWorkbench(); }
+export async function controlCenterBuild() { return (await workbenchSnapshot()).identity; }
+
+function workbenchLeaseDirectories(dataRoot) {
+  // A blocked restore already places the GUI profile in this sibling cache.
+  // The recovery viewer can claim it without writing under the protected root.
+  return [workbenchLeaseRoot(dataRoot), path.join(restoreTransactionRoot(dataRoot), 'gui-cache', 'workbench')];
+}
+
+async function readWorkbenchOwner(directory) {
+  const lease = await readBoundedJson(directory, path.join(directory, '.workflow.lease.json'), { maxBytes: 8192 });
+  if (inspectWorkflowLease(lease) !== 'running' || lease.runId !== 'http-workbench') return null;
+  const match = /^workbench:(127\.0\.0\.1|\[::1\]):([1-9]\d{0,4})$/.exec(lease.profile);
+  if (!match || Number(match[2]) > 65535) return null;
+  return { url: `http://${match[1]}:${match[2]}`, pid: lease.pid, generation: lease.ownerId };
+}
+
+export async function controlCenterOwner(root, context = {}) {
+  const [normal, recovery] = workbenchLeaseDirectories(context.userDataRoot || root);
+  return await readWorkbenchOwner(normal) || await readWorkbenchOwner(recovery);
+}
 export const MAX_BODY_BYTES = 65536;
 export function safeLink(value) {
   try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : null; } catch { return null; }
@@ -60,13 +123,15 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
   }
   const instance = controlCenterInstance(root, context);
   const workspace = controlCenterWorkspace(root, context);
-  const identity = { product: CONTROL_CENTER_PRODUCT, protocol: 1, instance, workspace, pid: process.pid,
+  const snapshot = await workbenchSnapshot();
+  const identity = { ...snapshot.identity, product: CONTROL_CENTER_PRODUCT, protocol: 1, instance, workspace, pid: process.pid,
     generation: randomBytes(16).toString('hex') };
   let ready = false;
-  const current = await readUpdateBuild();
+  const { current } = snapshot;
   const { version, commit, development } = current;
   const checkUpdates = createUpdateChecker({ current, fetchImpl: updateFetchImpl });
   const dataRoot = context?.userDataRoot || root;
+  const [normalLease, recoveryLease] = workbenchLeaseDirectories(dataRoot);
   const startupIdentity = await fs.lstat(dataRoot).then(restoreIdentity, error => { if (error.code === 'ENOENT') return null; throw error; });
   const session = randomBytes(32).toString('hex');
   const token = randomBytes(32).toString('hex');
@@ -96,14 +161,18 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       const cookieName = `paperecho_${actualPort}`;
       if (req.method === 'GET' && decoded === '/api/ready') return send(ready ? 200 : 503, { ...identity, ready });
       if (!ready) return send(503, { error: 'WORKBENCH_STARTING' });
+      const resourceBuild = req.headers['x-paperecho-resource-build'];
+      if (decoded.startsWith('/api/') && resourceBuild !== undefined && resourceBuild !== identity.coreBuild) {
+        return send(409, { error: 'WORKBENCH_RESOURCE_CHANGED' });
+      }
       if (req.method === 'GET' && decoded === '/api/session') {
         res.setHeader('Set-Cookie', `${cookieName}=${session}; HttpOnly; SameSite=Strict; Path=/`);
         return send(200, { token });
       }
-      if (req.method === 'GET' && assets.has(decoded)) {
-        const [name, type] = assets.get(decoded);
+      if (req.method === 'GET' && snapshot.files.has(decoded)) {
+        const [bytes, type] = snapshot.files.get(decoded);
         res.writeHead(200, { 'Content-Type': type });
-        return res.end(await fs.readFile(name === '../lib/ai_capabilities.cjs' ? path.join(here, '../lib/ai_capabilities.cjs') : path.join(here, 'static', name)));
+        return res.end(bytes);
       }
       if (!decoded.startsWith('/api/')) return send(404, { error: 'NOT_FOUND' });
       const cookie = String(req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
@@ -251,16 +320,39 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
   server.headersTimeout = 10000;
   server.maxHeadersCount = 40;
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
-  // Called once per owned local backend, not on GET, tab navigation or Headless runs.
+  const address = host === '::1' ? '[::1]' : host;
+  const activePort = server.address().port;
+  let lease;
+  let release = Promise.resolve();
+  server.once('close', () => {
+    if (lease?.acquired) release = releaseRunLease(lease).catch(() => { /* Stale leases are recovered by the next owner. */ });
+  });
+  const close = async () => {
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+    await release;
+  };
+  // The separate workspace lease arbitrates launches even on different ports.
   try {
+    const recovering = inspectRestoreTransaction(dataRoot).blocking;
+    const runRoot = recovering ? recoveryLease : normalLease;
+    const other = recovering ? normalLease : recoveryLease;
+    // Never create a restore transaction when only a damaged marker exists.
+    if (recovering && !(await fs.lstat(restoreTransactionRoot(dataRoot))).isDirectory()) throw new Error('RESTORE_RECOVERY_REQUIRED');
+    assertRuntimeDataPath({ layout: 'installed', userDataRoot: recovering ? restoreTransactionRoot(dataRoot) : path.resolve(dataRoot) },
+      path.join(runRoot, '.workflow.lease.json'));
+    lease = await acquireWorkflowLease({ runRoot, runId: 'http-workbench',
+      profile: `workbench:${address}:${activePort}`, ownerId: identity.generation, ttlMs: 3000 });
+    if (!lease.acquired || await readWorkbenchOwner(other)) throw new Error('WORKBENCH_ALREADY_RUNNING');
+    if (context) await assertActiveCore(context, env, CONTROL_CENTER_ROOT);
+    if (inspectRestoreTransaction(dataRoot).blocking !== recovering) throw new Error('RESTORE_RECOVERY_REQUIRED');
     await services.automation?.reconcile();
     services.zoteroSync?.request();
     ready = true;
   } catch (error) {
-    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+    await close();
     throw error;
   }
-  return { server, identity, url: `http://${host === '::1' ? '[::1]' : host}:${server.address().port}` };
+  return { server, identity, close, url: `http://${address}:${activePort}` };
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
