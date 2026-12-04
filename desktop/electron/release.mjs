@@ -8,6 +8,8 @@ import { execFileSync } from 'node:child_process';
 import { getCurrentFuseWire, FuseState } from '@electron/fuses';
 import { appVersion, sourceAllowed, fuseConfig } from './package-policy.mjs';
 import { powershell } from './powershell-runtime.mjs';
+import { peIdentity } from '../../workflow/tools/lib/windows_pe_identity.mjs';
+export { peIdentity };
 
 export const limits = Object.freeze({ files: 20000, totalBytes: 2 * 1024 ** 3, manifestBytes: 8 * 1024 ** 2 });
 const fail = code => { throw new Error(code); };
@@ -97,16 +99,6 @@ async function inventory(root, sources, modules) {
   for (const name of sources) if (!files.some(f => f.path === 'resources/core/' + name)) fail('RELEASE_RESOURCE_MISSING');
   for (const name of modules) if (!files.some(f => f.path === 'resources/core/' + name + '/package.json')) fail('RELEASE_DEPENDENCY_MISSING');
   return files;
-}
-export function peIdentity(bytes) {
-  if (bytes.length < 256 || bytes.readUInt16LE(0) !== 0x5a4d) fail('RELEASE_PE_INVALID');
-  const offset = bytes.readUInt32LE(0x3c);
-  if (offset + 176 > bytes.length || bytes.readUInt32LE(offset) !== 0x4550
-    || bytes.readUInt16LE(offset + 4) !== 0x8664 || bytes.readUInt16LE(offset + 24) !== 0x20b
-    || bytes.readUInt16LE(offset + 20) < 152 || bytes.readUInt32LE(offset + 24 + 108) < 5) fail('RELEASE_ARCH_MISMATCH');
-  const certificateOffset = bytes.readUInt32LE(offset + 24 + 112 + 32), certificateBytes = bytes.readUInt32LE(offset + 24 + 112 + 36);
-  if ((certificateOffset === 0) !== (certificateBytes === 0) || certificateOffset + certificateBytes > bytes.length) fail('RELEASE_PE_INVALID');
-  return { arch: 'x64', signature: certificateBytes ? 'UNVERIFIED' : 'NOT_SIGNED' };
 }
 export async function inspectElectron(root) {
   for (const name of ['pwsh.exe', 'pwsh.dll', 'System.Management.Automation.dll', 'LICENSE.txt', 'ThirdPartyNotices.txt']) await fingerprint(path.join(root, 'resources/powershell', name));

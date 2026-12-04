@@ -19,11 +19,15 @@ export function buildLauncherInvocation({ mode, runnerPath, argv = process.argv.
 export async function installedHeadlessInvocation(invocation, binding, platform = process.platform) {
   const { applicationRoot, resourceRoot } = binding;
   const resources = path.join(applicationRoot, platform === 'darwin' ? 'Resources' : 'resources', 'core');
-  if (!['darwin','win32'].includes(platform) || resources !== resourceRoot) throw new Error('HEADLESS_INSTALL_LAYOUT_UNAVAILABLE');
+  if (!['darwin','win32'].includes(platform) || path.relative(resources,resourceRoot) !== '') throw new Error('HEADLESS_INSTALL_LAYOUT_UNAVAILABLE');
   const command = path.join(applicationRoot, platform === 'darwin' ? 'MacOS/PaperEcho' : 'PaperEcho.exe');
   const entry = path.join(resourceRoot,'desktop/electron/headless.mjs');
   for (const file of [command,entry]) {
-    if (!(await fs.lstat(file)).isFile() || await fs.realpath(file) !== file) throw new Error('HEADLESS_INSTALL_ENTRY_UNVERIFIED');
+    if (!(await fs.lstat(file)).isFile() || path.relative(await fs.realpath(file),file) !== '') throw new Error('HEADLESS_INSTALL_ENTRY_UNVERIFIED');
+  }
+  if (platform === 'win32' && binding.artifactId) {
+    const { verifyWindowsArtifactReceipt } = await import('../lib/windows_core_candidate.mjs');
+    await verifyWindowsArtifactReceipt(applicationRoot,resourceRoot,binding.artifactId,{ launch:true });
   }
   // Use the installed runtime's own Headless module with the existing IPC
   // contract so Ctrl+C is delivered to the owned Runner, including from Skills.

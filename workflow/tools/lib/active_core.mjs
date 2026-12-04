@@ -40,7 +40,7 @@ const within = (root, file) => {
 async function safeDirectory(directory) {
   if (!path.isAbsolute(directory) || path.resolve(directory) !== directory) throw error('CORE_PATH_INVALID');
   const st = await fs.lstat(directory);
-  if (!st.isDirectory() || await fs.realpath(directory) !== directory) throw error('CORE_PATH_UNSAFE');
+  if (!st.isDirectory() || !sameCorePath(await fs.realpath(directory), directory)) throw error('CORE_PATH_UNSAFE');
   return st;
 }
 
@@ -60,6 +60,7 @@ export async function inspectCoreFiles(resourceRoot) {
   await walk('workflow/tools');
   const hash = createHash('sha256');
   const contract = createHash('sha256');
+  const runtime = createHash('sha256');
   let metadata, totalBytes = 0;
   for (const file of [...files].sort()) {
     const bytes = await readBoundedBytes(resourceRoot, path.join(resourceRoot, file), { maxBytes: 4 * 1024 * 1024 });
@@ -73,10 +74,16 @@ export async function inspectCoreFiles(resourceRoot) {
     const key = JSON.stringify([file, bytes.length]);
     hash.update(key).update(bytes);
     if (stateOwners.has(file)) contract.update(key).update(bytes);
+    if ((file.startsWith('workflow/tools/') && file !== 'workflow/tools/web/launcher-windows/build.ps1')
+      || file.startsWith('config/')) runtime.update(key).update(bytes);
   }
   if (!['paperecho', 'paperecho-core'].includes(metadata?.name)) throw error('CORE_PRODUCT_UNRECOGNIZED');
   return Object.freeze({ build: hash.digest('hex'), kind: metadata.name === 'paperecho-core' ? 'installed' : 'source',
-    dataSchema: schema, dataContract:contract.digest('hex'), protocol });
+    dataSchema: schema, dataContract:contract.digest('hex'), runtimeBuild:runtime.digest('hex'), protocol });
+}
+
+export function sameCorePath(left, right, paths = path) {
+  return typeof left === 'string' && typeof right === 'string' && paths.relative(left, right) === '';
 }
 
 export function activeCoreRecordPath(workspace, env) {
@@ -96,7 +103,7 @@ export async function readActiveCore(workspace, env, { verifyFiles = true, allow
   let record;
   try { record = JSON.parse(bytes.toString('utf8')); } catch { throw error('CORE_BINDING_INVALID'); }
   if (record?.schemaVersion !== 1 || !Number.isSafeInteger(record.revision) || record.revision < 1
-    || record.workspace !== workspace || typeof record.workspaceIdentity !== 'string'
+    || !sameCorePath(record.workspace, workspace) || typeof record.workspaceIdentity !== 'string'
     || typeof record.applicationRoot !== 'string' || typeof record.resourceRoot !== 'string'
     || !hex.test(record.build || '') || !['installed', 'source'].includes(record.kind)
     || record.dataSchema !== schema || record.protocol !== protocol || !hex.test(record.dataContract || '')) throw error('CORE_BINDING_INVALID');
@@ -108,11 +115,16 @@ export async function readActiveCore(workspace, env, { verifyFiles = true, allow
   if (record.workspaceIdentity !== `${data.dev}:${data.ino}`) throw error('CORE_WORKSPACE_REPLACED');
   if (within(workspace, record.applicationRoot) || within(record.applicationRoot, workspace)
     || !within(record.applicationRoot, record.resourceRoot)) throw error('CORE_WORKSPACE_OVERLAP');
-  if (record.kind === 'source' && record.applicationRoot !== record.resourceRoot) throw error('CORE_BINDING_INVALID');
+  if (record.kind === 'source' && !sameCorePath(record.applicationRoot, record.resourceRoot)) throw error('CORE_BINDING_INVALID');
   if (verifyFiles) {
     await safeDirectory(record.applicationRoot);
     const actual = await inspectCoreFiles(record.resourceRoot);
     if (record.build !== actual.build || record.kind !== actual.kind || record.dataContract !== actual.dataContract) throw error('CORE_BUILD_CHANGED');
+    if (process.platform === 'win32' && record.kind === 'installed') {
+      if (!hex.test(record.artifactId || '')) throw error('CORE_WINDOWS_RELEASE_UNVERIFIED');
+      const { verifyWindowsArtifactReceipt } = await import('./windows_core_candidate.mjs');
+      await verifyWindowsArtifactReceipt(record.applicationRoot,record.resourceRoot,record.artifactId);
+    }
   }
   return Object.freeze(record);
 }
@@ -120,14 +132,14 @@ export async function readActiveCore(workspace, env, { verifyFiles = true, allow
 export async function activeCoreEnvironment(paths, env) {
   if (paths.layout !== 'installed' || !['darwin', 'win32'].includes(process.platform)) return { env, binding:null };
   const binding = await readActiveCore(paths.userDataRoot, env);
-  return binding ? { binding, env: { ...env, PAPERECHO_DATA_ROOT: paths.userDataRoot,
+  return binding ? { binding, env: { ...env, PAPERECHO_DATA_ROOT: binding.workspace,
     PAPERECHO_APPLICATION_ROOT: binding.applicationRoot, PAPERECHO_RESOURCE_ROOT: binding.resourceRoot } } : { env, binding:null };
 }
 
 export async function assertActiveCore(paths, env, loadedRoot, loadedBuild) {
   if (paths.layout !== 'installed' || !['darwin', 'win32'].includes(process.platform)) return;
   const binding = await readActiveCore(paths.userDataRoot, env);
-  if (binding && binding.resourceRoot !== path.resolve(loadedRoot)) throw error('CORE_ENTRY_MISMATCH');
+  if (binding && !sameCorePath(binding.resourceRoot, loadedRoot)) throw error('CORE_ENTRY_MISMATCH');
   if (binding && loadedBuild && loadedBuild !== binding.build) throw error('CORE_PROCESS_RESTART_REQUIRED');
 }
 
@@ -147,7 +159,7 @@ export async function activeCoreBindings(resourceRoot, env) {
     if (!bytes) continue;
     await secureCredentialFile(file,{checkOnly:true});
     const record = JSON.parse(bytes.toString('utf8'));
-    if (record.resourceRoot !== resourceRoot) continue;
+    if (!sameCorePath(record.resourceRoot, resourceRoot)) continue;
     if (typeof record.workspace !== 'string' || activeCoreRecordPath(record.workspace,env) !== file) throw error('CORE_BINDING_INVALID');
     bindings.push(await readActiveCore(record.workspace,env));
   }

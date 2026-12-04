@@ -22,6 +22,8 @@ const help = `PaperEcho CLI
   migrate <absolute-backup-path> --activate <selection> --source-root <absolute-path> --confirm-quiescent
   migrate <absolute-backup-path> --rollback <selection> --confirm-quiescent
   core inspect
+  core inspect --candidate <windows-install-or-source-root>
+  core inspect --installed
   core select <absolute-workspace>
   core bind <approved-build> --confirm-quiescent
   core switch <approved-build> <expected-revision> --confirm-quiescent
@@ -46,7 +48,8 @@ export async function cliMain(argv, { stdout = process.stdout, stderr = process.
   }
   const explicitTarget = args.some(arg => /^--(?:user-data-root|config|output-root)(?:=|$)/.test(arg));
   if (env.PAPERECHO_WORKSPACE_SELECTION && command !== 'migrate' && explicitTarget) return fail('MIGRATION_SELECTION_CONFLICT');
-  if (command !== 'migrate' && (env.PAPERECHO_WORKSPACE_SELECTION || env.PAPERECHO_LAYOUT === 'installed' && !explicitTarget)) {
+  if (command !== 'migrate' && !(command === 'core' && args[0] === 'inspect')
+    && (env.PAPERECHO_WORKSPACE_SELECTION || env.PAPERECHO_LAYOUT === 'installed' && !explicitTarget)) {
     const { resolveFormalStartupEnvironment } = await import('../lib/startup_location.mjs');
     try { env = await resolveFormalStartupEnvironment({ applicationRoot: env.PAPERECHO_APPLICATION_ROOT, env }); }
     catch (error) { return fail(/^(?:MIGRATION|STARTUP|RUNTIME|INSPECTION|CREDENTIAL)_[A-Z_]+$/.test(error.code || error.message) ? error.code || error.message : 'STARTUP_SELECTION_UNAVAILABLE'); }
@@ -54,8 +57,23 @@ export async function cliMain(argv, { stdout = process.stdout, stderr = process.
   if (command === 'core') {
     const { inspectCoreFiles } = await import('../lib/active_core.mjs');
     try {
+      let candidate;
+      if (process.platform === 'win32' && ['inspect','bind','switch'].includes(args[0])) {
+        const explicit = args.indexOf('--candidate');
+        const installed = args.indexOf('--installed');
+        const { inspectWindowsCandidate } = await import('../lib/windows_core_candidate.mjs');
+        if ((explicit >= 0 && (installed >= 0 || !args[explicit+1] || args.lastIndexOf('--candidate') !== explicit))
+          || (installed >= 0 && args.lastIndexOf('--installed') !== installed)) return fail('CLI_ARGUMENT_INVALID');
+        let requested = env.PAPERECHO_APPLICATION_ROOT || loadedRoot;
+        if (explicit >= 0) requested = args.splice(explicit,2)[1];
+        if (installed >= 0) {
+          args.splice(installed,1);
+          requested = undefined;
+        }
+        candidate = await inspectWindowsCandidate(requested);
+      }
       if (args.length === 1 && args[0] === 'inspect') {
-        stdout.write(JSON.stringify(await inspectCoreFiles(loadedRoot)) + '\n');
+        stdout.write(JSON.stringify(candidate || await inspectCoreFiles(loadedRoot)) + '\n');
       } else if (args.length === 2 && args[0] === 'select') {
         const { selectBoundWorkspace } = await import('../lib/core_binding_service.mjs');
         stdout.write(JSON.stringify(await selectBoundWorkspace({ workspace:args[1], env })) + '\n');
@@ -63,6 +81,7 @@ export async function cliMain(argv, { stdout = process.stdout, stderr = process.
         && (args[0] === 'bind' && args.length === 3 || args[0] === 'switch' && args.length === 4 && /^[1-9]\d*$/.test(args[2]))) {
         const { resolveRuntimePaths } = await import('../lib/runtime_config.mjs');
         const { bindInitialCore, switchActiveCore } = await import('../lib/core_binding_service.mjs');
+        if (candidate) env = { ...env, PAPERECHO_APPLICATION_ROOT:candidate.applicationRoot, PAPERECHO_RESOURCE_ROOT:candidate.resourceRoot };
         const paths = resolveRuntimePaths({ applicationRoot:loadedRoot, env });
         const operation = args[0] === 'switch' ? switchActiveCore : bindInitialCore;
         stdout.write(JSON.stringify(await operation({ paths, env, loadedRoot, expectedBuild:args[1], revision:Number(args[2]), confirmQuiescent:true })) + '\n');
@@ -75,7 +94,7 @@ export async function cliMain(argv, { stdout = process.stdout, stderr = process.
       const { resolveRuntimePaths } = await import('../lib/runtime_config.mjs');
       const { activeCoreEnvironment } = await import('../lib/active_core.mjs');
       const active = await activeCoreEnvironment(resolveRuntimePaths({ applicationRoot:loadedRoot, env }), env);
-      if (active.binding && active.binding.resourceRoot !== loadedRoot) {
+      if (active.binding && path.relative(active.binding.resourceRoot, loadedRoot) !== '') {
         const target = path.join(active.binding.resourceRoot, 'workflow/tools/runner/cli.mjs');
         const entry = await import(pathToFileURL(target).href);
         return await entry.cliMain(argv, { stdout, stderr, env:active.env });

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
@@ -11,27 +12,39 @@ import { resolveApplicationRuntimeContext, workbenchLeaseRoot, assertRuntimeData
 import { acquireWorkflowLease, releaseRunLease } from '../recovery/operation_ledger.mjs';
 import { inspectRestoreTransaction } from '../recovery/restore_transaction_status.mjs';
 import { startupLocationFile } from './startup_location.mjs';
-import { activeCoreRecordPath, coreTransitionPath, inspectCoreFiles, readActiveCore } from './active_core.mjs';
+import { activeCoreRecordPath, coreTransitionPath, inspectCoreFiles, readActiveCore, sameCorePath } from './active_core.mjs';
+import { assertWindowsProbeReference, inspectWindowsCandidate, windowsCandidatePath, windowsRuntimeFiles } from './windows_core_candidate.mjs';
 
 const fail = code => Object.assign(new Error(code), { code });
 const execute = promisify(execFile);
 // The probe gets a fresh local workspace, no provider configuration, and no
 // write permission outside its own directory. No candidate business run is started.
-async function probeCandidate(paths, env) {
+async function probeCandidate(paths, env, verifiedReference) {
   assertRuntimeDataPath(paths, paths.cacheRoot, { cache:true });
   await fs.mkdir(paths.cacheRoot, { recursive:true });
-  const temporary = await fs.mkdtemp(path.join(paths.cacheRoot, 'core-probe-'));
+  let guard;
+  let temporary;
+  if (process.platform === 'win32') {
+    temporary = path.join(paths.cacheRoot,'core-probe-'+randomUUID());
+    const { holdRestoreParent } = await import('./restore_filesystem.mjs');
+    guard = await holdRestoreParent(temporary);
+  } else {
+    temporary = await fs.mkdtemp(path.join(paths.cacheRoot, 'core-probe-'));
+  }
+  const temporaryIdentity = await fs.lstat(temporary);
   try {
     const probeWorkspace = path.join(temporary, 'workspace');
     await fs.mkdir(probeWorkspace);
-    const entry = pathToFileURL(path.join(paths.resourceRoot,'workflow/tools/web/server.mjs')).href;
+    const entry = pathToFileURL(path.join(verifiedReference || paths.resourceRoot,'workflow/tools/web/server.mjs')).href;
     const script = `
       import assert from 'node:assert/strict';
-      import { startControlCenter, controlCenterBuild } from ${JSON.stringify(entry)};
+      const localFetch = globalThis.fetch;
+      globalThis.fetch = async () => { throw new Error('CORE_PROBE_EXTERNAL_NETWORK_DISABLED'); };
+      const { startControlCenter, controlCenterBuild } = await import(${JSON.stringify(entry)});
       const root = process.argv[1];
       const app = await startControlCenter({ root, port:0, services:{ secrets:{ redact:text=>text } } });
       try {
-        const ready = await fetch(app.url+'/api/ready');
+        const ready = await localFetch(app.url+'/api/ready');
         assert.equal(ready.status,200);
         const identity = await ready.json();
         const expected = await controlCenterBuild();
@@ -39,7 +52,7 @@ async function probeCandidate(paths, env) {
         for (const key of Object.keys(expected)) assert.equal(identity[key],expected[key]);
         assert.match(identity.coreBuild,/^[a-f0-9]{64}$/);
         assert.equal(identity.bridgeProtocol,1);
-        const assets = await fetch(app.url+'/app.js');
+        const assets = await localFetch(app.url+'/app.js');
         assert.equal(assets.status,200);
         assert.ok((await assets.text()).includes(identity.coreBuild));
       } finally { await app.close(); }
@@ -49,6 +62,20 @@ async function probeCandidate(paths, env) {
     if (process.versions.electron && env.ELECTRON_RUN_AS_NODE === '1') clean.ELECTRON_RUN_AS_NODE = '1';
     // The probe uses the real durable lease (including fsync). Node's
     // permission model disallows fsync, so use the platform isolation owner.
+    const args = ['--input-type=module', '-e', script, probeWorkspace];
+    if (process.platform === 'win32') {
+      if (!verifiedReference) throw fail('CORE_CANDIDATE_PROBE_UNAVAILABLE');
+      // The candidate was inspected as data. This loopback smoke starts only
+      // the already trusted, byte-equivalent workbench implementation.
+      if (process.env.SystemRoot) clean.SystemRoot = process.env.SystemRoot;
+      try {
+        guard.assertHeld();
+        await execute(process.execPath,args,{ env:clean, cwd:temporary, timeout:15000, maxBuffer:32768, windowsHide:true });
+        guard.assertHeld();
+      }
+      catch { throw fail('CORE_CANDIDATE_NOT_READY'); }
+      return;
+    }
     if (process.platform !== 'darwin') throw fail('CORE_CANDIDATE_PROBE_UNAVAILABLE');
     const quote = JSON.stringify;
     const policy = `(version 1)(allow default)(deny network*)
@@ -62,10 +89,17 @@ async function probeCandidate(paths, env) {
         (subpath "/Library/Apple") (subpath ${quote(path.dirname(process.execPath))})
         (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))`;
     try {
-      await execute('/usr/bin/sandbox-exec', ['-p', policy, process.execPath, '--input-type=module', '-e', script, probeWorkspace],
+      await execute('/usr/bin/sandbox-exec', ['-p', policy, process.execPath, ...args],
         { env:clean, cwd:temporary, timeout:10000, maxBuffer:32768, windowsHide:true });
     } catch { throw fail('CORE_CANDIDATE_NOT_READY'); }
-  } finally { await fs.rm(temporary, { recursive:true, force:true }); }
+  } finally {
+    try { await guard?.release(); }
+    finally {
+      const actual = await fs.lstat(temporary);
+      if (!actual.isDirectory() || actual.dev !== temporaryIdentity.dev || actual.ino !== temporaryIdentity.ino) throw fail('CORE_PROBE_DIRECTORY_CHANGED');
+      await fs.rm(temporary, { recursive:true, force:true });
+    }
+  }
 }
 
 
@@ -87,28 +121,56 @@ async function reconcileCoreTransition(workspace, env, record) {
   await fs.unlink(marker);
 }
 
-export const bindInitialCore = options => publishCore({ ...options, revision:0 });
-export const switchActiveCore = options => publishCore(options);
+export const bindInitialCore = options => withCandidateDirectory({ ...options, revision:0 });
+export const switchActiveCore = options => withCandidateDirectory(options);
 
-async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, confirmQuiescent = false }) {
+async function withCandidateDirectory(options) {
+  if (process.platform !== 'win32') return publishCore(options);
+  if (!options.confirmQuiescent || !options.paths.explicitDataRoot || options.paths.layout !== 'installed') return publishCore(options);
+  const { holdRestoreParent } = await import('./restore_filesystem.mjs');
+  const guard = await holdRestoreParent(options.paths.resourceRoot,{ existing:true });
+  let receipt;
+  try { receipt = await publishCore({ ...options, directoryGuard:guard }); }
+  finally {
+    // Release reporting must preserve the publication result or original error.
+    await guard.release().catch(() => { if (receipt) receipt.guardRelease = 'unconfirmed'; });
+  }
+  return receipt;
+}
+
+async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, confirmQuiescent = false, directoryGuard }) {
   if (!Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER) throw fail('CORE_REVISION_INVALID');
   if (!confirmQuiescent) throw fail('CORE_QUIESCENCE_CONFIRMATION_REQUIRED');
-  if (paths.layout !== 'installed' || !paths.explicitDataRoot || paths.resourceRoot !== loadedRoot || !['darwin', 'win32'].includes(process.platform)) {
+  const windows = process.platform === 'win32';
+  if (paths.layout !== 'installed' || !paths.explicitDataRoot || !['darwin', 'win32'].includes(process.platform)
+    || !windows && !sameCorePath(paths.resourceRoot, loadedRoot)) {
     throw fail('CORE_EXPLICIT_WORKSPACE_REQUIRED');
   }
   const { userDataRoot: workspace, resourceRoot, applicationRoot } = paths;
   const identity = async () => {
     const st = await fs.lstat(workspace);
-    if (!st.isDirectory() || await fs.realpath(workspace) !== workspace) throw fail('CORE_PATH_UNSAFE');
+    if (!st.isDirectory() || !sameCorePath(await fs.realpath(workspace),workspace)) throw fail('CORE_PATH_UNSAFE');
     return `${st.dev}:${st.ino}`;
   };
   const workspaceIdentity = await identity();
   if ((await fs.lstat(paths.configPath)).isSymbolicLink()) throw fail('CORE_PATH_UNSAFE');
-  const core = await inspectCoreFiles(resourceRoot);
-  if (core.build !== expectedBuild) throw fail('CORE_BUILD_CHANGED');
+  const inspect = async () => {
+    if (!windows) {
+      const core = await inspectCoreFiles(resourceRoot);
+      if (core.build !== expectedBuild) throw fail('CORE_BUILD_CHANGED');
+      return core;
+    }
+    const candidate = await inspectWindowsCandidate(applicationRoot);
+    if (!sameCorePath(candidate.resourceRoot, resourceRoot) || candidate.approvedBuild !== expectedBuild) throw fail('CORE_BUILD_CHANGED');
+    const reference = { ...await inspectCoreFiles(loadedRoot), ...await windowsRuntimeFiles(loadedRoot) };
+    assertWindowsProbeReference(candidate,reference);
+    const { applicationRoot: _app, resourceRoot: _resource, approvedBuild: _approval, ...core } = candidate;
+    return core;
+  };
+  const core = await inspect();
   const context = await resolveApplicationRuntimeContext({ cwd: applicationRoot, env, readOnly:true });
   assertRuntimeDataPath(paths, context.runRoot);
-  if (context.configPath !== paths.configPath) throw fail('CORE_WORKSPACE_CONFIG_REQUIRED');
+  if (!sameCorePath(context.configPath,paths.configPath)) throw fail('CORE_WORKSPACE_CONFIG_REQUIRED');
   const record = activeCoreRecordPath(workspace, env);
   assertRuntimeDataPath({ layout:'installed', userDataRoot:path.dirname(record) }, record);
   return withCoreProgramLock(resourceRoot, env, () => withAtomicJsonLock(record, async () => {
@@ -145,7 +207,7 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
           if (previous && revision === 0) throw fail('CORE_BINDING_EXISTS');
           if ((previous?.revision || 0) !== revision) throw fail('CORE_REVISION_CONFLICT');
           if (previous && previous.dataContract !== core.dataContract) throw fail('CORE_DATA_MIGRATION_REQUIRED');
-          if (previous) await probeCandidate(paths, env);
+          if (previous || windows) await probeCandidate(paths, env, windows ? loadedRoot : undefined);
           const next = { schemaVersion:1, revision:revision + 1, workspace, workspaceIdentity, applicationRoot, resourceRoot, ...core };
           const marker = coreTransitionPath(record);
           await writeAtomicJson(marker, { schemaVersion:1, before:receipt(previous), after:receipt(next) },
@@ -154,7 +216,9 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
             await writeAtomicJson(record, next, { validateTemporary: async temporary => {
               await secureCredentialFile(temporary);
               if (await identity() !== workspaceIdentity || inspectRestoreTransaction(workspace).blocking) throw fail('CORE_WORKSPACE_UNAVAILABLE');
-              if ((await inspectCoreFiles(resourceRoot)).build !== expectedBuild) throw fail('CORE_BUILD_CHANGED');
+              directoryGuard?.assertHeld();
+              await inspect();
+              directoryGuard?.assertHeld();
             } });
             const published = await readActiveCore(workspace, env, { allowTransition:true });
             if (!sameReceipt(receipt(published), receipt(next))) throw fail('CORE_BINDING_CHANGED');
@@ -167,7 +231,11 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
               }
               if (!previous || !sameReceipt(actual, receipt(next))) throw fail('CORE_RECOVERY_REQUIRED');
               await writeAtomicJson(record, previous, { validateTemporary:secureCredentialFile });
-              await readActiveCore(workspace, env, { allowTransition:true });
+              // A pre-verification Windows binding can be restored as evidence.
+              // Its ordinary launch path remains blocked until it is verified.
+              const legacyWindows = windows && previous.kind === 'installed' && !previous.artifactId;
+              const restored = await readActiveCore(workspace, env, { allowTransition:true, verifyFiles:!legacyWindows });
+              if (!sameReceipt(receipt(restored),receipt(previous))) throw fail('CORE_RECOVERY_REQUIRED');
               await fs.unlink(marker);
             } catch (recoveryError) {
               if (recoveryError === error) throw error;
@@ -191,6 +259,7 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
 // Selecting an existing, approved workspace is separate from adding a binding.
 // Never change an established selection during discovery or first attachment.
 export async function selectBoundWorkspace({ workspace, env }) {
+  if (process.platform === 'win32') workspace = windowsCandidatePath(workspace);
   if (!path.isAbsolute(workspace) || path.resolve(workspace) !== workspace) throw fail('CORE_EXPLICIT_WORKSPACE_REQUIRED');
   const binding = await readActiveCore(workspace, env);
   if (!binding) throw fail('CORE_BINDING_REQUIRED');
@@ -201,7 +270,7 @@ export async function selectBoundWorkspace({ workspace, env }) {
     if (bytes) {
       await secureCredentialFile(location, { checkOnly:true });
       const current = JSON.parse(bytes.toString('utf8'));
-      if (current.schemaVersion === 1 && current.dataRoot === workspace) return { selected:true };
+      if (current.schemaVersion === 1 && sameCorePath(current.dataRoot,workspace)) return { selected:true };
       throw fail('STARTUP_LOCATION_EXISTS');
     }
     await writeAtomicJson(location, { schemaVersion:1, dataRoot:workspace }, {

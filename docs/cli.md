@@ -44,4 +44,8 @@
 
 已确认的活动核心优先于其他源码副本。源码模式使用选定核心的统一 CLI。仅安装桌面应用时，可以通过应用的 `--headless` 入口运行相同的 `check`、`run` 和 `resume` 子命令，仍须使用对应 Skill 的固定模式。共享启动器在已绑定的安装布局中使用内置 Headless 和运行时，Agent 目录无需复制核心。
 
+例如在 Windows PowerShell 7 中执行 `& 'D:\PaperEcho\PaperEcho.exe' --headless check --mode web`，或在 macOS 执行 `/Applications/PaperEcho.app/Contents/MacOS/PaperEcho --headless check --mode web`。替换示例程序位置为已核验的入口。运行前核对预检报告中的模式与工作区。安装版已有默认工作区时不必另传配置路径。
+
+Windows 活动核心维护使用 `core inspect --candidate <程序绝对目录>` 或 `core inspect --installed`。核对 `approvedBuild` 后，在显式选定的工作区执行 `core bind <approvedBuild> --candidate <程序绝对目录> --confirm-quiescent` 或 `core switch <approvedBuild> <当前修订> --candidate <程序绝对目录> --confirm-quiescent`。参照[交接与回滚验收](upgrade-acceptance.md#installed-工作区的活动核心交接)。
+
 更新 Skill 从包含统一维护模块的源码入口检查并应用源码更新。单独复制的 Skill 可定位安装版并引导用户使用应用内更新检查。源码更新要求暂停不受当前维护租约保护的旧版程序和自定义调度。检测到不兼容的持久化契约时，按升级文档先验证数据迁移。

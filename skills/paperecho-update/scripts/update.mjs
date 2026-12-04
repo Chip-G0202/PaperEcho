@@ -665,8 +665,8 @@ export async function preflight(options = {}, deps = {}) {
     const owners = ['darwin','win32'].includes(platform) ? await updateAdmission() : null;
     const invocation = options.env || process.env;
     const selected = await owners?.selectedUpdateCore(path.resolve(options.installDir || options.cwd || process.cwd()),invocation);
-    if (selected && options.installDir && path.resolve(options.installDir) !== selected.binding.applicationRoot
-      && path.resolve(options.installDir) !== selected.binding.resourceRoot) throw Object.assign(new Error('WRONG_ACTIVE_CORE'),{code:'wrong_active_core'});
+    if (selected && options.installDir && path.relative(options.installDir,selected.binding.applicationRoot) !== ''
+      && path.relative(options.installDir,selected.binding.resourceRoot) !== '') throw Object.assign(new Error('WRONG_ACTIVE_CORE'),{code:'wrong_active_core'});
     if (selected?.binding.kind === 'installed') {
       if (!selected.version) throw Object.assign(new Error('PACKAGED_VERSION_UNVERIFIED'),{code:'current_version_unverified'});
       install = { kind:'packaged', version:selected.version, path:selected.binding.applicationRoot, resourceRoot:selected.binding.resourceRoot };

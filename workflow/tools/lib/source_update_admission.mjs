@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveFormalStartupEnvironment } from './startup_location.mjs';
 import { readUpdateBuild } from '../web/update_check.mjs';
-import { activeCoreBindings, readActiveCore, activeCoreRecordPath, coreTransitionPath, inspectCoreFiles } from './active_core.mjs';
+import { activeCoreBindings, readActiveCore, activeCoreRecordPath, coreTransitionPath, inspectCoreFiles, sameCorePath } from './active_core.mjs';
 import { readBoundedJson, writeAtomicJson } from './atomic_json.mjs';
 import { acquireCoreAdmission, withCoreProgramLock, coreProgramPath } from './core_maintenance.mjs';
 import { resolveApplicationRuntimeContext, resolveRuntimePaths, workbenchLeaseRoot } from './runtime_config.mjs';
@@ -31,8 +31,8 @@ async function resolveOwners(root, env) {
   const roots = new Set(bindings.map(record=>record.workspace));
   if (env.PAPERECHO_LAYOUT === 'installed' && env.PAPERECHO_DATA_ROOT) {
     const explicit = await readActiveCore(env.PAPERECHO_DATA_ROOT,env);
-    if (explicit && explicit.resourceRoot !== root) throw failure('wrong_active_core');
-    roots.add(env.PAPERECHO_DATA_ROOT);
+    if (explicit && !sameCorePath(explicit.resourceRoot,root)) throw failure('wrong_active_core');
+    if (![...roots].some(workspace=>sameCorePath(workspace,env.PAPERECHO_DATA_ROOT))) roots.add(env.PAPERECHO_DATA_ROOT);
   }
   const contexts = [];
   for (const workspace of [...roots].sort()) {
