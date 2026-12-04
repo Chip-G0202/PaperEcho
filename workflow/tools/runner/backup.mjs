@@ -78,8 +78,8 @@ export async function backupMain(argv, { env = process.env, cwd, stdout = proces
       const safeEnv = Object.fromEntries(['PAPERECHO_LAYOUT', 'PAPERECHO_APPLICATION_ROOT', 'PAPERECHO_RESOURCE_ROOT', 'PAPERECHO_DATA_ROOT', 'PAPERECHO_CACHE_ROOT', 'PAPERECHO_WORKSPACE_ID', 'LOCALAPPDATA', 'PAPERECHO_CONFIG', 'ZOTERO_PROJECT_ROOT', 'review_results_ROOT', 'review_results_OUTPUT_ROOT', 'PAPERECHO_SOURCE_STATE_ROOT', 'PAPERECHO_NOTIFICATION_RECEIPT_ROOT'].filter(k => Object.hasOwn(env, k)).map(k => [k, env[k]]));
       if (safeEnv.PAPERECHO_CONFIG && path.resolve(safeEnv.PAPERECHO_CONFIG) !== path.resolve(paths.configPath)) throw backupError('BACKUP_EXTERNAL_OWNER');
       const cli = parseRunnerArgs(['--check'], { cwd: paths.userDataRoot, allowUnresolvedMode: true });
-      const resolved = await resolveRunnerConfiguration(cli, { cwd: paths.applicationRoot, env: safeEnv, defaultConfigPath: paths.configPath, readOnly: true });
-      context = await resolveApplicationRuntimeContext({ cwd: paths.applicationRoot, env: safeEnv, readOnly: true });
+      const resolved = await resolveRunnerConfiguration(cli, { cwd: paths.applicationRoot, env: safeEnv, defaultConfigPath: paths.configPath, readOnly: true, historical: true });
+      context = await resolveApplicationRuntimeContext({ cwd: paths.applicationRoot, env: safeEnv, readOnly: true, historical: true });
       context.backupInputs = [resolved.options.input, resolved.options.feedback].filter(Boolean);
       context.backupConfigHash = backupConfigHash;
       context.backupSecretNames = [];

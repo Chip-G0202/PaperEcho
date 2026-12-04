@@ -42,7 +42,7 @@ function configFor(mode, paths, overrides = {}) {
     local: { enabled: mode === "local", input: "input.json", outputRoot: "output" },
   };
   return {
-    schemaVersion: 1,
+    schemaVersion: 6,
     profile: "standard",
     common: { cleanup: { enabled: true, retentionDays: 21 } },
     ...sections,
@@ -114,7 +114,7 @@ test("mode selection is deterministic and never inferred from residual environme
 test("precedence is CLI then unified config then environment", async (t) => {
   const paths = await fixture(t);
   await writeConfig(paths.configPath, {
-    schemaVersion: 1,
+    schemaVersion: 6,
     mode: "local",
     profile: "complete",
     common: {
@@ -146,7 +146,7 @@ test("precedence is CLI then unified config then environment", async (t) => {
 test("secret references expose presence only and selected paths stay isolated", async (t) => {
   const paths = await fixture(t);
   await writeConfig(paths.configPath, {
-    schemaVersion: 1,
+    schemaVersion: 6,
     mode: "local",
     common: {
       journalQualityApiKeyEnv: "TEST_JOURNAL_KEY",
@@ -180,7 +180,7 @@ test("secret references expose presence only and selected paths stay isolated", 
 test("missing secret alias overrides a residual canonical secret without revealing it", async (t) => {
   const paths = await fixture(t);
   await writeConfig(paths.configPath, {
-    schemaVersion: 1,
+    schemaVersion: 6,
     mode: "web",
     web: { enabled: true, apiKeyEnv: "MISSING_ZOTERO_KEY" },
   });
@@ -196,11 +196,11 @@ test("invalid, unsupported, unknown, and missing config files fail closed", asyn
   const cases = [
     ["{", "CONFIG_JSON_INVALID"],
     [JSON.stringify({ schemaVersion: 99, mode: "local" }), "CONFIG_SCHEMA_UNSUPPORTED"],
-    [JSON.stringify({ schemaVersion: 1, mode: "local", local: { enabled: true, apiKey: "forbidden" } }), "CONFIG_FIELD_UNKNOWN"],
+    [JSON.stringify({ schemaVersion: 6, mode: "local", local: { enabled: true, apiKey: "forbidden" } }), "APPLICATION_CONFIG_SECRET_FORBIDDEN"],
   ];
   for (const [raw, code] of cases) {
     await fs.writeFile(paths.configPath, raw);
-    await assert.rejects(resolveRunnerConfiguration(cli, { cwd: paths.root, env: {} }), (error) => error.code === code);
+    await assert.rejects(resolveRunnerConfiguration(cli, { cwd: paths.root, env: {} }), (error) => (error.code || error.message) === code);
   }
   await fs.rm(paths.configPath, { force: true });
   await assert.rejects(resolveRunnerConfiguration(cli, { cwd: paths.root, env: {} }), (error) => error.code === "CONFIG_FILE_UNREADABLE" && !error.message.includes(paths.root));
@@ -220,20 +220,28 @@ test("resolver reloads the file on every invocation for continue semantics", asy
   assert.equal(second.options.email, "second@example.invalid");
 });
 
-test("schema v1 preserves legacy behavior and cannot enable new notifiers", async (t) => {
+test("schemas 1 through 5 require explicit migration before normal operation", async t => {
   const paths = await fixture(t);
-  await writeConfig(paths.configPath, configFor("local", paths));
-  const resolved = await resolveRunnerConfiguration(parse(["--check", "--config", paths.configPath], paths.root), { cwd: paths.root, env: { PAPERECHO_FAILURE_NOTIFIER_ENABLED: "true", PAPERECHO_HEALTH_NOTIFIER_ENABLED: "true" } });
-  assert.equal(resolved.options.configSummary.schemaVersion, 1);
-  assert.equal(resolved.env.PAPERECHO_CONFIG_SCHEMA_VERSION, "1");
-  assert.equal(resolved.env.PAPERECHO_FAILURE_NOTIFIER_ENABLED, undefined);
-  assert.equal(resolved.env.PAPERECHO_HEALTH_NOTIFIER_ENABLED, undefined);
+  const cli = parse(["--check", "--config", paths.configPath], paths.root);
+  for (const schemaVersion of [1, 2, 3, 4, 5]) {
+    const legacy = configFor("local", paths, { schemaVersion });
+    await writeConfig(paths.configPath, legacy);
+    const env = { PAPERECHO_FAILURE_NOTIFIER_ENABLED: "true", PAPERECHO_HEALTH_NOTIFIER_ENABLED: "true" };
+    await assert.rejects(resolveRunnerConfiguration(cli, { cwd: paths.root, env }), { code: "MIGRATION_CANONICAL_CONFIG_REQUIRED" });
+    const archived = await resolveRunnerConfiguration(cli, { cwd: paths.root, env, historical: true, readOnly: true });
+    assert.equal(archived.options.configSummary.schemaVersion, schemaVersion);
+    assert.deepEqual(JSON.parse(await fs.readFile(paths.configPath, "utf8")), legacy);
+    if (schemaVersion === 1) {
+      assert.equal(archived.env.PAPERECHO_FAILURE_NOTIFIER_ENABLED, undefined);
+      assert.equal(archived.env.PAPERECHO_HEALTH_NOTIFIER_ENABLED, undefined);
+    }
+  }
 });
 
-test("schema v2 enables only configured notification capabilities with safe defaults", async (t) => {
+test("schema v6 enables only configured notification capabilities with safe defaults", async (t) => {
   const paths = await fixture(t);
   const config = configFor("local", paths, {
-    schemaVersion: 2,
+    schemaVersion: 6,
     common: {
       sourceState: { root: "source-state" },
       notifications: { failure: { enabled: true }, health: { enabled: true, consecutiveThreshold: 2 }, receiptStore: { root: "receipts", retryFailed: true, unknownPolicy: "hold" } },
@@ -242,7 +250,7 @@ test("schema v2 enables only configured notification capabilities with safe defa
   });
   await writeConfig(paths.configPath, config);
   const resolved = await resolveRunnerConfiguration(parse(["--check", "--config", paths.configPath], paths.root), { cwd: paths.root, env: {} });
-  assert.equal(resolved.env.PAPERECHO_CONFIG_SCHEMA_VERSION, "2");
+  assert.equal(resolved.env.PAPERECHO_CONFIG_SCHEMA_VERSION, "6");
   assert.equal(resolved.env.PAPERECHO_FAILURE_NOTIFIER_ENABLED, "true");
   assert.equal(resolved.env.PAPERECHO_HEALTH_NOTIFIER_ENABLED, "true");
   assert.equal(resolved.env.PAPERECHO_NOTIFICATION_UNKNOWN_POLICY, "hold");
@@ -256,10 +264,10 @@ test("schema v2 enables only configured notification capabilities with safe defa
   assert.equal(resolved.warnings.length, 0);
 });
 
-test("schema v2 canonical hash excludes secret values", async (t) => {
+test("schema v6 canonical hash excludes secret values", async (t) => {
   const paths = await fixture(t);
   await writeConfig(paths.configPath, {
-    schemaVersion: 2, mode: "local",
+    schemaVersion: 6, mode: "local",
     common: { email: { smtp: { passwordEnv: "TEST_SMTP_PASS" } }, notifications: { failure: { enabled: true } } },
     local: { enabled: true, input: "input.json", outputRoot: "output" },
   });
@@ -272,7 +280,7 @@ test("schema v2 canonical hash excludes secret values", async (t) => {
 
 test("configuration blocking happens before preflight or production", async (t) => {
   const paths = await fixture(t);
-  await writeConfig(paths.configPath, { schemaVersion: 1, desktop: { enabled: true }, web: { enabled: true } });
+  await writeConfig(paths.configPath, { schemaVersion: 6, desktop: { enabled: true }, web: { enabled: true } });
   let preflightCalls = 0;
   let productionCalls = 0;
   const stderr = sink();
@@ -366,7 +374,7 @@ test("preflight reports only common plus selected path and a secret-free retry",
   assert.equal(JSON.stringify(report).includes("poison"), false);
 });
 
-test("legacy direct Runner mode remains compatible without a unified file", async (t) => {
+test("explicit Local article input retains its one-shot mode", async (t) => {
   const paths = await fixture(t);
   const cli = parse(["--mode", "local", "--check", "--input", paths.input, "--output-root", paths.outputRoot], paths.root);
   const resolved = await resolveRunnerConfiguration(cli, {

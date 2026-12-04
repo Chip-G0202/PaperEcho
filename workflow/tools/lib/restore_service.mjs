@@ -81,10 +81,10 @@ export class RestoreService {
         // values. Absolute legacy paths are refused, never silently rewritten.
         const contextFor = async root => {
           try {
-            const env = envFor(root); const context = await resolveApplicationRuntimeContext({ cwd: base.applicationRoot, env, readOnly: true });
+            const env = envFor(root); const context = await resolveApplicationRuntimeContext({ cwd: base.applicationRoot, env, readOnly: true, historical: true });
             const relative = value => path.relative(root, value).split(path.sep).join('/') || '.';
             if (relative(context.researchRoot) !== manifest.roots.research || relative(context.reviewRoot) !== manifest.roots.review || !manifest.roots.runRoots.includes(relative(context.runRoot))) throw new Error();
-            const resolved = await resolveRunnerConfiguration(parseRunnerArgs(['--check'], { cwd: root, allowUnresolvedMode: true }), { cwd: base.applicationRoot, env, defaultConfigPath: path.join(root, manifest.configEntry), readOnly: true });
+            const resolved = await resolveRunnerConfiguration(parseRunnerArgs(['--check'], { cwd: root, allowUnresolvedMode: true }), { cwd: base.applicationRoot, env, defaultConfigPath: path.join(root, manifest.configEntry), readOnly: true, historical: true });
             for (const value of [resolved.options.input, resolved.options.feedback].filter(Boolean)) {
               const name = relative(value); backupPath(name);
               if (!inside(root, value) || !manifest.roots.inputs.includes(name) || await absent(value, this.fsApi)) throw new Error();

@@ -140,8 +140,9 @@ async function executeMain(argv, dependencies) {
     resolved = await (dependencies.resolveRunnerConfigurationImpl || resolveRunnerConfiguration)(cliOptions, { ...dependencies, readOnly: true });
   } catch (error) {
     const archive = ['RUNTIME_HISTORICAL_ARCHIVE_READ_ONLY', 'MIGRATION_WORKSPACE_NOT_SELECTED'].includes(error.code);
-    const code = archive ? error.code : error instanceof RunnerConfigurationError && /^CONFIG_[A-Z0-9_]+$/.test(error.code) ? error.code : 'CONFIG_INVALID';
-    const message = archive ? '此历史归档只能审阅。请选择活动工作区继续。' : '检查配置格式、路径和运行模式。';
+    const migration = ['MIGRATION_CANONICAL_CONFIG_REQUIRED', 'MIGRATION_FEEDBACK_ADMISSIONS_REQUIRED', 'MIGRATION_PREPARED_EVIDENCE_MISSING', 'MIGRATION_LEGACY_LOCAL_FEEDBACK_INPUT_REVIEW', 'CONFIG_CANONICAL_REQUIRED'].includes(error.code);
+    const code = archive || migration ? error.code : error instanceof RunnerConfigurationError && /^CONFIG_[A-Z0-9_]+$/.test(error.code) ? error.code : 'CONFIG_INVALID';
+    const message = archive ? '此历史归档只能审阅。请选择活动工作区继续。' : migration ? error.message : '检查配置格式、路径和运行模式。';
     stderr.write(`${JSON.stringify({ schemaVersion: 1, status: "invalid_configuration", code, error: message })}\n`);
     return EXIT_CODES.configuration;
   }

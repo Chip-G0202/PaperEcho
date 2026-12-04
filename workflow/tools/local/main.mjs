@@ -5,10 +5,10 @@ import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 
 import { importLocalCandidates } from "./local_import.mjs";
-import { atomicWriteJson, LocalRepository, readFeedbackJsonl } from "./local_repository.mjs";
+import { atomicWriteJson, LocalRepository } from "./local_repository.mjs";
 import { LocalTiming, formatTimingSummary } from "./local_timing.mjs";
 import { buildExportManifest, buildRunSummary } from "../lib/run_summary.mjs";
-import { buildLocalRuntimeConfig, buildRuntimeConfig, activeMigrationWorkspace } from "../lib/runtime_config.mjs";
+import { buildLocalRuntimeConfig, buildRuntimeConfig } from "../lib/runtime_config.mjs";
 import { generateLiteratureTitleTranslations } from "../lib/title_translation_generation.mjs";
 import { isManualReviewReachable } from '../stage4/finalize_exports_support.mjs';
 import { resolveStage5Request, runStage5Notification } from "../stage5/main.mjs";
@@ -52,23 +52,6 @@ export function parseLocalArgs(argv = process.argv.slice(2)) {
   };
 }
 
-function feedbackRows(events, repository) {
-  const byId = new Map(repository.papers.map((paper) => [paper.local_id, paper]));
-  return events.map((event) => {
-    const paper = byId.get(event.local_paper_id);
-    return {
-      event_id: event.event_id,
-      local_paper_id: event.local_paper_id,
-      title: event.payload?.title || paper?.title || "",
-      feedback: event.action,
-      comment: event.payload?.comment || "",
-      rule_grade: paper?.rule_grade || paper?.grade || "",
-      semantic_grade: paper?.semantic_grade || "",
-      final_grade: paper?.final_grade || paper?.grade || "",
-    };
-  });
-}
-
 async function withLocalWorkflowLease(options, dependencies, operation) {
   if (dependencies.localWorkflowLeaseHeld || options.help) return operation(dependencies);
   if (!options.outputRoot) throw new Error('LOCAL_OUTPUT_ROOT_REQUIRED');
@@ -81,6 +64,7 @@ async function withLocalWorkflowLease(options, dependencies, operation) {
   finally { await releaseRunLease(lease); }
 }
 export async function runLocalPipeline(options = {}, dependencies = {}) {
+  if (options.feedback) throw new Error("MIGRATION_LEGACY_LOCAL_FEEDBACK_INPUT_REVIEW");
   return withLocalWorkflowLease(options, dependencies, deps => executeLocalPipeline(options, deps));
 }
 async function executeLocalPipeline(options = {}, dependencies = {}) {
@@ -94,9 +78,6 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
   let repository;
   let learningState;
   let imported = { items: [], errors: [], files: [] };
-  let normalizedFeedbackRows = [];
-  let consumedEventIds = new Set();
-  let seenPendingEventIds = new Set();
   let stage1Result = null;
   let runGroupManifestPath = "";
   let housekeeping = { skipped: true, reason: "not_started", warnings: [] };
@@ -159,36 +140,12 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
       timing.skip("local_import", "no_local_input");
     }
     const feedbackRuntime = buildRuntimeConfig();
-    await timing.run("feedback_load", async () => {
-      consumedEventIds = new Set(Array.isArray(learningState.consumed_feedback_event_ids) ? learningState.consumed_feedback_event_ids.map(String) : []);
-      if (feedbackRuntime.layout === "installed" && activeMigrationWorkspace(feedbackRuntime.userDataRoot)) {
-        if (options.feedback) throw new Error("MIGRATION_LEGACY_LOCAL_FEEDBACK_INPUT_REVIEW");
-        return;
-      }
-      if (options.feedback) {
-        const incoming = await readFeedbackJsonl(options.feedback, { tolerateIncompleteTail: false });
-        const feedbackOperation = recoveryCoordinator && incoming.length
-          ? await recoveryCoordinator.prepareFileOperation({ type: "metadata_state", targetId: repository.feedbackPath, targetPath: repository.feedbackPath, input: { eventIds: incoming.map((event) => event.event_id || "").filter(Boolean) }, retryable: false })
-          : null;
-        for (const event of incoming) await repository.appendFeedback(event, { source: options.feedback });
-        if (feedbackOperation) await recoveryCoordinator.completeFileOperation(feedbackOperation, repository.feedbackPath, { eventCount: incoming.length });
-      }
-      const persistedFeedback = await readFeedbackJsonl(repository.feedbackPath);
-      const pendingFeedback = [];
-      seenPendingEventIds = new Set();
-      for (const event of persistedFeedback) {
-        const eventId = String(event?.event_id || "").trim();
-        if (!eventId || consumedEventIds.has(eventId) || seenPendingEventIds.has(eventId)) continue;
-        seenPendingEventIds.add(eventId);
-        pendingFeedback.push(event);
-      }
-      normalizedFeedbackRows = feedbackRows(pendingFeedback, repository);
-    }, () => ({ feedback_consumed_count: normalizedFeedbackRows.length }));
+    timing.skip("feedback_load", "canonical_rating_evidence");
     const stage1 = dependencies.runStage1 || (await import(`../stage1/main.mjs?local=${Date.now()}`)).runResearchOsPipeline;
     const previousPapers = new Map(repository.papers.map(paper => [paper.local_id, paper]));
     const { reviewRoot: ratingRoot } = feedbackRuntime;
     const activeDecisionKeys = async () => new Set(
-      currentPaperFeedback(await readCanonicalFeedback(ratingRoot)).flatMap(entry => entry.decisionRevision || entry.feedback ? entry.keys : [])
+      currentPaperFeedback(await readCanonicalFeedback(ratingRoot)).flatMap(entry => entry.decisionRevision ? entry.keys : [])
     );
     const hasManualHistory = (paper, keys) => getLiteratureIdentityKeys(paper).some(key => keys.has(key));
     let semanticRetryCandidates = [];
@@ -210,26 +167,12 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
         const previous = previousPapers.get(match.local_id);
         return canRetrySemantic(previous) ? { exists: false } : match;
       },
-      normalizedFeedbackRows,
-      feedbackSource: repository.feedbackPath,
       learningLlmClient: dependencies.learningLlmClient,
-      feedbackActionSink: async (rows) => ({
-        feedback_used_for_item_actions: rows.length > 0,
-        feedback_item_actions_default_enabled: true,
-        feedback_item_actions_mode: "local",
-        planned_actions_count: rows.length,
-        executed_actions_count: rows.length,
-        skipped_actions_count: 0,
-        failed_actions_count: 0,
-        collection_scope_guard_enabled: false,
-        collection_scope_blocked_count: 0,
-        collection_scope_blocked_samples: [],
-        status: rows.length ? "applied_local" : "no_feedback_rows",
-      }),
       skipZotero: true,
       zoteroBoundaries: dependencies.zoteroBoundaries || {},
-    }), (result) => ({ candidate_count: result.triagedAll?.length || 0, feedback_consumed_count: normalizedFeedbackRows.length }));
+    }), (result) => ({ candidate_count: result.triagedAll?.length || 0, feedback_consumed_count: 0 }));
     if (!stage1Result?.ok) throw new Error("LOCAL_STAGE1_INCOMPLETE");
+    const feedbackSamplesUsed = Number(stage1Result.report?.steps?.med_query_learning?.feedback_samples_used || 0);
     if (semanticRetryCandidates.length) {
       const latestDecisions = await activeDecisionKeys();
       stage1Result.triagedAll = stage1Result.triagedAll.filter(item => {
@@ -273,18 +216,17 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
       if (localStateOperation) await recoveryCoordinator.completeFileOperation(localStateOperation, repository.papersPath, { identityCount: recoveryCoordinator.store.ledger.identities.length });
       if (sharedIndexOperation) await recoveryCoordinator.completeFileOperation(sharedIndexOperation, repository.sharedIndexPath, { identityCount: recoveryCoordinator.store.ledger.identities.length });
       const learningOperation = recoveryCoordinator
-        ? await recoveryCoordinator.prepareFileOperation({ type: "metadata_state", targetId: repository.learningPath, targetPath: repository.learningPath, input: { runId, feedbackEvents: normalizedFeedbackRows.length }, retryable: false })
+        ? await recoveryCoordinator.prepareFileOperation({ type: "metadata_state", targetId: repository.learningPath, targetPath: repository.learningPath, input: { runId, feedbackEvents: feedbackSamplesUsed }, retryable: false })
         : null;
       await repository.saveLearningState({
         ...learningState,
         run_id: runId,
         preference_learning_audit: path.join(stage1Result.pipeDir, "preference_learning_audit.json"),
-        feedback_events_used: normalizedFeedbackRows.length,
-        consumed_feedback_event_ids: [...consumedEventIds, ...seenPendingEventIds],
+        feedback_events_used: feedbackSamplesUsed,
       });
-      if (learningOperation) await recoveryCoordinator.completeFileOperation(learningOperation, repository.learningPath, { feedbackEvents: normalizedFeedbackRows.length });
+      if (learningOperation) await recoveryCoordinator.completeFileOperation(learningOperation, repository.learningPath, { feedbackEvents: feedbackSamplesUsed });
       if (recoveryCoordinator) await recoveryCoordinator.store.setStage("state_persist", "verified", { created: persistence.created, updated: persistence.updated });
-    }, () => ({ created_count: persistence.created, updated_count: persistence.updated, feedback_consumed_count: normalizedFeedbackRows.length }));
+    }, () => ({ created_count: persistence.created, updated_count: persistence.updated, feedback_consumed_count: 0 }));
 
     const runDir = path.join(repository.runsDir, runId);
     const sourcePath = path.join(runDir, "local_export_source.json");
@@ -325,7 +267,7 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
       localPersistence: persistence,
       createdItems: literatureItems,
       humanReviewCount: createdLiteratureItems.filter((item) => item.needs_human_review).length,
-      feedbackCount: normalizedFeedbackRows.length,
+      feedbackCount: feedbackSamplesUsed,
       translationSummary: { success_count: generatedTranslations.generated_count },
       artifacts: exportManifest.artifacts,
       outputRoot: exportManifest.outputRoot,
@@ -358,7 +300,7 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
     businessSucceeded = true;
     if (recoveryCoordinator) await recoveryCoordinator.store.setRunStatus(recoveryCoordinator.store.ledger.operations.every((operation) => operation.status === "verified") ? "completed" : "incomplete");
     await writeTiming(timingPath, finalTimingReport);
-    return { ok: true, ...(stage1Result.report?.rating_degraded ? { status: "completed_with_warnings", rating_degraded: true } : {}), run_id: runId, output_root: options.outputRoot, imported: imported.items.length, import_errors: imported.errors, persistence, feedback_events_used: normalizedFeedbackRows.length, export_path: exported.exportAudit.actual_output_path, export_manifest: exportManifest, run_summary: runSummary, stage5_notification: stage5Notification, notification_health_observations: stage1Result.report?.notification_health_observations || [], housekeeping, timing_path: timingPath, timings: finalTimingReport };
+    return { ok: true, ...(stage1Result.report?.rating_degraded ? { status: "completed_with_warnings", rating_degraded: true } : {}), run_id: runId, output_root: options.outputRoot, imported: imported.items.length, import_errors: imported.errors, persistence, feedback_events_used: feedbackSamplesUsed, export_path: exported.exportAudit.actual_output_path, export_manifest: exportManifest, run_summary: runSummary, stage5_notification: stage5Notification, notification_health_observations: stage1Result.report?.notification_health_observations || [], housekeeping, timing_path: timingPath, timings: finalTimingReport };
   } catch (error) {
     businessError = error;
     if (recoveryCoordinator) await recoveryCoordinator.store.setRunStatus("failed").catch(() => {});
@@ -412,18 +354,19 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
 }
 
 export async function main(argv = process.argv.slice(2), dependencies = {}) {
-  return withLocalWorkflowLease(parseLocalArgs(argv), { ...dependencies, startupGate: true }, deps => executeLocalMain(argv, deps));
-}
-async function executeLocalMain(argv = process.argv.slice(2), dependencies = {}) {
   const options = parseLocalArgs(argv);
+  if (options.feedback) throw new Error("MIGRATION_LEGACY_LOCAL_FEEDBACK_INPUT_REVIEW");
+  return withLocalWorkflowLease(options, { ...dependencies, startupGate: true }, deps => executeLocalMain(options, deps));
+}
+async function executeLocalMain(options, dependencies) {
   if (options.help) {
-    console.log("Usage: node workflow/tools/local/main.mjs [--output-root PATH] [--input FILE_OR_DIR] [--feedback JSONL] [--llm-mode disabled|mock|real] [--email ADDRESS] [--force-resend]\nThe sender transport must be configured by the deployer.");
+    console.log("Usage: node workflow/tools/local/main.mjs [--output-root PATH] [--input FILE_OR_DIR] [--llm-mode disabled|mock|real] [--email ADDRESS] [--force-resend]\nThe sender transport must be configured by the deployer.");
     return { ok: true, help: true };
   }
   const runRoot = path.join(path.resolve(options.outputRoot || "."), "runs");
   const profile = String(process.env.PAPERECHO_RUN_PROFILE || "standard");
   const configHash = String(process.env.PAPERECHO_CONFIG_HASH || canonicalQueryHash({ mode: "local", profile, outputRoot: options.outputRoot }));
-  const inputHash = String(process.env.PAPERECHO_INPUT_HASH || canonicalQueryHash({ mode: "local", input: options.input || "", feedback: options.feedback || "" }));
+  const inputHash = String(process.env.PAPERECHO_INPUT_HASH || canonicalQueryHash({ mode: "local", input: options.input || "", feedback: "" }));
   let result;
   if (options.resume) {
     if (!/-fixed-launcher\/runner$/.test(String(process.env.PAPERECHO_LAUNCHER_ID || ""))) throw new Error("RECOVERY_CONTROLLED_LAUNCHER_REQUIRED");

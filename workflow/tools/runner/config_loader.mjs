@@ -7,8 +7,10 @@ import { MODES, PROFILES, RUNNER_SCHEMA_VERSION, SUPPORTED_RUNNER_CONFIG_SCHEMAS
 import { canonicalQueryHash } from "../stage1/source_state.mjs";
 import { APPLICATION_SCHEMA_VERSION, DOMAIN_SECTIONS, validateApplicationSections, normalizeNotificationPreferences } from '../lib/application_config.mjs';
 import { copyEnvironment, mapCredentialReference } from '../lib/credential_registry.mjs';
-import { resolveRuntimePaths, prepareRuntimePaths, assertRuntimeDataPath, assertNotHistoricalArchive } from '../lib/runtime_config.mjs';
-import { activeMigrationWorkspace } from '../recovery/workspace_migration_selection.mjs';
+import { resolveRuntimePaths, prepareRuntimePaths, assertRuntimeDataPath, assertNotHistoricalArchive, buildRuntimeConfig } from '../lib/runtime_config.mjs';
+import { readBoundedJson } from '../lib/atomic_json.mjs';
+import { BACKUP_LIMITS, sha256 } from '../lib/backup_format.mjs';
+import { activeMigrationWorkspace, migrationFactsName, migrationReceiptName } from '../recovery/workspace_migration_selection.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const DEFAULT_CONFIG_PATH = path.join(REPO_ROOT, "config", "paperecho.config.json");
@@ -294,11 +296,18 @@ export async function resolveRunnerConfiguration(cliOptions, dependencies = {}) 
     assertRuntimeDataPath(paths, requestedPath);
     assertNotHistoricalArchive(requestedPath);
   }
-  prepareRuntimePaths(paths, { readOnly: dependencies.readOnly === true });
+  prepareRuntimePaths(paths, { readOnly: true });
   const loaded = await loadConfigFile({ requestedPath, source: configSource, fsApi, cwd });
-  const migratedWorkspace = paths.layout === 'installed' && activeMigrationWorkspace(paths.userDataRoot);
-  if (migratedWorkspace && loaded.config?.schemaVersion !== APPLICATION_SCHEMA_VERSION) {
-    fail('MIGRATION_CANONICAL_CONFIG_REQUIRED', '已迁移工作区必须使用迁移后的应用配置');
+  const historical = dependencies.historical === true && dependencies.readOnly === true;
+  const migratedWorkspace = !historical && paths.layout === 'installed' && activeMigrationWorkspace(paths.userDataRoot);
+  if (!historical && (loaded.config || migratedWorkspace) && loaded.config?.schemaVersion !== APPLICATION_SCHEMA_VERSION) {
+    fail('MIGRATION_CANONICAL_CONFIG_REQUIRED', '工作区配置需要迁移后才能运行');
+  }
+  const oneShotLocal = !historical && !loaded.config && cliOptions.mode === "local" && Boolean(cliOptions.provided?.input && cliOptions.input);
+  if (!historical && !loaded.config) {
+    const legacyOwners = paths.layout !== 'dev' && Object.keys(DOMAIN_SECTIONS)
+      .some(file => existsSync(path.join(paths.userDataRoot, 'config', file)));
+    if (legacyOwners) fail('MIGRATION_CANONICAL_CONFIG_REQUIRED', '发现旧版配置文件，请迁移工作区');
   }
   const config = normalizeNotificationPreferences(loaded.config);
   const configSelection = selectConfigMode(config);
@@ -317,6 +326,8 @@ export async function resolveRunnerConfiguration(cliOptions, dependencies = {}) 
   const pathSection = validatePathSection(mode, config?.[mode]);
   const configDir = loaded.configPath ? path.dirname(loaded.configPath) : cwd;
   const effectiveEnv = copyEnvironment(env);
+  delete effectiveEnv.PAPERECHO_LOCAL_INVOCATION_DEFAULTS;
+  if (oneShotLocal) effectiveEnv.PAPERECHO_LOCAL_INVOCATION_DEFAULTS = "1";
   if (paths.layout !== 'dev') {
     effectiveEnv.PAPERECHO_APPLICATION_ROOT = paths.applicationRoot;
     effectiveEnv.PAPERECHO_RESOURCE_ROOT = paths.resourceRoot;
@@ -370,8 +381,8 @@ export async function resolveRunnerConfiguration(cliOptions, dependencies = {}) 
     mapSecretReference({ target: effectiveEnv, sourceEnv: env, canonicalName: "EASYSCHOLAR_SECRET_KEY", envName: common.value.journalQualityApiKeyEnv, secretStatus });
   }
 
-  if (has(common.llm, "preferenceConfig") && common.llm.preferenceConfig) effectiveEnv.PREFERENCE_LEARNING_CONFIG_PATH = resolveRelative(common.llm.preferenceConfig, configDir);
-  if (has(common.llm, "translationConfig") && common.llm.translationConfig) effectiveEnv.TITLE_TRANSLATION_CONFIG_PATH = resolveRelative(common.llm.translationConfig, configDir);
+  if (historical && has(common.llm, "preferenceConfig") && common.llm.preferenceConfig) effectiveEnv.PREFERENCE_LEARNING_CONFIG_PATH = resolveRelative(common.llm.preferenceConfig, configDir);
+  if (historical && has(common.llm, "translationConfig") && common.llm.translationConfig) effectiveEnv.TITLE_TRANSLATION_CONFIG_PATH = resolveRelative(common.llm.translationConfig, configDir);
   if (has(common.llm, "preferenceApiKeyEnv")) mapSecretReference({ target: effectiveEnv, sourceEnv: env, canonicalName: "PREFERENCE_LEARNING_API_KEY", envName: common.llm.preferenceApiKeyEnv, secretStatus });
   if (has(common.llm, "translationApiKeyEnv")) mapSecretReference({ target: effectiveEnv, sourceEnv: env, canonicalName: "TITLE_TRANSLATION_API_KEY", envName: common.llm.translationApiKeyEnv, secretStatus });
 
@@ -423,8 +434,8 @@ export async function resolveRunnerConfiguration(cliOptions, dependencies = {}) 
   const input = provided.input ? cliOptions.input : resolveRelative(pathSection.input, configDir);
   const outputRoot = provided.outputRoot ? cliOptions.outputRoot : resolveRelative(pathSection.outputRoot, configDir) || (paths.layout !== 'dev' && mode === 'local' ? path.join(paths.userDataRoot, 'review_results', 'local') : '');
   const feedback = provided.feedback ? cliOptions.feedback : resolveRelative(pathSection.feedback, configDir);
-  if (migratedWorkspace && mode === 'local' && feedback) {
-    fail('MIGRATION_LEGACY_LOCAL_FEEDBACK_INPUT_REVIEW', '已迁移工作区的人工评级请使用工作台');
+  if (!historical && (feedback || config?.local?.feedback)) {
+    fail('MIGRATION_LEGACY_LOCAL_FEEDBACK_INPUT_REVIEW', '旧版相对反馈需保留为历史记录，当前人工评级请使用工作台');
   }
   const statePaths = [effectiveEnv.ZOTERO_PROJECT_ROOT, effectiveEnv.review_results_OUTPUT_ROOT, effectiveEnv.review_results_ROOT,
     effectiveEnv.PAPERECHO_APPLICATION_CONFIG, effectiveEnv.PAPERECHO_SOURCE_STATE_ROOT,
@@ -433,6 +444,27 @@ export async function resolveRunnerConfiguration(cliOptions, dependencies = {}) 
     if (paths.layout !== 'dev') assertRuntimeDataPath(paths, path.resolve(value));
     assertNotHistoricalArchive(value);
   }
+  if (!historical && !loaded.config && cliOptions.action === 'run' && !oneShotLocal) {
+    fail('CONFIG_CANONICAL_REQUIRED', '请先保存工作区配置，再运行任务');
+  }
+  if (migratedWorkspace) {
+    const receipt = await readBoundedJson(paths.userDataRoot, path.join(paths.userDataRoot, migrationReceiptName));
+    const facts = await readBoundedJson(paths.userDataRoot, path.join(paths.userDataRoot, migrationFactsName));
+    if (!facts || !MODES.has(facts.mode) || sha256(Buffer.from(JSON.stringify(facts))) !== receipt?.evidenceSha256) {
+      fail('MIGRATION_PREPARED_EVIDENCE_MISSING', '无法确认工作区迁移凭据，请核对原选择记录和加密备份');
+    }
+    if (facts.mode !== 'local') {
+      const { reviewRoot } = buildRuntimeConfig({ cwd: paths.applicationRoot, env: effectiveEnv, argv: [] });
+      const fallback = path.join(reviewRoot, `feedback-admissions-${facts.mode}.json`);
+      const admissionFile = facts.feedbackAdmissions ? path.resolve(paths.userDataRoot, facts.feedbackAdmissions.path) : fallback;
+      const admissions = await readBoundedJson(paths.userDataRoot, admissionFile, { maxBytes: BACKUP_LIMITS.fileBytes });
+      if (admissions?.schemaVersion !== 1 || !Array.isArray(admissions.records) || !Array.isArray(admissions.runs)
+        || admissions.historicalImport?.version !== 1 || admissions.historicalImport.manifestSha256 !== receipt.manifestSha256) {
+        fail('MIGRATION_FEEDBACK_ADMISSIONS_REQUIRED', '请使用原加密备份重新执行 migrate --activate，完成历史反馈迁移');
+      }
+    }
+  }
+  if (!dependencies.readOnly) prepareRuntimePaths(paths);
   const configPathDisplay = safeConfigPath(loaded.configPath, cwd);
   const options = {
     ...cliOptions,

@@ -112,6 +112,19 @@ async function runtimeFacts(stage, manifest, config) {
   };
 }
 
+
+export async function persistHistoricalFeedbackAdmissions({ manifest, manifestSha256, source, destination = source }) {
+  if (!['desktop', 'web'].includes(manifest.mode)) return null;
+  const { ReviewQueryService } = await import('../lib/control_review_query_service.mjs');
+  const query = context => new ReviewQueryService({ root: context.projectRoot, context });
+  const runRoot = relative(source.workspaceRoot, source.runRoot);
+  const runIds = new Set(manifest.files.flatMap(file =>
+    path.posix.dirname(path.posix.dirname(file.path)) === runRoot && path.posix.basename(file.path) === 'run_group.json'
+      ? [path.posix.basename(path.posix.dirname(file.path))] : []));
+  const state = await query(source).importHistoricalAdmissions(manifest.mode, runIds, manifestSha256, query(destination));
+  return { path: path.posix.join(manifest.roots.review, `feedback-admissions-${manifest.mode}.json`), sha256: hash(state) };
+}
+
 export async function convertHistoricalWorkspace({ stage, manifest, signal, checkpoint = async () => {} }) {
   const configFile = path.join(stage, manifest.configEntry);
   const original = await readBoundedJson(stage, configFile);
@@ -163,7 +176,15 @@ export async function convertHistoricalWorkspace({ stage, manifest, signal, chec
   }
   const after = await runtimeFacts(stage, manifest, candidate);
   if (hash(before) !== hash(after)) throw fail('MIGRATION_BUSINESS_FACT_MISMATCH');
-  const evidence = { schemaVersion: 1, configBefore: original.schemaVersion, configAfter: candidate.schemaVersion,
+  const reviewRoot = path.join(stage, manifest.roots.review);
+  const feedbackAdmissions = await persistHistoricalFeedbackAdmissions({
+    manifest, manifestSha256: hash(manifest), source: {
+      workspaceRoot: stage, reviewRoot, researchRoot: path.join(stage, manifest.roots.research),
+      projectRoot: workspacePath(stage, path.join(stage, 'config'), candidate.common?.projectRoot) || stage,
+      runRoot: path.join(reviewRoot, 'runs'), mode: manifest.mode,
+    },
+  });
+  const evidence = { schemaVersion: 1, feedbackAdmissions, configBefore: original.schemaVersion, configAfter: candidate.schemaVersion,
     mode: manifest.mode, before, after, originalConfigSha256: hash(original), canonicalConfigSha256: hash(candidate), relativeFeedbackReplay: 'preserved-without-replay' };
   await writeAtomicJson(path.join(stage, '.paperecho-migration-facts.json'), evidence);
   return evidence;

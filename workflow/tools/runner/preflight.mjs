@@ -11,6 +11,7 @@ import { resolveStage5Request } from "../stage5/main.mjs";
 import { resolveLlmRuntime } from "../lib/llm_json_support.mjs";
 import { buildRuntimeConfig, resolveRuntimePaths, assertNotHistoricalArchive } from "../lib/runtime_config.mjs";
 import { readBoundedJson } from '../lib/atomic_json.mjs';
+import { BACKUP_LIMITS } from '../lib/backup_format.mjs';
 import { inspectRestoreTransaction } from '../recovery/restore_transaction_status.mjs';
 import { inspectStartupRecovery } from '../recovery/run_recovery.mjs';
 import { RUNNER_SCHEMA_VERSION } from "./constants.mjs";
@@ -105,7 +106,6 @@ export function buildExecutionPlan(options, { env = process.env, repoRoot = REPO
   if (options.mode === "local") {
     if (!options.resume && options.input) args.push("--input", options.input);
     args.push("--output-root", options.outputRoot);
-    if (!options.resume && options.feedback) args.push("--feedback", options.feedback);
   }
   if (!options.resume && options.llmMode) args.push("--llm-mode", options.llmMode);
   if (!options.resume && options.email) args.push("--email", options.email);
@@ -125,7 +125,7 @@ export function buildExecutionPlan(options, { env = process.env, repoRoot = REPO
     for (const name of ["ZOTERO_BACKEND", "ZOTERO_API_KEY", "ZOTERO_USER_ID", "ZOTERO_GROUP_ID", "ZOTERO_LIBRARY_TYPE", "ZOTERO_API_BASE", "ZOTERO_EXE"]) delete childEnv[name];
   }
   childEnv.PAPERECHO_CONFIG_HASH = options.recoveryConfigHash || canonicalQueryHash({ mode: options.mode, profile: options.profile });
-  childEnv.PAPERECHO_INPUT_HASH = options.recoveryInputHash || canonicalQueryHash({ mode: options.mode, input: options.input || "", feedback: options.feedback || "" });
+  childEnv.PAPERECHO_INPUT_HASH = options.recoveryInputHash || canonicalQueryHash({ mode: options.mode, input: options.input || "", feedback: "" });
   childEnv.PAPERECHO_RUN_PROFILE = options.profile;
   if (options.scheduledDaily) {
     childEnv.review_results_ORCHESTRATOR_TRIGGER = "scheduled";
@@ -225,16 +225,6 @@ export async function runPreflight(options, dependencies = {}) {
         requiredMissing.push({ ...missing("readable Local input", "导入本地文献", "检查 local.input/--input 路径和读取权限", "input"), section: "local" });
       }
     }
-    if (options.feedback && !options.resume) {
-      try {
-        const stat = await fsApi.stat(options.feedback);
-        if (!stat.isFile() || path.extname(options.feedback).toLowerCase() !== ".jsonl") throw new Error("unsupported");
-        await fsApi.access(options.feedback, fs.constants.R_OK);
-        readiness.push({ name: "local_feedback", status: "ready" });
-      } catch {
-        requiredMissing.push({ ...missing("readable Local feedback JSONL", "导入显式反馈事件", "检查 local.feedback/--feedback 文件及扩展名", "input"), section: "local" });
-      }
-    }
     if (options.outputRoot) {
       if (unsafeOutputRoot(options.outputRoot, { repoRoot, homeDir: dependencies.homeDir || os.homedir() })) {
         requiredMissing.push({ ...missing("safe Local output root", "避免状态写入根目录/仓库/用户目录", "选择专用 local.outputRoot", "input"), section: "local" });
@@ -274,9 +264,28 @@ export async function runPreflight(options, dependencies = {}) {
 
   if (options.profile === "complete" && !options.requireLlm && !options.resume) warnings.push("complete 仅强制用户明确请求的功能；未隐式要求真实 LLM");
   const runtime = buildRuntimeConfig({ cwd: repoRoot, env });
+  const unappliedHistoricalRuns = [];
   const startupRecovery = await inspectStartupRecovery({ runRoot: buildExecutionPlan(options, { env, repoRoot, entries }).runRoot,
     researchRoot: options.mode === 'local' ? undefined : runtime.researchRoot, resumeRunId: options.resume, automatic: Boolean(options.scheduledDaily),
-    dataRoots: [runtime.projectRoot, runtime.reviewRoot, options.outputRoot].filter(Boolean) });
+    dataRoots: [runtime.projectRoot, runtime.reviewRoot, options.outputRoot].filter(Boolean) }, {
+    onVerifiedHistoricalRun: ({ runId }, run) => {
+      if (options.mode !== 'local' && run.pipelineMode === options.mode && run.status === 'completed'
+        && run.feedbackContractVersion !== 1 && run.artifacts?.some(artifact => artifact.kind === 'weekly_export')) {
+        unappliedHistoricalRuns.push(runId);
+      }
+    },
+  });
+  if (!startupRecovery.blocking && unappliedHistoricalRuns.length) {
+    let imported;
+    try {
+      imported = await readBoundedJson(runtime.reviewRoot, path.join(runtime.reviewRoot, `feedback-admissions-${options.mode}.json`),
+        { maxBytes: BACKUP_LIMITS.fileBytes });
+    } catch { /* A missing or unreadable admission scope requires review. */ }
+    const known = new Set(Array.isArray(imported?.runs) ? imported.runs : []);
+    if (unappliedHistoricalRuns.some(runId => !known.has(runId))) {
+      requiredMissing.push(missing('historical feedback migration', '历史文献尚未迁移到反馈清单', '请参照升级文档，从加密备份迁移历史工作区', 'recovery'));
+    }
+  }
   if (startupRecovery.blocking && !startupRecovery.canResume) {
     const historical = startupRecovery.code === 'STARTUP_HISTORICAL_LEDGER_MISSING';
     requiredMissing.push(missing('startup recovery', historical ? '历史运行缺少操作账本，无法确认外部写入结果' : '先前运行的安全终态尚未确认',
@@ -298,7 +307,7 @@ export async function runPreflight(options, dependencies = {}) {
     resolvedEntry: safePath(entry, repoRoot),
     resolvedArgs: buildExecutionPlan(options, { env, repoRoot, entries }).args.map((value, index, args) => {
       if (args[index - 1] === "--email") return "<configured-recipient>";
-      if ([options.input, options.outputRoot, options.feedback].includes(value)) return safePath(value, repoRoot);
+      if ([options.input, options.outputRoot].includes(value)) return safePath(value, repoRoot);
       return value;
     }),
     canRun,

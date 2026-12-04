@@ -44,7 +44,7 @@ export async function upgradeFixture(t, { legacy = false, schema = 6, layout = l
   const env = { PAPERECHO_APPLICATION_ROOT: app, PAPERECHO_RESOURCE_ROOT: resource, PAPERECHO_LAYOUT: layout,
     ...(layout === 'dev' ? {} : { PAPERECHO_DATA_ROOT: data }), PAPERECHO_SKIP_DOTENV: '1' };
   if (secret) { await writeUpgradeFixture(path.join(data, '.env'), 'SMTP_PASS=dummy-upgrade-local-secret\n'); await secureCredentialFile(path.join(data, '.env')); }
-  const context = await resolveApplicationRuntimeContext({ env, readOnly: true });
+  const context = await resolveApplicationRuntimeContext({ env, readOnly: true, historical: true });
   context.backupInputs = [path.join(data, 'input.json')]; context.backupConfigHash = sha256(await fs.readFile(context.configPath));
   const backupEnv = externalSecretName ? { ...env, [externalSecretName]: 'dummy-external-backup-metadata-only' } : env;
   const backup = path.join(root, 'source.pebackup'); if (makeBackup) await new BackupService({ context, env: backupEnv }).create({ output: backup, password: upgradePassword() });

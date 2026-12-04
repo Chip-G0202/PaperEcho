@@ -244,12 +244,13 @@ export class ReviewQueryService {
   async reviewData({ runs, carry = false, captureAdmission = false } = {}) {
     runs ??= await this.runs();
     const localHistory = carry && Boolean(this.localRepository);
+    if (carry && !localHistory) runs = runs.filter(run => run.feedbackContractVersion === 1);
     const weekly = await this.latestWeeklyData({ runs, localHistory });
     const state = this.localRepository ? { records: [] } : await readPendingPaperReview(this.reviewRoot);
     const scope = await this.currentReviewScope(weekly, { pendingRecords: state.records, runs, captureAdmission });
     if (!scope && !weekly) {
       if (!carry || !modeBackend[this.mode]) return null;
-      const archive = await this.reviewAdmissions(this.mode, null, runs);
+      const archive = await this.readReviewAdmissions(this.mode);
       if (!archive.length) return null;
       const runId = archive.at(-1).paper._admissionRunId;
       return { run: { runId, pipelineMode: this.mode }, report: {}, writeback: null, scopeItems: [], currentItems: [],
@@ -292,7 +293,7 @@ export class ReviewQueryService {
     const held = active.filter((item) => !identityKeys(item).some((key) => admittedKeys.has(key))).map((item) => ({ ...item, _heldReview: item['写回状态'] !== '已写回', _activeManualItem: item }));
     const live = [...weeklyItems, ...held];
     const currentMode = this.mode || (weekly || scope).run.pipelineMode;
-    const archive = carry && !localHistory && modeBackend[currentMode] ? await this.reviewAdmissions(currentMode, null, runs) : [];
+    const archive = carry && !localHistory && modeBackend[currentMode] ? await this.readReviewAdmissions(currentMode) : [];
     const records = this.mergeAdmissions(archive, live.map(paper => ({
       paper, keys: identityKeys(paper),
     })));
@@ -325,39 +326,54 @@ export class ReviewQueryService {
     }
     return merged;
   }
-  async reviewAdmissions(mode, ownRun = null, runs = null) {
+  async readAdmissionState(mode) {
     const file = path.join(this.reviewRoot, `feedback-admissions-${mode}.json`);
-    const read = async () => {
-      const stat = await fs.lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
-      if (stat?.isSymbolicLink()) throw new Error('FEEDBACK_ADMISSIONS_INVALID');
-      const version = stat && `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
-      const cached = this.admissions.get(mode);
-      if (version && cached?.version === version) return cached.state;
-      const state = await this.read(file) ?? { schemaVersion: 1, runs: [], records: [] };
-      if (state.schemaVersion !== 1 || !Array.isArray(state.runs) || !Array.isArray(state.records)) throw new Error('FEEDBACK_ADMISSIONS_INVALID');
-      if (version) this.admissions.set(mode, { version, state });
-      return state;
-    };
-    const allRuns = runs ?? await this.runs();
-    const manifests = allRuns.filter(run =>
-      run.pipelineMode === mode && (run.runId === ownRun?.runId || ['completed', 'completed_with_warnings'].includes(run.status))
+    const stat = await fs.lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
+    if (stat?.isSymbolicLink()) throw new Error('FEEDBACK_ADMISSIONS_INVALID');
+    const version = stat && `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+    const cached = this.admissions.get(mode);
+    if (version && cached?.version === version) return cached.state;
+    const state = await this.read(file) ?? { schemaVersion: 1, runs: [], records: [] };
+    if (state.schemaVersion !== 1 || !Array.isArray(state.runs) || !Array.isArray(state.records)) throw new Error('FEEDBACK_ADMISSIONS_INVALID');
+    if (version) this.admissions.set(mode, { version, state });
+    return state;
+  }
+  async readReviewAdmissions(mode) {
+    return (await this.readAdmissionState(mode)).records;
+  }
+  async captureRunAdmissions(mode, runId) {
+    const own = await readBoundedJson(this.runRoot, path.join(this.runRoot, runId, 'run_group.json'));
+    if (own?.runId === runId && own.feedbackContractVersion === 1) {
+      await this.persistAdmissions(mode, [own], [own], { ownRunId: runId });
+    }
+  }
+  async importHistoricalAdmissions(mode, runIds, manifestSha256, destination = this) {
+    const runs = await this.runs();
+    const selected = runs.filter(run => runIds.has(run.runId));
+    return this.persistAdmissions(mode, runs, selected, { manifestSha256, destination });
+  }
+  async persistAdmissions(mode, allRuns, selected, { ownRunId, manifestSha256, destination = this }) {
+    const file = path.join(destination.reviewRoot, `feedback-admissions-${mode}.json`);
+    const manifests = selected.filter(run =>
+      run.pipelineMode === mode && (run.runId === ownRunId || ['completed', 'completed_with_warnings'].includes(run.status))
       && run.artifacts?.some(artifact => artifact.kind === 'weekly_export'));
-    const known = await read();
-    const completed = new Set(known.runs);
-    if (!manifests.some(run => !completed.has(run.runId))) return known.records;
     return withAtomicJsonLock(file, async () => {
-      const previous = await read();
-      const state = { ...previous, unavailable: [...(previous.unavailable || [])] };
+      const previous = await destination.readAdmissionState(mode);
+      if (manifestSha256 && previous.historicalImport?.version === 1 && previous.historicalImport.manifestSha256 === manifestSha256) return previous;
+      const state = { ...previous };
+      const unavailable = new Set(previous.unavailable || []);
       const processed = new Set(state.runs);
+      let imported = [];
       const latestAtPipeline = new Map([...allRuns].reverse().map(run => [this.pipeline(run), run.runId]));
       for (const run of [...manifests].reverse()) {
-        if (processed.has(run.runId)) continue;
+        if (processed.has(run.runId) && !(manifestSha256 && unavailable.has(run.runId))) continue;
         const pipeline = this.pipeline(run);
         const report = pipeline && await this.read(path.join(pipeline, 'run_report.json'));
-        const proven = report && (report.run_id ? report.run_id === run.runId : latestAtPipeline.get(pipeline) === run.runId);
+        const proven = report && (report.run_id ? report.run_id === run.runId
+          : manifestSha256 && latestAtPipeline.get(pipeline) === run.runId);
         const data = proven ? await this.reviewData({ runs: [run], captureAdmission: true }) : null;
         if (data?.run.runId !== run.runId) {
-          if (run.runId !== ownRun?.runId) { state.unavailable.push(run.runId); processed.add(run.runId); }
+          if (run.runId !== ownRunId) { unavailable.add(run.runId); processed.add(run.runId); }
           continue;
         }
         const rows = data.items.filter(paper => identityKeys(paper).length).map(paper => ({
@@ -366,14 +382,23 @@ export class ReviewQueryService {
             _admissionBinding: data.writeback?.rating_sync_run_id === run.runId
               ? ratingBinding(data.writeback, paper, modeBackend[mode]) : null },
         }));
-        state.records = this.mergeAdmissions(state.records, rows);
+        if (manifestSha256) imported = this.mergeAdmissions(imported, rows);
+        else state.records = this.mergeAdmissions(state.records, rows);
+        unavailable.delete(run.runId);
         processed.add(run.runId);
       }
-      if (processed.size !== state.runs.length) {
+      if (manifestSha256) {
+        // An old cross-reference must never replace a previously admitted item.
+        const priorKeys = new Set(previous.records.flatMap(row => row.keys));
+        state.records = [...imported.filter(row => !row.keys.some(key => priorKeys.has(key))), ...previous.records];
+        state.historicalImport = { version: 1, manifestSha256 };
+      }
+      if (manifestSha256 || processed.size !== state.runs.length) {
         state.runs = [...processed];
+        state.unavailable = [...unavailable];
         await writeAtomicJson(file, state);
       }
-      return state.records;
+      return state;
     });
   }
   async reviewRows(data, entries) {

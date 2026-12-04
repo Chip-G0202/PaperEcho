@@ -12,7 +12,7 @@ import { createRunRecoveryCoordinator } from '../tools/recovery/run_recovery.mjs
 import { finalizePendingPaperReview } from '../tools/lib/pending_paper_review.mjs';
 import { ruleSuggestionsLogPath } from '../tools/lib/screening_standards_paths.mjs';
 import { RuleSuggestionService } from '../tools/lib/control_rule_suggestion_service.mjs';
-const base = fileURLToPath(new URL('./.control-test-tmp/', import.meta.url));
+const base = process.env.PAPERECHO_CONTROL_TEST_TMP || fileURLToPath(new URL('./.control-test-tmp/', import.meta.url));
 const mockLlm = async () => ({ rules_added: ['优先关注中文机制研究'], rules_deleted: [], rules_changed: [], keywords_added: { required: [], optional: [], negative: [] }, keywords_removed: [], negative_keywords_added: [], unmapped_feedback: [] });
 async function setup(t, count = 0, options = {}) {
   await fs.mkdir(base, { recursive: true });
@@ -20,11 +20,11 @@ async function setup(t, count = 0, options = {}) {
   const reviewRoot = path.join(root, 'review_results', '文献评价');
   const pipeline = path.join(root, 'review_results', 'pipeline', 'fixture');
   const write = async (file, value) => { await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, typeof value === 'string' ? value : JSON.stringify(value)); };
-  await write(path.join(root, 'config', 'pubmed_pmc_search.json'), { keyword_groups: { required: ['test'], optional: [], negative: [] } });
-  await write(path.join(root, 'config', 'title_translation.config.json'), { model: 'mock', temperature: 0 });
-  await write(path.join(root, 'config', 'rss_sources.json'), { sources: [] });
+  await write(path.join(root, 'config', 'paperecho.config.json'), { schemaVersion: 6, mode: 'desktop',
+    pubmed: { keyword_groups: { required: ['test'], optional: [], negative: [] } },
+    translation: { model: 'mock', temperature: 0 }, rss: { sources: [] } });
   await write(path.join(reviewRoot, 'screening_standards.md'), '# 标准\n\n## 优先关注\n\n* 基线\n\n## 相对降权\n');
-  await write(path.join(reviewRoot, 'runs', 'weekly-1', 'run_group.json'), { schemaVersion: 1, runId: 'weekly-1', pipelineMode: 'desktop', startedAt: '2026-09-12T05:00:00Z', status: 'completed', artifacts: [{ kind: 'pipeline', rootKey: 'research', path: 'pipeline/fixture' }, { kind: 'weekly_export', rootKey: 'review', path: 'week/day' }] });
+  await write(path.join(reviewRoot, 'runs', 'weekly-1', 'run_group.json'), { schemaVersion: 1, runId: 'weekly-1', pipelineMode: 'desktop', feedbackContractVersion: 1, startedAt: '2026-09-12T05:00:00Z', status: 'completed', artifacts: [{ kind: 'pipeline', rootKey: 'research', path: 'pipeline/fixture' }, { kind: 'weekly_export', rootKey: 'review', path: 'week/day' }] });
   const items = Array.from({ length: count }, (_, i) => ({ title: `${i}: 中文 <img src=x onerror=alert(1)> ${'长标题'.repeat(i === 0 ? 1000 : 1)}`, doi: i % 2 ? '' : `10.1234/item-${i}`, pmid: String(12345 + i), grade: 'B', rule_grade:'B', semantic_grade:'B', source_channel: 'RSS', authors: ['作者 <script>'], journal: '期刊', needs_human_review: i === 0 }));
   await write(path.join(pipeline, 'run_report.json'), { steps: { med_weekly_synthesis: { completed: true } } });
   await write(path.join(pipeline, 'desktop_daily_review_source.json'), { triaged: items });
@@ -267,10 +267,10 @@ test('latest Weekly: zero, 1000 items, long title, Chinese, missing DOI, paginat
   assert.equal(sequential.unratedTotal, 1000);
   // The B/B article belongs to feedback despite its historical review flag.
   assert.deepEqual((await app.get('/api/pending-summary')).json, { normal: 1000, manual: 0, rules: 0 });
-  const submit = { runId: weekly.runId, paperId: weekly.items[0].id, value: 'highly_relevant', requestId: 'http-feedback' };
+  const submit = { runId: weekly.runId, paperId: weekly.items[0].id, manualGrade: 'A', expectedRevision: null, requestId: 'http-feedback' };
   assert.equal((await app.post('/api/feedback', submit)).status, 200);
   assert.equal((await app.post('/api/feedback', submit)).json.duplicate, true);
-  assert.equal((await app.get('/api/weekly')).json.items[0].feedback, 'highly_relevant');
+  assert.equal((await app.get('/api/weekly')).json.items[0].manualGrade, 'A');
   assert.deepEqual((await app.get('/api/pending-summary')).json, { normal: 999, manual: 0, rules: 0 });
   assert.equal((await app.post('/api/feedback', { ...submit, paperId: 'unknown' })).status, 400);
   const status = (await app.get('/api/status')).json;
@@ -287,7 +287,7 @@ test('current held D disagreement reaches completed Manual through its durable r
   assert.equal(page.items[0].zotero, 'not_written');
   assert.deepEqual((await app.get('/api/pending-summary')).json, { normal: 0, manual: 1, rules: 0 });
   assert.equal((await app.get('/api/status')).json.needsReview, 1);
-  const decision={runId:page.runId,paperId:page.items[0].id,manualGrade:'B',requestId:'held-rescue-b'};
+  const decision={runId:page.runId,paperId:page.items[0].id,manualGrade:'B',expectedRevision:null,requestId:'held-rescue-b'};
   assert.equal((await app.post('/api/feedback',decision)).status,200);
   assert.equal((await app.post('/api/feedback',decision)).json.duplicate,true);
   assert.equal((await app.get('/api/pending-summary')).json.manual,0);
@@ -299,14 +299,14 @@ test('held paper remains reviewable when no Weekly export completed', async (t) 
     { title: '中文标题与跨次待审文献', doi: '10.1234/no-weekly', grade: 'C', rule_grade: 'C', llm_review_grade: 'B', final_grade: 'C', needs_human_review: true },
   ];
   await finalizePendingPaperReview({ reviewRoot: app.reviewRoot, items });
-  await app.write(path.join(app.reviewRoot, 'runs/held-1/run_group.json'), { schemaVersion: 1, runId: 'held-1', pipelineMode: 'desktop', startedAt: '2026-09-13T05:00:00Z', artifacts: [{ kind: 'pipeline', rootKey: 'research', path: 'pipeline/fixture' }] });
+  await app.write(path.join(app.reviewRoot, 'runs/held-1/run_group.json'), { schemaVersion: 1, runId: 'held-1', pipelineMode: 'desktop', feedbackContractVersion: 1, startedAt: '2026-09-13T05:00:00Z', artifacts: [{ kind: 'pipeline', rootKey: 'research', path: 'pipeline/fixture' }] });
   await app.write(path.join(app.pipeline, 'run_report.json'), { run_id: 'held-1' });
   await app.write(path.join(app.pipeline, 'triaged_items.json'), items);
   const page = (await app.get('/api/weekly')).json;
   assert.equal(page.runId, 'held-1');
   assert.equal(page.total, 1);
   assert.equal((await app.get('/api/pending-summary')).json.manual, 1);
-  const decision = { runId: page.runId, paperId: page.items[0].id, manualGrade: 'D', requestId: 'no-weekly-d' };
+  const decision = { runId: page.runId, paperId: page.items[0].id, manualGrade: 'D', expectedRevision: null, requestId: 'no-weekly-d' };
   assert.equal((await app.post('/api/feedback', decision)).status, 200);
   assert.equal((await app.post('/api/feedback', decision)).json.duplicate, true);
   assert.equal((await app.get('/api/pending-summary')).json.manual, 0);
@@ -331,7 +331,7 @@ test('research POST only saves; successful workflow publishes for existing accep
   assert.equal((await app.post('/api/decision', decision)).json.duplicate, true);
   assert.equal((await app.post('/api/settings', { id: 'translation.model', value: 'new-model' })).status, 200);
   assert.equal((await app.post('/api/settings', { updates: [{ id: 'translation.model', value: 'batch-model' }, { id: 'translation.temperature', value: 0.4 }] })).status, 200);
-  assert.equal(JSON.parse(await fs.readFile(path.join(app.root, 'config', 'title_translation.config.json'))).model, 'batch-model');
+  assert.equal(JSON.parse(await fs.readFile(path.join(app.root, 'config', 'paperecho.config.json'))).translation.model, 'batch-model');
   assert.equal((await app.post('/api/settings', { id: 'translation.temperature', value: 20 })).status, 400);
   assert.equal((await app.post('/api/settings', { id: 'rss.sources', value: [{ name: '中文 RSS', url: 'https://example.com/rss', enabled: false }] })).status, 200);
   assert.equal((await app.post('/api/settings', { id: 'rss.sources', value: [{ name: 'x', url: 'file:///sensitive', enabled: true }] })).status, 400);
@@ -369,7 +369,7 @@ test('credential HTTP replace/clear and high-risk decisions apply only validated
   assert.equal(result.status, 200); assert.equal(result.json.status, 'accepted');
   assert.equal(result.json.application_status, 'applied'); assert.equal(result.json.formal_rules_modified, true);
   assert.equal(await fs.readFile(path.join(app.reviewRoot, 'screening_standards.md'), 'utf8'), before);
-  assert.match(await fs.readFile(path.join(app.root, 'config', 'pubmed_pmc_search.json'), 'utf8'), /中文机制/);
+  assert.match(JSON.stringify(JSON.parse(await fs.readFile(path.join(app.root, 'config', 'paperecho.config.json'))).pubmed), /中文机制/);
   assert.equal(JSON.parse(await fs.readFile(log, 'utf8')).suggestions[0].status, 'accepted');
   const savedHigh = (await app.get('/api/suggestions')).json.find((entry) => entry.id === 'high');
   assert.equal(savedHigh, undefined);

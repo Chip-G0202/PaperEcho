@@ -66,7 +66,7 @@ export class UpgradeMigrationService extends UpgradePreflightService {
     const sourceEnv = { PAPERECHO_APPLICATION_ROOT: input.sourceApplicationRoot, PAPERECHO_RESOURCE_ROOT: report.source.releaseLine === '2.5' ? input.sourceApplicationRoot : path.join(input.sourceApplicationRoot, 'resources/core'),
       PAPERECHO_LAYOUT: input.sourceLayout, ...(input.sourceLayout === 'dev' ? {} : { PAPERECHO_DATA_ROOT: input.sourceDataRoot }), PAPERECHO_SKIP_DOTENV: '1' };
     const sourcePaths = resolveRuntimePaths({ env: sourceEnv });
-    const sourceContext = await resolveApplicationRuntimeContext({ env: sourceEnv, readOnly: true });
+    const sourceContext = await resolveApplicationRuntimeContext({ env: sourceEnv, readOnly: true, historical: true });
     const upgrade = { ...scope.binding, fromSchema: plan.sourceSchema, targetSchema: 6, expectedSourceSnapshotDigest: hash(sourceSnapshot),
       backupSha256: sha256(await readBackupFile(input.backup, BACKUP_LIMITS.totalBytes + BACKUP_LIMITS.manifestBytes + 56)) };
     const result = await this.transaction().publishNew({ input: input.backup, target: input.targetDataRoot, password, signal, sourcePaths, sourceContext, upgrade, confirm: async () => true,

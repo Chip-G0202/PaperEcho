@@ -23,7 +23,7 @@ async function seed(context, title) {
   const runRoot = context.runRoot || path.join(context.reviewRoot, 'runs');
   const runId = 'current';
   const paper = { title, doi: '10.1234/current', grade: 'B', rule_grade:'B', semantic_grade:'B' };
-  await write(path.join(runRoot, runId, 'run_group.json'), { schemaVersion: 1, runId, pipelineMode: local ? 'local' : 'desktop', status: 'completed', startedAt: '2026-09-13T05:00:00Z', artifacts: [{ kind: 'weekly_export' }, { kind: 'pipeline', rootKey: local ? 'local' : 'research', path: local ? 'review_results/pipeline/current' : 'pipeline/current' }] });
+  await write(path.join(runRoot, runId, 'run_group.json'), { schemaVersion: 1, runId, pipelineMode: local ? 'local' : 'desktop', feedbackContractVersion: 1, status: 'completed', startedAt: '2026-09-13T05:00:00Z', artifacts: [{ kind: 'weekly_export' }, { kind: 'pipeline', rootKey: local ? 'local' : 'research', path: local ? 'review_results/pipeline/current' : 'pipeline/current' }] });
   const pipeline = path.join(context.researchRoot, 'pipeline', 'current');
   await write(path.join(pipeline, 'run_report.json'), { steps: { med_weekly_synthesis: { completed: true } } });
   if (local) await write(local.papersPath, { schema_version: 1, papers: [paper, { title: 'excluded D', doi: '10.1234/drop', grade: 'D' }] });
@@ -56,7 +56,7 @@ for (const mode of ['default', 'project', 'configured', 'local']) test(`Control 
     await write(canonicalFeedbackPath(fallback.reviewRoot), { schemaVersion: 1, history: [] });
     const configPath = path.join(repo, 'instance', 'runner.json');
     env.PAPERECHO_CONFIG = configPath;
-    await write(configPath, { schemaVersion: 2, mode: mode === 'local' ? 'local' : 'desktop', common: { projectRoot: path.join(root, 'project') }, local: { outputRoot: path.join(root, 'local-output') } });
+    await write(configPath, { schemaVersion: 6, mode: mode === 'local' ? 'local' : 'desktop', common: { projectRoot: path.join(root, 'project') }, local: { outputRoot: path.join(root, 'local-output') } });
     if (mode === 'configured') {
       env.review_results_OUTPUT_ROOT = path.join(root, 'output');
       env.review_results_ROOT = path.join(root, 'separate-research');

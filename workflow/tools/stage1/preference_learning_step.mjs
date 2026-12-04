@@ -3,46 +3,13 @@
  *
  * Handles manual standard evaluation, feedback learning, and LLM preference learning.
  */
-import { processManualStandardEvaluation, applyScreeningStandardsLearningUpdate, ruleSuggestionsLogPath } from "./screening_standards_file.mjs";
+import { applyScreeningStandardsLearningUpdate, ruleSuggestionsLogPath } from "./screening_standards_file.mjs";
 import { buildPreferenceLearningAudit } from "./preference_refinement.mjs";
 import { buildPreferenceLearningInputs } from "./llm_preference_learning.mjs";
 import { analyzeRatingFeedback } from "./rating_feedback_learning.mjs";
 import { buildPreferenceLearningExecutionSummary } from "./preference_learning_execution_summary.mjs";
-import { runFeedbackLearningDiagnostic } from "../lib/feedback_learning_support.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { readCanonicalFeedback, currentLegacyPaperFeedback, canonicalFeedbackPath } from '../lib/control_feedback_service.mjs';
-
-/**
- * Load previous feedback preferences.
- */
-function loadPreviousFeedbackPrefs(now, { reviewRoot, desktopRoot, projectRoot, researchRoot }) {
-  const diag = runFeedbackLearningDiagnostic(now, {
-    reviewRoot,
-    desktopRoot,
-    projectRoot,
-    researchRoot,
-    lookbackDays: 7,
-  });
-  const learningPayload = diag.learning_payload || {};
-  return {
-    ok: Boolean(diag.ok && diag.preference_learning?.would_update_preference),
-    path: diag.selected_feedback_file || "",
-    selected_date: diag.selected_feedback_date || "",
-    checked_files: diag.checked_files || [],
-    rows_used: Number(learningPayload.rows_used || 0),
-    rows_with_comment: Number(diag.counts?.rows_with_comment || 0),
-    rows_missing_title_translation: Number(diag.counts?.rows_missing_title_translation || 0),
-    rows_ambiguous: Number(diag.preference_learning?.ambiguous_samples || 0),
-    hardPositiveTerms: Array.isArray(learningPayload.hardPositiveTerms) ? learningPayload.hardPositiveTerms : [],
-    hardNegativeTerms: Array.isArray(learningPayload.hardNegativeTerms) ? learningPayload.hardNegativeTerms : [],
-    signals: Array.isArray(learningPayload.signals) ? learningPayload.signals : [],
-    metaPreferenceSignals: Array.isArray(learningPayload.meta_preference_signals) ? learningPayload.meta_preference_signals : [],
-    standardSummaryFeedback: diag.standard_summary_feedback || {},
-    screeningStandards: diag.screening_standards || {},
-    diagnostics: diag,
-  };
-}
 
 export function buildNormalizedFeedbackLearning(normalizedFeedbackRows = [], feedbackSource = "") {
   const rows = Array.isArray(normalizedFeedbackRows) ? normalizedFeedbackRows : [];
@@ -98,34 +65,9 @@ export function buildNormalizedFeedbackLearning(normalizedFeedbackRows = [], fee
  * @param {Object} options.workflowRules - Workflow rules
  * @returns {Promise<Object>} Preference learning results
  */
-export async function runPreferenceLearningPhase({ reviewRoot, desktopRoot, researchRoot, root, pipeDir, now, workflowRules, normalizedFeedbackRows = null, feedbackSource = "", learningLlmClient, migratedWorkspace = false }) {
-  const pubmedPmcConfigPath = path.join(root, "config", "pubmed_pmc_search.json");
-
-  // Manual standard evaluation
-  const manualStandardEvaluation = migratedWorkspace ? { status: "skipped", reason: "historical_input_preserved" } : await processManualStandardEvaluation({
-    reviewRoot,
-    pubmedConfigPath: pubmedPmcConfigPath,
-    auditPath: path.join(pipeDir, "manual_standard_evaluation_audit.json"),
-  });
-
-  // Feedback learning
-  let feedbackLearning = migratedWorkspace ? buildNormalizedFeedbackLearning() : loadPreviousFeedbackPrefs(now, {
-    reviewRoot,
-    desktopRoot,
-    projectRoot: root,
-    researchRoot,
-  });
-  if (!migratedWorkspace && Array.isArray(normalizedFeedbackRows)) {
-    feedbackLearning = buildNormalizedFeedbackLearning(normalizedFeedbackRows, feedbackSource);
-  } else if (!migratedWorkspace) {
-    const canonical = currentLegacyPaperFeedback(await readCanonicalFeedback(reviewRoot));
-    if (canonical.length) {
-      feedbackLearning = buildNormalizedFeedbackLearning(canonical.map((entry) => ({
-        ...entry, id: `control-feedback-${entry.revision}`, event_id: `control-feedback-${entry.revision}`,
-        source_file: canonicalFeedbackPath(reviewRoot), source_row: entry.revision,
-      })), canonicalFeedbackPath(reviewRoot));
-    }
-  }
+export async function runPreferenceLearningPhase({ reviewRoot, root, pipeDir, now, workflowRules, learningLlmClient }) {
+  const manualStandardEvaluation = { status: "skipped", reason: "historical_input_preserved" };
+  const feedbackLearning = buildNormalizedFeedbackLearning();
   const feedbackDiag = feedbackLearning.diagnostics || {};
 
   // Med query learning
@@ -136,8 +78,8 @@ export async function runPreferenceLearningPhase({ reviewRoot, desktopRoot, rese
     feedback_files_checked: feedbackLearning.checked_files || [],
     feedback_rows_count: Number(feedbackLearning.rows_used || 0),
     feedback_used_for_item_actions: false,
-    feedback_item_actions_default_enabled: true,
-    feedback_item_actions_entry: "workflow/tools/maintenance/zotero_feedback_collection_corrections.mjs (default pipeline apply unless APPLY_FEEDBACK_ITEM_ACTIONS=false)",
+    feedback_item_actions_default_enabled: false,
+    feedback_item_actions_entry: "canonical_rating_sync",
     feedback_item_actions_status: "not_attempted",
     feedback_used_for_rule_learning: false,
     previous_feedback_lookup_paths: feedbackDiag.lookup_paths || [],
@@ -232,7 +174,7 @@ export async function runPreferenceLearningPhase({ reviewRoot, desktopRoot, rese
     config: llmReviewConfig,
   });
   const llmPreferenceReport = await analyzeRatingFeedback({
-    root, reviewRoot, workflowRules, legacyRows: preferenceLearningInputs.feedbackRows,
+    root, reviewRoot, workflowRules,
     config: llmReviewConfig, llmClient: learningLlmClient,
   });
   await fs.writeFile(llmPreferenceReportPath, JSON.stringify(llmPreferenceReport, null, 2), "utf8");

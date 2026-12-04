@@ -218,6 +218,13 @@ async function validatePrepared(root, manifest, plan) {
   if (receipt?.purpose !== 'workspace-migration' || receipt.manifestSha256 !== plan.manifestSha256 || !facts
       || receipt.evidenceSha256 !== sha256(Buffer.from(JSON.stringify(facts)))) throw fail('MIGRATION_PREPARED_EVIDENCE_MISSING');
   const allowed = new Set([...manifest.files.map(file => file.path), receiptName, migrationFactsName]);
+  if (facts.feedbackAdmissions) {
+    const file = path.posix.join(manifest.roots.review, `feedback-admissions-${manifest.mode}.json`);
+    if (facts.feedbackAdmissions.path !== file) throw fail('MIGRATION_PREPARED_DATA_CHANGED');
+    const state = await readBoundedJson(root, path.join(root, file), { maxBytes: BACKUP_LIMITS.fileBytes });
+    if (!state || sha256(Buffer.from(JSON.stringify(state))) !== facts.feedbackAdmissions.sha256) throw fail('MIGRATION_PREPARED_DATA_CHANGED');
+    allowed.add(file);
+  }
   const legacy = manifest.configEntry + (facts.configBefore < 3 ? '.legacy-backup' : `.v${facts.configBefore}-backup`);
   if (!allowed.has(legacy)) {
     const original = await readBoundedJson(root, path.join(root, legacy), { maxBytes: BACKUP_LIMITS.fileBytes });
@@ -243,6 +250,7 @@ async function validatePrepared(root, manifest, plan) {
   };
   await visit(root);
   for (const file of manifest.files) {
+    if (file.path === facts.feedbackAdmissions?.path) continue;
     const target = path.join(root, file.path);
     await backupSafePath(target);
     const bytes = await readBackupFile(target, BACKUP_LIMITS.fileBytes);

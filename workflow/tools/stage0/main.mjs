@@ -288,6 +288,7 @@ export async function runZoteroLiteratureFilter({
       pipelineMode: runGroupPipelineMode,
       startedAt,
       artifacts: runArtifacts,
+      feedbackContractVersion: 1,
       references: { monthlyAggregationPending: monthlyAggregationApplicable },
     });
     runGroupManifestPath = group.manifestPath;
@@ -339,7 +340,7 @@ export async function runZoteroLiteratureFilter({
           const context = { ...config, mode: runGroupPipelineMode };
           const query = new ReviewQueryService({ root: config.projectRoot, context,
             feedback: new FeedbackService({ reviewRoot: config.reviewRoot }) });
-          await query.reviewAdmissions(runGroupPipelineMode, { runId });
+          await query.captureRunAdmissions(runGroupPipelineMode, runId);
         }
         if (monthlyAggregationApplicable && monthlyAggregationCompleted) await releaseMonthlyAggregation({ runRoot, monthPrefix: startedAt.slice(0, 7), monthArtifactPrefix: monthLabel(config.now) });
       } catch (error) {

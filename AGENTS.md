@@ -173,6 +173,8 @@ The stable three-path architecture, Stage1-Stage5 contracts, Stage5 notification
 
 ## Weekly Run Checklist
 
+The v3 normal path uses revisioned ABCD events. Workbook feedback and relative Zotero corrections below document historical inputs and explicit maintenance only. Follow the canonical contracts for current runs.
+
 1. Runtime gate:
    - `pwsh` version >= `7.0.0`
    - console encoding == `utf-8`
@@ -356,6 +358,8 @@ The stable three-path architecture, Stage1-Stage5 contracts, Stage5 notification
 - XLSX export root remains: `<YOUR_PROJECT_ROOT>/review_results/文献评价`.
 
 ## Feedback Learning Audit Baseline
+
+Workbook and DOCX behavior below describes the legacy workflow. Current learning consumes revisioned ABCD evidence through the canonical feedback owner.
 
 - `med-query-learning` must emit explicit audit fields for previous-day feedback lookup, column detection, sample counts, and preference execution outcome.
 - The long-lived preference source is `screening_standards.md`, not xlsx stores or secondary markdown files.
@@ -578,7 +582,7 @@ node workflow/tools/stage0/check_zotero_backend_ready.mjs
 ## 模块归属与 CLI Wrapper 约定
 
 - **Local Control Center**：`workflow/tools/web/server.mjs` 只承接 loopback HTTP/static；业务走 `workflow/tools/lib/control_application_services.mjs` 组合的 services。禁止 Web handler 直接写 Zotero、规则正文或任意 config JSON。
-- **统一反馈与配置入口**：`control_feedback_service.mjs` 持有 canonical paper feedback history/current；`control_config_service.mjs` 持有固定字段 registry。schema v3 通过 `application_config.mjs` 读取 canonical application config，迁移后不再写回 legacy 领域文件。Legacy XLSX 单向 import、DOCX evaluation/decision adapter 继续支持，不做双向同步。
+- **统一反馈与配置入口**：`control_feedback_service.mjs` 持有 canonical paper feedback history/current；`control_config_service.mjs` 持有固定字段 registry。schema v3 通过 `application_config.mjs` 读取 canonical application config，迁移后不再写回 legacy 领域文件。旧相对反馈、XLSX/DOCX 旧契约仅用于历史迁移和归档，正常运行使用带预期修订的 ABCD 事件。
 - **人工建议与安全**：pending schema/dedup 仍归 `unified_pending_rule_suggestions.mjs`；DOCX/Web formal apply 均经 `control_rule_suggestion_service.mjs`。未验证的 target/change type 必须保持 pending，不能报告成功应用。Credentials 不回显；没有安全写入 owner 时只返回 configured 状态。
 - **验证与状态保护**：定向执行 `node --test workflow/tests/control_services.test.mjs workflow/tests/control_http.test.mjs`。新增 state `paper_feedback.json` 与 `research_evaluations/` 属于长期用户反馈，不能作为普通 run artifact 清理；验证只使用工作区 fixtures。
 
@@ -646,7 +650,7 @@ Detailed inputs, outputs, gates, and tests belong in `docs/architecture/stage-co
 |---|---|---|
 | Shared state | shared literature index | persistent and protected |
 | Feedback state | `paper_feedback.json`, `feedback-admissions-{desktop,web}.json` | persistent and protected; separate from weekly results |
-| Local state | `state/papers.json`, `state/learning-state.json`, `feedback/events.jsonl` | persistent and protected |
+| Local state | `state/papers.json`, `state/learning-state.json` | persistent and protected. Preserve old `feedback/events.jsonl` as history. |
 | Shared cache | `review_results/translation_cache.json`, journal/runtime caches | persistent and protected |
 | Run state | `runs/<runId>/run_group.json`, timings, Stage5 receipt/overview, diagnostics | registered 30-day group |
 | User run output | current-run `周报.xlsx` | registered 30-day group |
@@ -655,7 +659,7 @@ Detailed inputs, outputs, gates, and tests belong in `docs/architecture/stage-co
 
 Desktop/Web run groups live at `review_results/文献评价/runs/<runId>/run_group.json`; Local uses `<outputRoot>/runs/<runId>/run_group.json`. Writes to shared index, translation cache, Local JSON state, run manifests, receipt, and overview must preserve their existing lock/atomic-replace semantics.
 
-Feedback eligibility survives run turnover and housekeeping. Scope admissions by workspace and mode, keep current reporting counts separate, and use canonical human decision revisions for progress. A source watermark may advance only after the retrieved evidence is durably saved. An overlapping learning retry must never publish the same committed evidence twice.
+Feedback eligibility survives run turnover and housekeeping. Capture current admissions during the owning run. Import old report admissions only through the explicit, versioned workspace migration, never during a workbench read. Normal Runner and workbench entrypoints use Schema 6. Scope admissions by workspace and mode, keep current reporting counts separate, and use canonical human decision revisions for progress. A source watermark may advance only after the retrieved evidence is durably saved. An overlapping learning retry must never publish the same committed evidence twice.
 
 ### Current-run Result Validation
 

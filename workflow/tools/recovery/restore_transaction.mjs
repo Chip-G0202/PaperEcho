@@ -48,7 +48,7 @@ export async function inspectRestoreInventory(root, { quiescent = false, base, o
         if (quiescent && name.includes('/schedule_decisions/') && name.endsWith('.json')) {
           const claim = JSON.parse(data); if (claim.schemaVersion !== 1 || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(claim.businessRunId || '')) throw restoreError('RESTORE_CLAIM_UNKNOWN');
           // Directory order must not decide claim safety; resolve via formal run root below.
-          const context = await resolveApplicationRuntimeContext({ env: environment(base, root), readOnly: true });
+          const context = await resolveApplicationRuntimeContext({ env: environment(base, root), readOnly: true, historical: true });
           const ledger = await readBoundedJson(root, path.join(context.runRoot, claim.businessRunId, 'operation_ledger.json'));
           if (!ledger || validateOperationLedger(ledger).status !== 'completed') throw restoreError('RESTORE_CLAIM_UNKNOWN');
         }
@@ -79,7 +79,7 @@ export class RestoreTransaction {
   async validateOld(base, target, operationId) {
     if (!(await fs.lstat(target)).isDirectory()) throw restoreError('RESTORE_TARGET_UNSAFE');
     await secureCredentialFile(target, { checkOnly: true });
-    const env = environment(base, target), context = await resolveApplicationRuntimeContext({ env, readOnly: true });
+    const env = environment(base, target), context = await resolveApplicationRuntimeContext({ env, readOnly: true, historical: true });
     if (path.resolve(context.userDataRoot) !== target || !inside(target, context.runRoot) || !inside(target, context.researchRoot) || !inside(target, context.reviewRoot)) throw restoreError('RESTORE_TARGET_UNSAFE');
     const services = createControlServices({ root: base.applicationRoot, context, env });
     await services.config.readOwner('paperecho.config.json'); await services.secrets.health();
@@ -204,7 +204,7 @@ export class RestoreTransaction {
       if (digest(old) !== preview.oldDigest) throw restoreError('RESTORE_TARGET_CHANGED');
       await writeAtomicJson(path.join(root, 'old-inventory.json'), old, { fsApi: this.fsApi });
       const paths = resolveRuntimePaths({ env: environment(base, target) });
-      const context = await resolveApplicationRuntimeContext({ env: environment(base, target), readOnly: true });
+      const context = await resolveApplicationRuntimeContext({ env: environment(base, target), readOnly: true, historical: true });
       const runRoots = [...new Set([context.runRoot, ...old.filter(e => e.directory && path.basename(e.name) === 'runs').map(e => path.join(target, e.name))])];
       record.locks = (await backupWriterLockTargets(paths, context, runRoots)).filter(file => inside(target, file)).map(file => path.relative(target, file));
       await this.checkpoint(root, record, 'PREPARING');
@@ -276,7 +276,7 @@ export class RestoreTransaction {
     if (digest(await inventory(record.target)) !== record.newDigest) throw restoreError('RESTORE_HASH_MISMATCH');
     await secureCredentialFile(record.target, { checkOnly: true });
     if (await present(path.join(record.target, '.env'))) await secureCredentialFile(path.join(record.target, '.env'), { checkOnly: true });
-    const env = environment(base, record.target, record.upgrade?.targetLayout || 'installed'), context = await resolveApplicationRuntimeContext({ env, readOnly: true });
+    const env = environment(base, record.target, record.upgrade?.targetLayout || 'installed'), context = await resolveApplicationRuntimeContext({ env, readOnly: true, historical: true });
     const report = await createControlServices({ root: base.applicationRoot, context, env }).doctor.status();
     // Historical execution is intentionally blocked; resource/config/Secret
     // failures must still cause rollback, not be hidden by that expected block.

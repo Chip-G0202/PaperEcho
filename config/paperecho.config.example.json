@@ -94,8 +94,7 @@
   "local": {
     "enabled": false,
     "input": null,
-    "outputRoot": null,
-    "feedback": null
+    "outputRoot": null
   },
   "weekly": {
     "intervalDays": 7

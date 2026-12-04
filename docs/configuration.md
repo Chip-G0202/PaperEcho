@@ -27,11 +27,11 @@ Portable 用相对配置随整个程序目录移动；指向旧绝对位置的�
 
 验证：`node --test workflow/tests/runtime_paths.test.mjs`（隔离 Portable/Installed HTTP、移动、并发目录、Secret 与状态 owner），加 `runner_config`、`control_credentials`、`control_runtime_roots`、`control_http`、`operation_ledger`、recovery、scheduled-daily 定向回归，再运行 `npm run check` 和 `npm test`。测试 TEMP/TMP 及产物限定 `tests/runs/`，无真实外部操作；只读程序目录用拒写文件系统注入验证，不修改真实安装目录 ACL。
 
-v2.5 的 schema v3 收敛非敏感配置，v4 增加 Radar/Weekly 通知偏好，v5 增加 QQ outbound，v6 一次增加默认关闭的微信、飞书、企业微信群机器人渠道。Settings → 通知与推送可独立多选五个渠道；凭据由 SecretService 管理。迁移、字段、产品长度预算与 provider 边界以 [Config map](../config/README.md) 为准。本文以下表格继续描述 v1/v2 compatibility；迁移后旧领域文件不再是保存目标，旧模型 env 不再覆盖 Settings。
+v2.5 的 schema v3 收敛非敏感配置，v4 增加 Radar/Weekly 通知偏好，v5 增加 QQ outbound，v6 一次增加默认关闭的微信、飞书、企业微信群机器人渠道。Settings → 通知与推送可独立多选五个渠道；凭据由 SecretService 管理。迁移、字段、产品长度预算与 provider 边界以 [Config map](../config/README.md) 为准。以下旧字段仅作迁移对照。正常运行使用 Schema 6。
 
 **日常首选 Control Center → Settings。当前 schemaVersion 为 6，非敏感应用配置的唯一 canonical 文件是 `config/paperecho.config.json`；密钥通过 Credentials、本机 `.env` 或外部环境维护，不进入 JSON。** 长期研究规则正文 `screening_standards.md` 由 Research Feedback / Rule Suggestions 或正式编辑入口维护；它不是第二份应用配置。pending/feedback/规则建议及决策历史、runtime/schedule state、ledger、receipts、reports、history、logs 都是运行数据，不应手工编辑来配置应用。
 
-迁移后的安装无需同步旧领域 JSON；尚未迁移的 v1/v2 安装仍走这些文件的 compatibility 读取和保存。canonical section 缺失时不会回读旧文件。完整 A–F 文件分类见 [配置职责](../config/README.md)。示例与 prompt Markdown 是模板/高级入口，普通使用无需额外维护模型参数 JSON。
+旧配置需显式迁移，正常工作台无需同步旧领域 JSON。canonical section 缺失时不会回读旧文件。完整 A–F 文件分类见 [配置职责](../config/README.md)。示例与 prompt Markdown 是模板/高级入口，普通使用无需额外维护模型参数 JSON。
 
 ## Windows unpacked runtime
 
@@ -300,7 +300,7 @@ RuntimeLog 并发定向检查可运行 `node --test --test-name-pattern="concurr
 
 ### 复制后填写
 
-- [`config/paperecho.config.example.json`](../config/paperecho.config.example.json) -> `config/paperecho.config.json`：Runner 支持 schema v1–v6；提交的示例仍使用 v2，通过集中迁移升级为当前 v6（见 [迁移说明](../config/README.md)）。实际配置只保存在本机且已被 Git 忽略。
+- [`config/paperecho.config.example.json`](../config/paperecho.config.example.json) -> `config/paperecho.config.json`：Runner 正常运行须使用 Schema 6；旧配置通过集中迁移升级为当前格式（见 [迁移说明](../config/README.md)）。实际配置只保存在本机且已被 Git 忽略。
 
 ### 本地 Secret
 
@@ -314,7 +314,7 @@ RuntimeLog 并发定向检查可运行 `node --test --test-name-pattern="concurr
 
 ### Canonical section 与旧领域文件对照
 
-以下 JSON 名称仅用于兼容/迁移对照；schema v3–v6 日常读取与保存的是主配置中的 `sources`、`rss`、`pubmed`、`openalex`、`review`、`translation`、`preference` section。只有无 canonical 配置时才使用旧 JSON。两个 prompt 仍是独立模板。
+以下 JSON 名称仅用于兼容/迁移对照；schema v3–v6 日常读取与保存的是主配置中的 `sources`、`rss`、`pubmed`、`openalex`、`review`、`translation`、`preference` section。旧 JSON 仅作为显式迁移输入。两个 prompt 仍是独立模板。
 
 - `config/source_selection.json`、`rss_sources.json`、`pubmed_pmc_search.json`、`openalex_search.json`：检索源和检索策略。
 - `config/review-workflow-rules.json`：分级、期刊质量、LLM review 与反馈策略。
@@ -418,7 +418,7 @@ Zotero 官方 API 同时定义个人与群组文库 URL；PaperEcho v2.4 的 Web
 | 启用识别 | `local.enabled` | - | 自动选择 Local 时 | `false` | 否 | Local 不读取 Zotero 路径配置 |
 | 输入 | `local.input` | CLI `--input` | Local 必需 | 无 | 否 | `.json`、`.jsonl` 文件或包含它们的目录 |
 | 输出根 | `local.outputRoot` | CLI `--output-root` | Local 必需 | 无 | 否 | 必须是安全、可写的专用目录 |
-| 反馈 | `local.feedback` | CLI `--feedback` | 可选 | 无 | 否 | 可读 `.jsonl` |
+| 人工评级 | 工作台直接 ABCD | 带修订字段的决定 | 可选 | 无 | 否 | 旧 JSONL 仅作历史保留 |
 
 Local 的 `state/`、`runs/`、`exports/`、feedback 和 checkpoint 均从 `outputRoot` 派生，不提供第二套独立 root。执行计划会移除 Zotero backend、API key、user ID 和 executable，不调用 Desktop/Web/Stage2/Stage3。
 

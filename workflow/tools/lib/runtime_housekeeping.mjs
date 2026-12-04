@@ -106,7 +106,7 @@ export function runStateRoot(runRoot, runId) {
   return path.join(path.resolve(runRoot), String(runId));
 }
 
-export async function startRunGroup({ runRoot, runId, pipelineMode, startedAt, artifacts = [], references = {}, fsApi = fs } = {}) {
+export async function startRunGroup({ runRoot, runId, pipelineMode, startedAt, artifacts = [], references = {}, feedbackContractVersion, fsApi = fs } = {}) {
   if (!String(runId || "").trim()) throw new Error("RUN_GROUP_ID_REQUIRED");
   const manifestPath = runGroupPath(runRoot, runId);
   const directory = path.dirname(manifestPath);
@@ -119,6 +119,7 @@ export async function startRunGroup({ runRoot, runId, pipelineMode, startedAt, a
     schemaVersion: RUN_GROUP_SCHEMA_VERSION,
     runId: String(runId),
     pipelineMode: String(pipelineMode || "local"),
+    ...(feedbackContractVersion && { feedbackContractVersion }),
     status: "running",
     startedAt: String(startedAt || new Date().toISOString()),
     finishedAt: "",

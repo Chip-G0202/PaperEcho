@@ -22,7 +22,7 @@ async function server(t, options) {
 }
 test('shared bootstrap resolves official Local runtime/config from an explicit spaced Unicode root', async (t) => {
   const root = await fixture(t); await fs.mkdir(path.join(root, 'config'));
-  await fs.writeFile(path.join(root, 'config', 'paperecho.config.json'), JSON.stringify({ schemaVersion: 2, mode: 'local', common: { projectRoot: root } }));
+  await fs.writeFile(path.join(root, 'config', 'paperecho.config.json'), JSON.stringify({ schemaVersion: 6, mode: 'local', common: { projectRoot: root } }));
   const startup = await resolveControlCenterStartup({ root, env: {}, argv: ['--mode', 'local', '--output-root', 'local output 中文'] });
   assert.equal(startup.context.mode, 'local');
   assert.ok(startup.context.localRepository.root.startsWith(root));

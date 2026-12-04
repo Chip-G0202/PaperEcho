@@ -116,7 +116,9 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     else {
       if (/^[A-Z][A-Z0-9_]{1,80}$/.test(diagnostic || '')) console.error(`错误代码：${diagnostic}`);
       const messages = { WORKBENCH_RESTART_REQUIRED: '此工作区的配置已改变，请从原入口停止现有服务后重开。',
-        PORT_OCCUPIED: '候选端口被无法确认的程序占用，请检查端口占用后重试。' };
+        PORT_OCCUPIED: '候选端口被无法确认的程序占用，请检查端口占用后重试。',
+        MIGRATION_CANONICAL_CONFIG_REQUIRED: '此工作区使用旧版配置，请参照升级文档从备份迁移。',
+        MIGRATION_FEEDBACK_ADMISSIONS_REQUIRED: '请使用原加密备份重新执行 migrate --activate，再打开工作台。' };
       console.error(messages[diagnostic] || '工作台启动失败。请确认 PaperEcho 已安装，或源码环境具备 Node.js 24/26 LTS 与项目依赖。');
     }
     process.exitCode = 1;

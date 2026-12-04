@@ -64,7 +64,14 @@ export function readApplicationConfig(options = {}) {
   const file = applicationConfigPath(options);
   let config;
   try { config = JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch (error) { if (error.code === 'ENOENT') return null; throw new Error('APPLICATION_CONFIG_UNREADABLE'); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw new Error('APPLICATION_CONFIG_UNREADABLE');
+    const env = options.env || process.env;
+    if (env.PAPERECHO_LOCAL_INVOCATION_DEFAULTS !== '1') return null;
+    const { resourceRoot } = resolveRuntimePaths({ applicationRoot: options.root, env });
+    config = JSON.parse(fs.readFileSync(path.join(resourceRoot, 'config', 'paperecho.config.example.json'), 'utf8'));
+    if (config?.schemaVersion !== APPLICATION_SCHEMA_VERSION) throw new Error('APPLICATION_CONFIG_SCHEMA_UNSUPPORTED');
+  }
   if (![1, 2, 3, 4, 5, 6].includes(config?.schemaVersion)) throw new Error('APPLICATION_CONFIG_SCHEMA_UNSUPPORTED');
   if (config.schemaVersion < 3) return null;
   return normalizeNotificationPreferences(validateRunnerConfigObject(config));

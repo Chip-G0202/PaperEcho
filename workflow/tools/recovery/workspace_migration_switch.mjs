@@ -5,6 +5,7 @@ import { BackupService, backupSafePath, backupWriterLockTargets } from '../lib/b
 import { withAtomicJsonLock, writeAtomicJson } from '../lib/atomic_json.mjs';
 import { resolveApplicationRuntimeContext, resolveRuntimePaths } from '../lib/runtime_config.mjs';
 import { migrationHistoricalRunsName, legacyMigrationFenceFile, migrationAuthorityFile, readLegacyMigrationFence, readMigrationAuthority, readMigrationSelection } from './workspace_migration_selection.mjs';
+import { persistHistoricalFeedbackAdmissions } from './historical_workspace_conversion.mjs';
 import { prepareHistoricalWorkspace } from './historical_backup_import.mjs';
 import { sha256 } from '../lib/backup_format.mjs';
 import { inspectStartupRecovery } from './run_recovery.mjs';
@@ -25,7 +26,8 @@ async function ensureWritersIdle(root, context) {
 }
 
 async function ensureWorkbenchIdle(context, workbenchStatus) {
-  const service = await workbenchStatus({ root: context.applicationRoot, env: context.env, statusOnly: true });
+  const service = await workbenchStatus({ root: context.applicationRoot, env: context.env, statusOnly: true,
+    resolveStartup: async () => ({ root: context.applicationRoot, env: context.env, context }) });
   if (service.status !== 'not_running') throw fail('MIGRATION_WORKBENCH_MUST_STOP');
 }
 
@@ -87,7 +89,7 @@ export async function switchHistoricalWorkspace({
     PAPERECHO_LAYOUT: 'installed', PAPERECHO_DATA_ROOT: root, PAPERECHO_SKIP_DOTENV: '1',
   });
   const sourceEnv = cleanEnvironment(oldRoot);
-  const source = await resolveApplicationRuntimeContext({ env: sourceEnv, readOnly: true });
+  const source = await resolveApplicationRuntimeContext({ env: sourceEnv, readOnly: true, historical: true });
   const proveSourceIdle = async () => {
     await ensureWritersIdle(oldRoot, source);
     await ensureWorkbenchIdle(source, workbenchStatus);
@@ -114,10 +116,27 @@ export async function switchHistoricalWorkspace({
       if (sha256(Buffer.from(JSON.stringify(manifest))) !== record.manifestSha256) throw fail('MIGRATION_BACKUP_MISMATCH');
       source.backupInputs = manifest.roots.inputs.map(name => path.join(oldRoot, name));
       await new BackupService({ context: source, env: sourceEnv }).verifyData({ input, password });
+      return manifest;
     }, false);
     const result = { schemaVersion: 1, status: destination, selection, preservedWorkspace: target };
+    const supplementAdmissions = async () => {
+      const manifest = await verifySource();
+      if (manifest.mode === 'local') return;
+      const active = await resolveApplicationRuntimeContext({ env: cleanEnvironment(target), readOnly: true, historical: true });
+      const { ReviewQueryService } = await import('../lib/control_review_query_service.mjs');
+      const state = await new ReviewQueryService({ root: target, context: active }).readAdmissionState(manifest.mode);
+      if (state.historicalImport?.version === 1 && state.historicalImport.manifestSha256 === record.manifestSha256) return;
+      await ensureWorkbenchIdle(active, workbenchStatus);
+      // The source authority lock excludes a concurrent cutover. The admissions
+      // owner serializes its own update with any writer that was already admitted.
+      await ensureWritersIdle(target, active);
+      await proveSourceIdle();
+      await persistHistoricalFeedbackAdmissions({ manifest, manifestSha256: record.manifestSha256,
+        source: { ...source, workspaceRoot: oldRoot }, destination: active });
+    };
     if (repeated || abortPrepared) {
-      await verifySource();
+      if (repeated && !rollback) await supplementAdmissions();
+      else await verifySource();
       if (rollback && (repeated || readLegacyMigrationFence(oldRoot))) await releaseLegacyWorkspace(oldRoot, identity(old));
       return abortPrepared ? { ...result, status: 'aborted' } : result;
     }
@@ -136,7 +155,7 @@ export async function switchHistoricalWorkspace({
     };
     await checkpoint('before-switch');
     if (rollback) {
-      const active = await resolveApplicationRuntimeContext({ env: cleanEnvironment(target), readOnly: true });
+      const active = await resolveApplicationRuntimeContext({ env: cleanEnvironment(target), readOnly: true, historical: true });
       await ensureWorkbenchIdle(active, workbenchStatus);
       await withAtomicJsonLock(selection, async () => {
         await ensureWritersIdle(target, active);
@@ -164,6 +183,7 @@ export async function switchHistoricalWorkspace({
         await writePrivate(path.join(container, migrationHistoricalRunsName), proof);
         await commit(revision, verifySource, sha256(bytes));
       }, staleLockPolicy);
+      await supplementAdmissions();
     }
     return result;
   }, staleLockPolicy);

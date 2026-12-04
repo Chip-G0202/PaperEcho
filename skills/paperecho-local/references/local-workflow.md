@@ -18,7 +18,7 @@ The Skill must invoke its launcher, and the launcher must keep `mode=local`. It 
 4. Import JSON/JSONL candidates; do not perform Zotero or network retrieval implicitly.
 5. Run shared Stage1 with `skipZotero: true` and poisoned Zotero boundaries.
 6. Generate missing `translatedTitle` values through the shared translation/cache service.
-7. Persist Local papers, learning state, feedback checkpoint, and only `presence.local` atomically.
+7. Persist Local papers, learning audit and only `presence.local` atomically.
 8. Build the Local Stage4 source and export `周报.xlsx` with mutually exclusive `每日反馈` and `需人工复核` sheets.
 9. Build the run summary and invoke Stage5 after successful Stage4; no recipient produces an allowed skip.
 10. Persist timings, finish the run-group manifest, run registered ephemeral cleanup, and expose housekeeping warnings.
@@ -29,8 +29,8 @@ Local Stage2 and Stage3 are `NOT_APPLICABLE`, not skipped failures. Monthly Zote
 ## Local layout
 
 - `state/papers.json`: Local paper snapshots.
-- `state/learning-state.json`: preference audit pointer and consumed feedback event IDs.
-- `feedback/events.jsonl`: append-only user feedback.
+- `state/learning-state.json`: preference audit pointer. Previously consumed relative-feedback event IDs are retained.
+- `feedback/events.jsonl`: retained relative-feedback history. Current ratings are recorded by the shared workspace feedback owner.
 - `runs/<run-id>/run_group.json`: run-scoped schema v1 manifest (`running`, then `completed` or `failed`).
 - `runs/<run-id>/timings.json`: per-run timing state.
 - `runs/<run-id>/stage5/`: current-run notification receipt and literature overview when produced.

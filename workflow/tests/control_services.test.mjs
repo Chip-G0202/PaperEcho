@@ -104,7 +104,7 @@ test('malformed historical suggestion cannot be accepted but can be revised or r
 const input = (requestId, value = 'relevant') => ({ kind: 'paper_feedback', paper, requestId, value });
 test('paper feedback history/current, duplicate, conflict, identity and atomic failure', async (t) => {
   const root = await fixture(t);
-  const service = new FeedbackService({ reviewRoot: root });
+  const service = new FeedbackService({ reviewRoot: root, requireVersionedRatings: false });
   assert.equal((await service.submit(input('one'))).revision, 1);
   assert.equal((await service.submit(input('one'))).duplicate, true);
   await assert.rejects(service.submit(input('one', 'irrelevant')), /CONFLICT/);
@@ -118,7 +118,7 @@ test('paper feedback history/current, duplicate, conflict, identity and atomic f
   assert.equal(actionRows[0].title_key, '');
   await assert.rejects(service.submit({ ...input('bad'), paper: { title: 'only title' } }), /IDENTITY/);
   const before = await fs.readFile(canonicalFeedbackPath(root), 'utf8');
-  const failing = new FeedbackService({ reviewRoot: root, atomicOptions: { renameImpl: async () => { throw new Error('injected'); } } });
+  const failing = new FeedbackService({ reviewRoot: root, requireVersionedRatings: false, atomicOptions: { renameImpl: async () => { throw new Error('injected'); } } });
   await assert.rejects(failing.submit(input('fail')), /injected/);
   assert.equal(await fs.readFile(canonicalFeedbackPath(root), 'utf8'), before);
   assert.equal((await fs.readdir(root)).some((name) => name.endsWith('.tmp')), false);
@@ -127,13 +127,13 @@ test('paper feedback history/current, duplicate, conflict, identity and atomic f
 });
 test('concurrent feedback submissions retain both revisions', async (t) => {
   const root = await fixture(t);
-  const service = new FeedbackService({ reviewRoot: root });
+  const service = new FeedbackService({ reviewRoot: root, requireVersionedRatings: false });
   await Promise.all([service.submit(input('a')), service.submit(input('b', 'maybe'))]);
   assert.equal((await readCanonicalFeedback(root)).history.length, 2);
 });
-test('direct manual grade keeps system evidence and derives the legacy learning action', async (t) => {
+test('historical unversioned manual grade keeps system evidence and derives the legacy learning action', async (t) => {
   const root = await fixture(t);
-  const service = new FeedbackService({ reviewRoot: root });
+  const service = new FeedbackService({ reviewRoot: root, requireVersionedRatings: false });
   const reviewed = { ...paper, final_grade: 'C', rule_grade: 'B', llm_review_grade: 'D' };
   await service.submit({ kind: 'manual_grade', paper: reviewed, manualGrade: 'A', requestId: 'manual-a' });
   await service.submit({ kind: 'manual_grade', paper: reviewed, manualGrade: 'D', requestId: 'manual-d' });
@@ -155,7 +155,7 @@ test('legacy XLSX one-way import is idempotent and does not modify source', asyn
   sheet.addRows([['DOI', '英文标题', '反馈'], [paper.doi, paper.title, 'upgrade']]);
   await book.xlsx.writeFile(file);
   const before = await fs.readFile(file);
-  const service = new FeedbackService({ reviewRoot: root });
+  const service = new FeedbackService({ reviewRoot: root, requireVersionedRatings: false });
   assert.equal((await importLegacyWorkbook(file, service)).imported, 1);
   assert.equal((await importLegacyWorkbook(file, service)).duplicate, 1);
   assert.deepEqual(await fs.readFile(file), before);
@@ -478,7 +478,7 @@ test('absolute decisions preserve reliable Delta, revision history and legacy is
   }
   const uncertain = getPaper('uncertain', 'B', 'A');
   const first = await service.submit({ kind: 'manual_grade', paper: uncertain, manualGrade: 'A', expectedRevision: null, requestId: 'choose-a' });
-  await service.submit({ kind: 'paper_feedback', paper: uncertain, value: 'irrelevant', requestId: 'legacy-relative' });
+  await assert.rejects(service.submit({ kind: 'paper_feedback', paper: uncertain, value: 'irrelevant', requestId: 'legacy-relative' }), /RATING_VERSIONED_DECISION_REQUIRED/);
   assert.equal((await service.current()).at(-1).manual_grade, 'A');
   const competing = await Promise.allSettled(['B', 'C'].map(manualGrade => service.submit({
     kind: 'manual_grade', paper: uncertain, manualGrade, expectedRevision: first.decisionRevision, requestId: `change-${manualGrade}`,

@@ -12,7 +12,7 @@ import {
   preparePendingPaperReview, readPendingPaperReview, matchPendingPaperRecord,
 } from '../tools/lib/pending_paper_review.mjs';
 
-const base = fileURLToPath(new URL('./.pending-paper-test-tmp/', import.meta.url));
+const base = process.env.PAPERECHO_CONTROL_TEST_TMP || fileURLToPath(new URL('./.pending-paper-test-tmp/', import.meta.url));
 async function fixture(t) {
   await fs.mkdir(base, { recursive: true });
   const root = await fs.mkdtemp(path.join(base, 'case-'));
@@ -80,7 +80,7 @@ test('changed URLs reuse stable pending identity and replay canonical manual dec
   assert.equal(next.pending_review_id,first.pending_review_id);
   assert.equal((await readPendingPaperReview(root)).records.length,1);
   const feedback = new FeedbackService({reviewRoot:root});
-  await feedback.submit({kind:'manual_grade',paper:first,manualGrade:'B',requestId:'changed-url-replay'});
+  await feedback.submit({kind:'manual_grade',expectedRevision: null, paper:first,manualGrade:'B',requestId:'changed-url-replay'});
   const prepared = await preparePendingPaperReview({reviewRoot:root,candidates:[{...next,url:'https://example.org/third'}]});
   assert.equal(prepared.injectedCount,0);
   attachPendingPaperReview(prepared.input,prepared);
@@ -95,7 +95,7 @@ test('pending review survives a later run, and manual A/B/C is replayed before w
   const first = { ...paper('10.1234/revisit', 'D', 'C'), review_required: true };
   await finalizePendingPaperReview({ reviewRoot: root, items: [first] });
   const feedback = new FeedbackService({ reviewRoot: root });
-  await feedback.submit({ kind: 'manual_grade', paper: first, manualGrade: 'B', requestId: 'approve-b' });
+  await feedback.submit({ kind: 'manual_grade', expectedRevision: null, paper: first, manualGrade: 'B', requestId: 'approve-b' });
   assert.equal((await listPendingPaperReview({ reviewRoot: root, current: await feedback.current() })).length, 0);
   const preparation = await preparePendingPaperReview({ reviewRoot: root, candidates: [] });
   assert.equal(preparation.injectedCount, 1);
@@ -115,7 +115,7 @@ test('manual D remains excluded; repeat sightings reuse one queue record', async
   await finalizePendingPaperReview({ reviewRoot: root, items: [paper(item.doi, 'B', 'D')] });
   assert.equal((await readPendingPaperReview(root)).records.length, 1);
   const feedback = new FeedbackService({ reviewRoot: root });
-  await feedback.submit({ kind: 'manual_grade', paper: item, manualGrade: 'D', requestId: 'approve-d' });
+  await feedback.submit({ kind: 'manual_grade', expectedRevision: null, paper: item, manualGrade: 'D', requestId: 'approve-d' });
   const preparation = await preparePendingPaperReview({ reviewRoot: root, candidates: [paper(item.doi, 'B', 'D')] });
   const next = preparation.input;
   attachPendingPaperReview(next, preparation);
@@ -131,7 +131,7 @@ test('title-only held paper uses queue identity; conflicting strong identities f
   await finalizePendingPaperReview({ reviewRoot: root, items: [first] });
   assert.match(first.pending_review_id, /^[0-9a-f-]{36}$/);
   const feedback = new FeedbackService({ reviewRoot: root });
-  await feedback.submit({ kind: 'manual_grade', paper: first, manualGrade: 'A', requestId: 'title-only' });
+  await feedback.submit({ kind: 'manual_grade', expectedRevision: null, paper: first, manualGrade: 'A', requestId: 'title-only' });
   const normalizedVariant = first.title.replace('clinical mechanism', 'clinical—mechanism');
   const prepared = await preparePendingPaperReview({ reviewRoot: root, candidates: [paper('', 'C', 'D', normalizedVariant)] });
   assert.equal(prepared.injectedCount, 0);

@@ -24,7 +24,7 @@ async function fixture(t) {
   const query = new ReviewQueryService({ root, reviewRoot, feedback, rules: { list: async () => [] } });
   const write = async (file, value) => { await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, JSON.stringify(value)); };
   const run = async (id, startedAt, items, { profile = 'standard', pipeline = id, report = {}, weekly = false } = {}) => {
-    const manifest = { schemaVersion: 1, runId: id, pipelineMode: 'desktop', startedAt, status: 'completed', artifacts: [{ kind: 'pipeline', rootKey: 'research', path: `pipeline/${pipeline}` }, ...(weekly ? [{ kind: 'weekly_export' }] : [])] };
+    const manifest = { schemaVersion: 1, runId: id, pipelineMode: 'desktop', feedbackContractVersion: 1, startedAt, status: 'completed', artifacts: [{ kind: 'pipeline', rootKey: 'research', path: `pipeline/${pipeline}` }, ...(weekly ? [{ kind: 'weekly_export' }] : [])] };
     await write(path.join(query.runRoot, id, 'run_group.json'), manifest);
     const dir = path.join(query.researchRoot, 'pipeline', pipeline);
     await write(path.join(dir, 'run_report.json'), { run_id: id, started_at: startedAt, profile, ...report });
@@ -74,7 +74,7 @@ test('manual focus returns the first live review and its unified page from the s
   assert.equal(session.unratedTotal, 50);
 
   // An intervening decision after the home count shifts the first pending item to the next page.
-  await app.feedback.submit({ kind: 'manual_grade', paper: await app.query.resolvePaper(first.runId, first.focusPaperId),
+  await app.feedback.submit({ kind: 'manual_grade', expectedRevision: null, paper: await app.query.resolvePaper(first.runId, first.focusPaperId),
     manualGrade: 'C', requestId: 'focus-intervening-decision' });
   const second = await app.query.weekly(focused);
   assert.equal(second.offset, 25);
@@ -95,6 +95,7 @@ test('manual focus returns the first live review and its unified page from the s
   assert.equal(normalEntry.items[24].manualReviewPending, false);
   assert.ok(!Object.hasOwn(normalEntry, 'focusPaperId'));
 
+  await app.query.captureRunAdmissions('desktop', run.runId);
   await app.run('focus-cleared', '2026-10-02T05:00:00Z', []);
   const carried = await app.query.weekly(focused);
   assert.equal(carried.offset, 25);
@@ -115,7 +116,7 @@ test('verified feedback survives later manifests, a restart, and cleanup without
   }
   const a = paper('a', false), b = finalEligible(paper('b')), c = paper('c', false);
   const old = await weekly('first-cycle', '01', [a, b]);
-  await app.query.reviewAdmissions('desktop', old);
+  await app.query.captureRunAdmissions('desktop', old.runId);
   await weekly('second-cycle', '02', [a, c]);
   const restarted = new ReviewQueryService({ root: app.root, reviewRoot: app.reviewRoot, feedback: app.feedback, rules: { list: async () => [] } });
   const focus = await restarted.weekly({ view:'all', focus:'manual', limit:1, orderAt:'latest' });
@@ -145,7 +146,7 @@ test('verified Stage2 delivery remains available after a failed export', async t
   await app.write(path.join(pipeline, 'zotero_writeback_summary.json'), {
     rating_sync_run_id: run.runId, writeback_items: [{ ...admitted, itemKey: 'DELIVER1' }],
   });
-  await app.query.reviewAdmissions('desktop', { runId: run.runId });
+  await app.query.captureRunAdmissions('desktop', run.runId);
   assert.equal((await app.query.weekly()).total, 0);
   assert.equal((await app.query.weekly({ view: 'all' })).items[0].doi, admitted.doi);
   await app.write(getDefaultZoteroLibraryIndexPath(app.root), { records: { retracted: {
@@ -187,7 +188,7 @@ test('142 historical unresolved records: current two are active, canonical decis
   assert.equal((await app.query.pendingSummary()).manual, 2);
   for (const item of page.items) {
     const resolved = await app.query.resolvePaper(page.runId, item.id);
-    await app.feedback.submit({ kind: 'manual_grade', paper: resolved, manualGrade: 'D', requestId: item.id });
+    await app.feedback.submit({ kind: 'manual_grade', expectedRevision: null, paper: resolved, manualGrade: 'D', requestId: item.id });
     assert.equal((await app.query.resolvePaper(page.runId, item.id)).doi, resolved.doi);
   }
   assert.equal((await app.query.pendingSummary()).manual, 0);
@@ -228,15 +229,15 @@ test('shared current-scope lifecycle retains 13 completed Manual items and Feedb
   const original=await app.query.weekly({limit:200}),manual=original.items.filter(item=>item.reviewScopeBucket==='manual');
   const pendingBefore=await fs.readFile(pendingPaperReviewPath(app.reviewRoot),'utf8');
   assert.equal(manual.length,13);assert.equal((await app.query.pendingSummary()).manual,13);
-  await app.feedback.submit({kind:'paper_feedback',paper:ordinary,value:'irrelevant',requestId:'lifecycle-feedback'});
+  await app.feedback.submit({kind:'manual_grade',paper:ordinary,manualGrade:'D',expectedRevision:null,requestId:'lifecycle-feedback'});
   for(const [index,item] of manual.entries()) {
     const manualGrade=['A','B','C','D'][index%4];
-    await app.feedback.submit({kind:'manual_grade',paper:await app.query.resolvePaper(original.runId,item.id),manualGrade,requestId:`lifecycle-${index}`});
+    await app.feedback.submit({kind:'manual_grade',paper:await app.query.resolvePaper(original.runId,item.id),manualGrade,expectedRevision:null,requestId:`lifecycle-${index}`});
     const page=await app.query.weekly({limit:200}),visible=page.items.filter(entry=>entry.reviewScopeBucket==='manual');
     assert.equal(visible.length,13);assert.equal(visible.filter(entry=>entry.reviewPending).length,12-index);
     assert.deepEqual(visible.map(entry=>entry.id),manual.map(entry=>entry.id));
     assert.equal(visible[index].manualGrade,manualGrade);
-    assert.equal(page.items.find(entry=>entry.doi===ordinary.doi).feedback,'irrelevant');
+    assert.equal(page.items.find(entry=>entry.doi===ordinary.doi).manualGrade,'D');
     assert.equal((await app.query.status()).needsReview,12-index);
     assert.equal(isManualReviewReachable(holds[index],{current:await app.feedback.current()}),false);
     const next={...holds[index],manual_confirmed_grade:manualGrade};
@@ -268,7 +269,7 @@ test('newer Weekly evidence outranks older held artifacts; Radar does not produc
   assert.equal((await app.query.pendingSummary()).manual, 1);
   const initial = await app.query.weekly({limit:200});
   assert.equal(initial.items.filter((item) => item.manualReviewPending).length, 1);
-  await app.feedback.submit({ kind: 'manual_grade', paper: paper(1), manualGrade: 'B', requestId: 'weekly-b' });
+  await app.feedback.submit({ kind: 'manual_grade', paper: paper(1), expectedRevision: null, manualGrade: 'B', requestId: 'weekly-b' });
   const decided = await app.query.weekly();
   assert.equal(decided.items[0].id, initial.items[0].id); // Ordinary Feedback identity remains stable.
   assert.equal((await app.query.pendingSummary()).manual, 0);
@@ -322,7 +323,7 @@ test('completed export and Control Center share qualified held Manual identities
   const initial = await app.query.weekly({limit:200});
   assert.deepEqual(initial.items.filter(item => item.manualReviewPending).map(item => item.doi), manual.map(item => item.doi));
   for (const [index, item] of initial.items.filter(item => item.manualReviewPending).entries()) {
-    await app.feedback.submit({ kind: 'manual_grade', paper: await app.query.resolvePaper(initial.runId, item.id), manualGrade: 'B', requestId: item.id });
+    await app.feedback.submit({ kind: 'manual_grade', expectedRevision: null, paper: await app.query.resolvePaper(initial.runId, item.id), manualGrade: 'B', requestId: item.id });
     assert.equal((await app.query.pendingSummary()).manual, 3 - index);
     assert.equal((await app.query.status()).needsReview, 3 - index);
     assert.equal((await app.query.weekly({limit:200})).items.filter(item => item.manualReviewPending).length, 3 - index);
@@ -421,14 +422,18 @@ test('historical 7/20 projection mismatch shares identities, preserves rescue an
     assert.ok(projected.every(Boolean));
     assert.deepEqual(identitySet(projected),identitySet(membership[bucket]));
   }
-  for(const entry of before.items.filter(i=>i.reviewBucket==='feedback').slice(0,2)) {
-    await app.feedback.submit({kind:'paper_feedback',paper:await app.query.resolvePaper(before.runId,entry.id),value:'relevant',requestId:entry.id});
+  const assessed = before.items.filter(i=>i.reviewBucket==='feedback' && !i.manualGrade).slice(0,2);
+  const originallyUnrated = before.items.filter(i=>i.reviewBucket==='feedback' && !i.manualGrade).length;
+  for(const entry of assessed) {
+    await app.feedback.submit({kind:'manual_grade',paper:await app.query.resolvePaper(before.runId,entry.id),manualGrade:'B',expectedRevision:null,requestId:entry.id});
     assert.equal((await app.query.resolvePaper(before.runId,entry.id)).doi,entry.doi); // Session revision.
   }
   const state=await app.feedback.current();
   assert.equal(state.length,2);
   assert.equal((await app.query.pendingSummary()).normal,membership.feedback.length-2);
-  assert.equal((await app.query.weekly()).items.filter(i=>i.reviewBucket==='feedback'&&!i.feedback).length,membership.feedback.length-2);
+  const reloaded = (await app.query.weekly()).items;
+  assert.equal(reloaded.filter(i=>i.reviewBucket==='feedback'&&!i.manualGrade).length,originallyUnrated-2);
+  assert.ok(assessed.every(entry => reloaded.some(item => item.doi === entry.doi && item.manualGrade === 'B')));
   assert.equal((await app.query.pendingSummary()).manual,3);
   assert.equal(await fs.readFile(pendingPaperReviewPath(app.reviewRoot),'utf8'),pendingBefore);
 });
@@ -473,7 +478,7 @@ test('identifiable untitled Manual saves by stable identity and replays without 
   assert.equal(page.items[0].title,'');assert.equal(page.items[0].url,item.url);
   const resolved=await app.query.resolvePaper(page.runId,page.items[0].id);
   assert.deepEqual(feedbackIdentity(resolved),feedbackIdentity(item));
-  await app.feedback.submit({kind:'manual_grade',paper:resolved,manualGrade:'B',requestId:page.items[0].id});
+  await app.feedback.submit({kind:'manual_grade',paper:resolved,manualGrade:'B',expectedRevision:null,requestId:page.items[0].id});
   const replay=await preparePendingPaperReview({reviewRoot:app.reviewRoot,candidates:[]});
   assert.equal(replay.injectedCount,1);attachPendingPaperReview(replay.input,replay);
   await finalizePendingPaperReview({reviewRoot:app.reviewRoot,items:replay.input});

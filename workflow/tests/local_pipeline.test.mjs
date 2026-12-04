@@ -179,7 +179,7 @@ test("Local generates and persists title translation once through the shared cac
 
 function fakeStage1(root, observed, { fail = false } = {}) {
   return async (options) => {
-    observed.push(options.normalizedFeedbackRows.map((row) => row.event_id));
+    observed.push(options.normalizedFeedbackRows);
     if (fail) throw new Error("preference_learning_failed");
     const pipeDir = path.join(root, `pipe-${observed.length}`);
     await fs.mkdir(pipeDir, { recursive: true });
@@ -303,7 +303,7 @@ test("Local keeps local_export_source.json when Stage4 does not consume it", asy
   assert.equal((await fs.stat(path.join(outputRoot, "runs", runIds[0], "local_export_source.json"))).isFile(), true);
 });
 
-test("feedback checkpoint consumes each event once and only after learning succeeds", async () => {
+test("Local rejects relative feedback and preserves historical checkpoint bytes", async () => {
   const root = await tempDir();
   const outputRoot = path.join(root, "out");
   const input = path.join(root, "input.json");
@@ -311,59 +311,21 @@ test("feedback checkpoint consumes each event once and only after learning succe
   const repository = await new LocalRepository(outputRoot, { sharedIndexPath: sharedIndexPath(root) }).load();
   repository.upsertPapers([{ title: "Paper", doi: "10.0000/example.041", grade: "A" }]);
   await repository.save();
-  const localId = repository.papers[0].local_id;
-  const feedback1 = path.join(root, "feedback-1.jsonl");
-  await fs.writeFile(feedback1, [
-    JSON.stringify({ event_id: "e1", local_paper_id: localId, action: "upgrade", payload: { title: "Paper" } }),
-    JSON.stringify({ event_id: "e1", local_paper_id: localId, action: "upgrade", payload: { title: "Paper" } }),
-  ].join("\n") + "\n");
+  const event = { event_id: "historic", local_paper_id: repository.papers[0].local_id, action: "upgrade" };
+  await repository.appendFeedback(event);
+  await repository.saveLearningState({ consumed_feedback_event_ids: ["earlier"] });
+  const before = await fs.readFile(repository.feedbackPath);
+  await assert.rejects(runLocalPipeline({ outputRoot, input, feedback: repository.feedbackPath }, {
+    runStage1: () => assert.fail("relative feedback reached Stage1"),
+  }), /MIGRATION_LEGACY_LOCAL_FEEDBACK_INPUT_REVIEW/);
   const observed = [];
-  const common = { outputRoot, input, llmMode: "disabled" };
-  const dependencies = { sharedIndexPath: sharedIndexPath(root), runStage1: fakeStage1(root, observed), runStage4Export: fakeExport };
-  const first = await runLocalPipeline({ ...common, feedback: feedback1 }, dependencies);
-  const second = await runLocalPipeline(common, dependencies);
-  assert.equal(first.feedback_events_used, 1);
-  assert.equal(second.feedback_events_used, 0);
-
-  const feedback2 = path.join(root, "feedback-2.jsonl");
-  await fs.writeFile(feedback2, `${JSON.stringify({ event_id: "e2", local_paper_id: localId, action: "keep", payload: { title: "Paper" } })}\n`);
-  const third = await runLocalPipeline({ ...common, feedback: feedback2 }, dependencies);
-  assert.equal(third.feedback_events_used, 1);
-  assert.deepEqual(observed, [["e1"], [], ["e2"]]);
-  assert.equal(new Set([first.run_id, second.run_id, third.run_id]).size, 3);
-  assert.equal(new Set([first.timing_path, second.timing_path, third.timing_path]).size, 3);
-  assert.equal((await Promise.all([first, second, third].map((result) => fs.stat(result.timing_path)))).every((stat) => stat.isFile()), true);
-  assert.deepEqual([first, second, third].map((result) => result.timings.stages.find((stage) => stage.name === "feedback_load").metadata.feedback_consumed_count), [1, 0, 1]);
-  const learning = await repository.loadLearningState();
-  assert.deepEqual(learning.consumed_feedback_event_ids, ["e1", "e2"]);
-});
-
-test("failed preference learning leaves feedback pending for the next run", async () => {
-  const root = await tempDir();
-  const outputRoot = path.join(root, "out");
-  const input = path.join(root, "input.json");
-  await fs.writeFile(input, JSON.stringify([{ title: "Paper", doi: "10.0000/example.043" }]));
-  const repository = await new LocalRepository(outputRoot, { sharedIndexPath: sharedIndexPath(root) }).load();
-  repository.upsertPapers([{ title: "Paper", doi: "10.0000/example.043", grade: "A" }]);
-  await repository.save();
-  const feedback = path.join(root, "feedback.jsonl");
-  await fs.writeFile(feedback, `${JSON.stringify({ event_id: "retry-1", local_paper_id: repository.papers[0].local_id, action: "drop", payload: { title: "Paper" } })}\n`);
-  const failedObserved = [];
-  let failure;
-  try {
-    await runLocalPipeline({ outputRoot, input, feedback, llmMode: "disabled" }, { sharedIndexPath: sharedIndexPath(root), runStage1: fakeStage1(root, failedObserved, { fail: true }), runStage4Export: fakeExport });
-  } catch (error) { failure = error; }
-  assert.match(failure?.message || "", /preference_learning_failed/);
-  const failedRunDirs = await fs.readdir(path.join(outputRoot, "runs"));
-  const failedTiming = JSON.parse(await fs.readFile(path.join(outputRoot, "runs", failedRunDirs[0], "timings.json"), "utf8"));
-  assert.equal(failedTiming.status, "failed");
-  assert.equal(failedTiming.stages.at(-1).name, "stage1_pipeline");
-  assert.equal(failedTiming.stages.at(-1).status, "failed");
-  assert.deepEqual((await repository.loadLearningState()).consumed_feedback_event_ids, []);
-  const retryObserved = [];
-  const result = await runLocalPipeline({ outputRoot, input, llmMode: "disabled" }, { sharedIndexPath: sharedIndexPath(root), runStage1: fakeStage1(root, retryObserved), runStage4Export: fakeExport });
-  assert.equal(result.feedback_events_used, 1);
-  assert.deepEqual(retryObserved, [["retry-1"]]);
+  const result = await runLocalPipeline({ outputRoot, input, llmMode: "disabled" }, {
+    sharedIndexPath: sharedIndexPath(root), runStage1: fakeStage1(root, observed), runStage4Export: fakeExport,
+  });
+  assert.equal(result.feedback_events_used, 0);
+  assert.deepEqual(observed, [undefined]);
+  assert.deepEqual(await fs.readFile(repository.feedbackPath), before);
+  assert.deepEqual((await repository.loadLearningState()).consumed_feedback_event_ids, ["earlier"]);
 });
 
 test("timing write failure fails successful business and never replaces a business error", async () => {

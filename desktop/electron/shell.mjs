@@ -50,8 +50,10 @@ export function startupDiagnostic(error, stage) {
     : /TIMEOUT|TIMEDOUT/.test(code) ? 'TIMEOUT'
     : stage === 'page' ? 'CONNECTION' : 'SERVICE';
   const detail = /^[A-Z][A-Z_0-9]{1,80}$/.test(code) ? code : 'UNCLASSIFIED';
+  const migrationHints = { MIGRATION_CANONICAL_CONFIG_REQUIRED: '此工作区使用旧版配置，请参照升级文档从备份迁移。',
+    MIGRATION_FEEDBACK_ADMISSIONS_REQUIRED: '请使用原加密备份重新执行 migrate --activate，再打开工作台。' };
   const descriptions = { PERMISSION: '权限检查失败', RESOURCE: '程序资源缺失', TIMEOUT: '本地服务响应超时', CONNECTION: '页面连接失败', SERVICE: '本地服务启动失败' };
-  return { kind, detail, page: 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'"><title>PaperEcho</title><p>PaperEcho 无法连接本地工作空间。</p><p>${descriptions[kind]}（${kind}/${detail}）。请保留此错误代码，关闭窗口后检查配置或反馈问题；工作空间未被清理。</p>`) };
+  return { kind, detail, page: 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'"><title>PaperEcho</title><p>PaperEcho 无法连接本地工作空间。</p><p>${descriptions[kind]}（${kind}/${detail}）。${migrationHints[detail] || '请保留此错误代码，关闭窗口后检查配置或反馈问题。'}</p>`) };
 }
 export function allowedDocument(value, origin) {
   try { const u = new URL(value); return u.origin === origin && u.pathname === '/' && !u.search && !u.username && !u.password; } catch { return false; }

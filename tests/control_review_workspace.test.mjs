@@ -465,14 +465,14 @@ test('manual queue scopes history to current items and retains completed results
   const feedback = new FeedbackService({ reviewRoot: root });
   const source = papers(142).map((item, i) => ({ ...item, final_grade: 'B', rule_grade: 'B', llm_review_grade: i < 10 ? 'A' : 'B', semantic_mismatch: i % 2 === 0, semantic_rescue: i % 2 === 1, needsHumanReview: i < 10 }));
   await finalizePendingPaperReview({ reviewRoot: root, items: source.map((item) => ({ ...item, review_required: true })) });
-  await feedback.submitPaperBatch(source.slice(0, 10).map((paper, i) => ({ kind: 'manual_grade', paper, manualGrade: 'B', requestId: `historic-${i}` })));
+  await feedback.submitPaperBatch(source.slice(0, 10).map((paper, i) => ({ kind: 'manual_grade', paper, manualGrade: 'B', expectedRevision:null, requestId: `historic-${i}` })));
   const held = ['first', 'second', 'processed'].map((name) => ({ title: `Synthetic pending ${name}`, doi: `10.1234/pending-${name}`, grade: 'C', final_grade: 'C', rule_grade: 'C', llm_review_grade: 'C', review_required: true }));
   await finalizePendingPaperReview({ reviewRoot: root, items: held });
-  await feedback.submit({ kind: 'manual_grade', paper: held[2], manualGrade: 'D', requestId: 'already-d' });
+  await feedback.submit({ kind: 'manual_grade', paper: held[2], manualGrade: 'D', expectedRevision:null, requestId: 'already-d' });
   const query = new ReviewQueryService({ root, reviewRoot: root, feedback, rules: { list: async () => [] } });
   query.latestWeeklyData = async () => ({ run: { runId: 'fixture' }, report: {}, items: source });
   const write = async (file, value) => { await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, JSON.stringify(value)); };
-  await write(path.join(query.runRoot, 'current-held', 'run_group.json'), { schemaVersion: 1, runId: 'current-held', pipelineMode: 'desktop', startedAt: '2026-10-01T05:00:00Z', artifacts: [{ kind: 'pipeline', rootKey: 'research', path: 'pipeline/current-held' }] });
+  await write(path.join(query.runRoot, 'current-held', 'run_group.json'), { schemaVersion: 1, runId: 'current-held', pipelineMode: 'desktop', feedbackContractVersion: 1, startedAt: '2026-10-01T05:00:00Z', artifacts: [{ kind: 'pipeline', rootKey: 'research', path: 'pipeline/current-held' }] });
   await write(path.join(query.researchRoot, 'pipeline/current-held/run_report.json'), { run_id: 'current-held' });
   await write(path.join(query.researchRoot, 'pipeline/current-held/triaged_items.json'), held.slice(0, 2).map(item => ({ ...item, pre_llm_skip_writeback: false })));
   const app = ui();
@@ -1586,7 +1586,7 @@ test('C downgrade and drop remain distinct canonical history revisions', async (
   const base = new URL('./runs/control-review/', import.meta.url); await fs.mkdir(base, { recursive: true });
   const root = await fs.mkdtemp(path.join(fileURLToPath(base), 'feedback-c-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const service = new FeedbackService({ reviewRoot: root }); const items = papers(2); items[0].finalGrade = 'C'; items[1].finalGrade = 'B'; items.forEach((item) => { item.needsReview = false; });
+  const service = new FeedbackService({ reviewRoot: root, requireVersionedRatings: false }); const items = papers(2); items[0].finalGrade = 'C'; items[1].finalGrade = 'B'; items.forEach((item) => { item.needsReview = false; });
   await service.submit({ kind: 'paper_feedback', paper: items[0], value: 'maybe', requestId: 'legacy-c-down' });
   await service.submit({ kind: 'paper_feedback', paper: items[0], value: 'irrelevant', requestId: 'legacy-c-drop' });
   const state = await readCanonicalFeedback(root);

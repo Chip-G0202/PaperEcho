@@ -12,6 +12,7 @@ const help = `PaperEcho CLI
   check  --mode <desktop|web|local> [--config <file>]
   run    --mode <desktop|web|local> [--config <file>]
   resume <runId> --mode <desktop|web|local> [--config <file>]
+  run    --mode local --input <file-or-dir> [--output-root <path>]
   doctor [--config <file>]
   status [--user-data-root <absolute-path>]
   workbench [--no-open|--stop] [--user-data-root <absolute-path>]

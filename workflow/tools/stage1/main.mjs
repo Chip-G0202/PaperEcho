@@ -23,7 +23,7 @@ import { readCanonicalFeedback, currentPaperFeedback, projectPaperRating } from 
 import { getLiteratureIdentityKeys } from "../lib/literature_identity.mjs";
 import { ensureZoteroBackendReady } from "../lib/ensure_zotero_backend_ready.mjs";
 import { checkPwshVersionGate } from "./pwsh_gate.mjs";
-import { buildRuntimeConfig, buildRuntimeSafetyConfig, activeMigrationWorkspace } from "../lib/runtime_config.mjs";
+import { buildRuntimeConfig, buildRuntimeSafetyConfig } from "../lib/runtime_config.mjs";
 import { applyJournalQualityGate, buildEasyScholarSummary, buildJournalQualityConfig } from "./easyscholar_journal_quality_gate.mjs";
 import { dayLabel as reviewDayLabel, monthLabel as reviewMonthLabel } from "../lib/report_period_support.mjs";
 import { runLlmGradeReviewStep } from "./llm_grade_review_step.mjs";
@@ -77,7 +77,6 @@ const ROOT = RUNTIME.projectRoot;
 const RESEARCH_ROOT = RUNTIME.researchRoot;
 const REVIEW_ROOT = RUNTIME.reviewRoot;
 const PW_SH = RUNTIME.pwshPath;
-const DESKTOP_REVIEW_ROOT = RUNTIME.legacyDesktopReviewRoot;
 const RUNTIME_STATE_PATH = path.join(RESEARCH_ROOT, "runtime_state.json");
 let latestTimingDiagnostics = null;
 
@@ -90,9 +89,6 @@ export async function runResearchOsPipeline({
   candidateSource = null,
   semanticRetryCandidates = [],
   existingItemLookup = null,
-  feedbackActionSink = null,
-  normalizedFeedbackRows = null,
-  feedbackSource = "",
   skipZotero = null,
   zoteroBoundaries = {},
   learningLlmClient,
@@ -209,25 +205,19 @@ export async function runResearchOsPipeline({
   const pubmedPmcConfig = loadPubMedPmcSearchConfig({ root: ROOT, now: new Date() });
   emitRunProgress('feedback_learning', 'running');
   const llmPreferenceStarted = Date.now();
-  const migratedWorkspace = RUNTIME.layout === "installed" && activeMigrationWorkspace(RUNTIME.userDataRoot);
   const learningRules = suppliedRatingSnapshot?.workflowRules || loadRatingWorkflowRules(ROOT);
   const preferenceLearning = radarProfile || learningRules.invalid ? radarPreferenceLearningPlaceholder() : await runPreferenceLearningPhase({
     reviewRoot: REVIEW_ROOT,
-    desktopRoot: DESKTOP_REVIEW_ROOT,
-    researchRoot: RESEARCH_ROOT,
     root: ROOT,
     pipeDir,
     now,
     workflowRules: learningRules,
-    normalizedFeedbackRows,
-    feedbackSource,
     learningLlmClient,
-    migratedWorkspace,
   });
 
   // Update report with preference learning results
   report.steps.manual_standard_evaluation = preferenceLearning.manualStandardEvaluation;
-  report.manual_standard_evaluation_default_enabled = true;
+  report.manual_standard_evaluation_default_enabled = false;
   report.manual_standard_evaluation_api_key_configured = Boolean(preferenceLearning.manualStandardEvaluation?.llm_api_key_configured);
   report.manual_standard_evaluation_api_key_source = preferenceLearning.manualStandardEvaluation?.llm_api_key_source || "";
   report.steps.feedback_learning = preferenceLearning.feedbackLearning;
@@ -744,10 +734,6 @@ export async function runResearchOsPipeline({
     timingContext: { recordTiming, flushTimingDiagnostics, lastKnownPhase },
     exportLimit,
     translationCachePath: RUNTIME.translationCachePath,
-    feedbackActionSink,
-    normalizedFeedbackRows: normalizedFeedbackRows || [],
-    skipItemActions: radarProfile,
-    migratedWorkspace,
     noWriteback: radarProfile,
   }).catch(async (error) => {
     if (error.code === "FEEDBACK_ENRICHMENT_INCOMPLETE") {

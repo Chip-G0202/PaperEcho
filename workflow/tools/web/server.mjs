@@ -218,15 +218,17 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
         return send(200, await services.zoteroSync.status(paper, input.action === 'retry'));
       }
       if (decoded === '/api/feedback') {
-        const kind = input.undo === true ? 'manual_grade_undo' : Object.hasOwn(input, 'manualGrade') ? 'manual_grade' : 'paper_feedback';
-        if (kind === 'manual_grade_undo' && !Object.hasOwn(input, 'expectedRevision')) throw new Error('RATING_REVISION_INVALID');
-        const direct = kind !== 'paper_feedback' && Object.hasOwn(input, 'expectedRevision');
-        const resolution = direct && services.zoteroSync
+        const undo = input.undo === true;
+        if (undo && !Object.hasOwn(input, 'expectedRevision')) throw new Error('RATING_REVISION_INVALID');
+        if (!Object.hasOwn(input, 'expectedRevision') || (!undo && !Object.hasOwn(input, 'manualGrade')) || Object.hasOwn(input, 'value')) {
+          throw new Error('RATING_VERSIONED_DECISION_REQUIRED');
+        }
+        const kind = undo ? 'manual_grade_undo' : 'manual_grade';
+        const resolution = services.zoteroSync
           ? await services.review.resolvePaper(input.runId, input.paperId, { forRating:true })
           : { paper:await services.review.resolvePaper(input.runId, input.paperId) };
         const result = await services.feedback.submit({ kind, ...resolution, runId:input.runId, requestId:input.requestId,
-          value:input.value, manualGrade:input.manualGrade, reason:input.reason,
-          ...(direct ? { expectedRevision:input.expectedRevision } : {}) });
+          manualGrade:input.manualGrade, reason:input.reason, expectedRevision:input.expectedRevision });
         if (services.zoteroSync && result.zoteroSync?.status === 'pending') services.zoteroSync.request();
         if (!services.zoteroSync) delete result.zoteroSync;
         return send(200, result);

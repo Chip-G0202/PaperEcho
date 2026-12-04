@@ -87,7 +87,7 @@ test('formal request uses current evidence, stable grades and cross-disciplinary
 test('a copied unversioned manual grade stays visible without becoming new learning work', async t => {
   const f = await fixture(t);
   const legacy = { title: 'Legacy paper', doi: '10.1234/legacy-case', final_grade: 'C' };
-  await f.feedback.submit({ kind:'manual_grade', paper:legacy, manualGrade:'A', requestId:'legacy-v26' });
+  await new FeedbackService({ reviewRoot: f.root, requireVersionedRatings: false }).submit({ kind:'manual_grade', paper:legacy, manualGrade:'A', requestId:'legacy-v26' });
   const held = await f.analyze(() => assert.fail('legacy evidence must not trigger a replay'));
   assert.equal(held.skipped_reason, 'no_new_rating_evidence');
   assert.equal(held.legacy_unversioned, 1);
@@ -208,7 +208,7 @@ test('the shared regular Phase 1 consumes direct feedback while Radar leaves the
   await fs.writeFile(path.join(reviewRoot, 'screening_standards.md'), standards);
   const feedback = new FeedbackService({ reviewRoot });
   const article = paper(1, 'C');
-  await feedback.submit({ kind:'manual_grade', paper:article, manualGrade:'A', requestId:'shared-entry' });
+  await feedback.submit({ kind:'manual_grade', paper:article, manualGrade:'A', expectedRevision:null, requestId:'shared-entry' });
   const names = ['ZOTERO_PROJECT_ROOT','LLM_MODE','PAPERECHO_RUN_PROFILE','PAPERECHO_RUN_ID','FORCE_review_results_RUN'];
   const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
   try {
@@ -235,7 +235,7 @@ test('the shared regular Phase 1 consumes direct feedback while Radar leaves the
     const completed = await run('standard', async ({input}) => {
       calls++;
       assert.deepEqual(input.feedback_rows.map(row => [row.automatic_grade, row.human_grade, row.delta]), [['C','A',2]]);
-      assert.deepEqual(input.legacy_context, [{ title:'另一个旧反馈', relative_feedback:'downgrade', user_comment:'' }]);
+      assert.equal(Object.hasOwn(input, 'legacy_context'), false);
       return response(input, [proposal(input.feedback_rows)]);
     });
     const timing = JSON.parse(await fs.readFile(path.join(completed.pipeDir, 'timing_diagnostics.json'), 'utf8'));

@@ -105,7 +105,7 @@ export class UpgradePreflightService {
         || pkg.version !== oldPackage.version || Number(newPackage.version.split('.')[2]) <= Number(oldPackage.version.split('.')[2])
         || oldPackage.productCode === newPackage.productCode) throw error('UPGRADE_REINSTALL_STATE_UNSAFE');
       const sourceEnv = controls(options.sourceApplicationRoot, options.sourceDataRoot, 'installed', path.join(options.sourceApplicationRoot, 'resources/core'));
-      const context = await resolveApplicationRuntimeContext({ env: sourceEnv, readOnly: true });
+      const context = await resolveApplicationRuntimeContext({ env: sourceEnv, readOnly: true, historical: true });
       const schedule = await this.scheduleInspector(sourceEnv, resolveRuntimePaths({ env: sourceEnv }));
       if (schedule.status !== 'PASS' || schedule.osMutation !== false || typeof schedule.exists !== 'boolean'
         || schedule.exists && (schedule.definitionMatches !== true || schedule.currentUser !== true || schedule.leastPrivilege !== true
@@ -178,8 +178,8 @@ export class UpgradePreflightService {
       for (const p of [raw.common?.projectRoot, raw.common?.sourceState?.root, raw.common?.notifications?.receiptStore?.root, raw.local?.input, raw.local?.outputRoot, raw.local?.feedback,
         raw.common?.llm?.preferenceConfig, raw.common?.llm?.translationConfig]) if (p && path.isAbsolute(p)) throw error('UPGRADE_ABSOLUTE_OWNER_REMAP_REQUIRED');
       const cli = parseRunnerArgs(['--check', '--config', paths.configPath], { cwd: sourceDataRoot, allowUnresolvedMode: true });
-      const resolved = await resolveRunnerConfiguration(cli, { env, cwd: sourceApplicationRoot, readOnly: true });
-      const context = await resolveApplicationRuntimeContext({ cwd: sourceApplicationRoot, env, readOnly: true });
+      const resolved = await resolveRunnerConfiguration(cli, { env, cwd: sourceApplicationRoot, readOnly: true, historical: true });
+      const context = await resolveApplicationRuntimeContext({ cwd: sourceApplicationRoot, env, readOnly: true, historical: true });
       context.backupInputs = [resolved.options.input, resolved.options.feedback].filter(Boolean);
       context.backupConfigHash = configHash;
       backupSourceSelection(paths, context);

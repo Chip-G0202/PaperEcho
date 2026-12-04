@@ -2,7 +2,7 @@
 
 日常配置推荐使用 [PaperEcho Control Center](../docs/control-center.md) 的 Settings。schemaVersion 3/4/5/6 的 `config/paperecho.config.json` 是非敏感 application configuration 的 canonical owner。Settings 的固定字段 registry 仍由 `workflow/tools/lib/control_config_service.mjs` 管理，共享解析层为 `workflow/tools/lib/application_config.mjs`；Runner 继续由 `workflow/tools/runner/config_loader.mjs` 解析运行路径。保存只更新 canonical owner，不同步写回旧领域 JSON。
 
-当前 schemaVersion 为 **6**。新工作区首次保存 Settings 使用主配置示例的七个领域默认值，只生成主配置文件。普通用户日常使用 Settings；需要手工编辑时，非敏感应用参数只维护 `config/paperecho.config.json`，密钥另由 Credentials / `.env` / external secret environment 管理。迁移后的安装无需手工同步七个旧领域 JSON。尚未迁移的 v1/v2 安装仍读取、保存旧领域文件；本指南不会自动执行迁移。
+当前 schemaVersion 为 **6**。新工作区首次保存 Settings 使用主配置示例的七个领域默认值，只生成主配置文件。普通用户日常使用 Settings；需要手工编辑时，非敏感应用参数只维护 `config/paperecho.config.json`，密钥另由 Credentials / `.env` / external secret environment 管理。迁移后的安装无需手工同步七个旧领域 JSON。正常运行使用 v6。旧版配置需显式迁移，读取或保存设置时不会自动迁移。
 
 | 类别 | 正式职责 |
 |---|---|
@@ -10,18 +10,18 @@
 | B：Secrets | SecretService 管理的本机 `.env` 或外部环境；值不得进入主配置 |
 | C：长期研究规则正文 | review root 下的 `screening_standards.md`；通过 Research Feedback / Rule Suggestions 或正式编辑入口维护，不是第二个 application config |
 | D：Runtime / state / history | pending paper review、feedback、规则建议及决策历史、runtime/schedule state、operation ledger、notification receipts、run reports、history、logs；不是待配置文件，不应手工同步或清空 |
-| E：Legacy compatibility / migration source | 下表七个旧领域 JSON；仅无 canonical 配置时作为兼容读取/保存入口，迁移时作为来源。canonical section 缺失也不会回读旧 JSON；领域 adapter 使用内存对象，不生成另一份配置 |
+| E：Legacy compatibility / migration source | 下表七个旧领域 JSON；用于显式迁移；正常工作台从 v6 或内置模板读取。canonical section 缺失也不会回读旧 JSON；领域 adapter 使用内存对象，不生成另一份配置 |
 | F：内部默认 / template | 配置示例、代码默认值、独立 prompt Markdown。提示词可按高级需要编辑，普通使用无需维护额外模型参数 JSON |
 
 ## v6 与旧版本迁移
 
 translation（标题翻译）与 preference（智能评审/偏好学习）仍是独立 capability，可分别设置模型、endpoint、temperature 等。Research Feedback 与普通 Runner 使用同一 Settings 配置。单次 Runner 调用可显式传入 `--preference-config <file>` 或 `--translation-config <file>`；覆盖只影响该 invocation，不写回 Settings，下一次普通调用恢复 canonical 配置。
 
-非敏感配置按显式 invocation override → canonical → legacy compatibility/defaults 解析。迁移前沿用 v1/v2 的优先级；迁移会把旧模型配置和 legacy non-secret env 的有效值固化进相应 section。迁移后，旧模型 env 不再覆盖 Settings。运行路径的现有 CLI 语义和执行期控制参数保持不变。
+正常运行按显式 invocation override → canonical 或内置默认值解析。迁移解析沿用旧版本的优先级；迁移会把旧模型配置和 legacy non-secret env 的有效值固化进相应 section。迁移后，旧模型 env 不再覆盖 Settings。运行路径的现有 CLI 语义和执行期控制参数保持不变。
 
-在目标项目使用 `node workflow/tools/maintenance/migrate_application_config.mjs --root <项目根目录>`。集中 migration owner 为 `workflow/tools/lib/application_config_migration.mjs`，支持无主配置及 schema v1/v2/v3/v4/v5 → v6；重复迁移当前 v6 不写入，未知未来 schema 拒绝处理。v1/v2 迁移读取指定根下的 `.env`，外部环境优先；secret 值不进入主配置或迁移 metadata。v3/v4 升级只读取 canonical 配置，保留 Email/SMTP 与其他领域值，v3 补齐默认开启的 Radar/Weekly 通知偏好；v5 增加 `common.notifications.channels.qq: { enabled: false }`，不生成凭据或目标占位值。原主配置保留为固定 `.v3-backup` / `.v4-backup`。v3 安装只保存 Email/事件设置仍兼容升级到 v4；保存 QQ 设置则通过集中升级函数进入 v5。
+在目标项目使用 `node workflow/tools/maintenance/migrate_application_config.mjs --root <项目根目录>`。集中 migration owner 为 `workflow/tools/lib/application_config_migration.mjs`，支持无主配置及 schema v1/v2/v3/v4/v5 → v6；重复迁移当前 v6 不写入，未知未来 schema 拒绝处理。v1/v2 迁移读取指定根下的 `.env`，外部环境优先；secret 值不进入主配置或迁移 metadata。v3/v4 升级只读取 canonical 配置，保留 Email/SMTP 与其他领域值，v3 补齐默认开启的 Radar/Weekly 通知偏好；v5 增加 `common.notifications.channels.qq: { enabled: false }`，不生成凭据或目标占位值。原主配置保留为固定 `.v3-backup` / `.v4-backup`。v3 至 v5 配置均由显式迁移入口升级至 v6。
 
-迁移先构造并校验 candidate，保留旧领域文件，将原主配置保留为固定 `.legacy-backup`，再临时写入、回读校验并原子替换。备份冲突或校验/写入失败时不替换原主配置。最小迁移 metadata 位于主配置 `migration`，只包含版本、结果、来源类别和时间。尚未迁移的安装保留 legacy compatibility；迁移成功后旧 JSON 仅作为保留的迁移来源，不再正常写入。
+迁移先构造并校验 candidate，保留旧领域文件，将原主配置保留为固定 `.legacy-backup`，再临时写入、回读校验并原子替换。备份冲突或校验/写入失败时不替换原主配置。最小迁移 metadata 位于主配置 `migration`，只包含版本、结果、来源类别和时间。旧 JSON 保留作为显式迁移来源。
 
 SecretService、受管 `.env` 和 external secret environment 保持独立，外部 secret 优先；GET 只返回配置状态。Runtime/User State（feedback、建议及其决策历史、ledger、receipt、queue、reports、logs）不进入主配置。长期研究规则正文继续由 `screening_standards.md` 管理，prompt Markdown 也保持独立；结构化机器规则进入 `review` section。
 

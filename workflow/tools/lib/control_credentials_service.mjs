@@ -147,7 +147,7 @@ export class SecretService {
         this.#env[id] = value;
         markLocalCredential(this.#env, id, this.#file);
         if (id === SHARED_MODEL_KEY && !clear) {
-          const config = new ConfigService({ root: this.#root, env: this.#env });
+          const config = new ConfigService({ root: this.#root, env: this.#env, canonicalOnly: true });
           const settings = await config.list();
           const endpoint = settings.find(row => row.id === 'ai.endpoint')?.value;
           const provider = settings.find(row => row.id === 'ai.provider')?.value || 'compatible';

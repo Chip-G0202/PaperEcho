@@ -13,7 +13,7 @@ import { resolveRunnerConfiguration } from '../../workflow/tools/runner/config_l
 import { prepareRuntimePaths, resolveApplicationRuntimeContext, resolveRuntimePaths } from '../../workflow/tools/lib/runtime_config.mjs';
 import { historicalBackupImport } from '../../workflow/tools/recovery/historical_backup_import.mjs';
 
-async function fixture(t, writeHistory = async () => {}) {
+async function fixture(t, writeHistory = async () => {}, mode = "local") {
   const parent = path.resolve('tests/runs/historical-backup-import');
   await fs.mkdir(parent, { recursive: true });
   const root = await fs.mkdtemp(path.join(parent, 'case-'));
@@ -23,13 +23,13 @@ async function fixture(t, writeHistory = async () => {}) {
   const env = { PAPERECHO_LAYOUT: 'installed', PAPERECHO_APPLICATION_ROOT: app, PAPERECHO_DATA_ROOT: source, PAPERECHO_SKIP_DOTENV: '1' };
   const cfg = path.join(source, 'config/paperecho.config.json');
   await fs.mkdir(path.dirname(cfg), { recursive: true });
-  await fs.writeFile(cfg, JSON.stringify({ schemaVersion: 2, mode: 'local', common: { projectRoot: '..' },
-    local: { enabled: true, input: '../input.json', outputRoot: '../local' } }));
+  await fs.writeFile(cfg, JSON.stringify({ schemaVersion: 2, mode, common: { projectRoot: '..' },
+    ...(mode === 'local' ? { local: { enabled: true, input: '../input.json', outputRoot: '../local' } } : { desktop: { enabled: true } }) }));
   await fs.writeFile(path.join(source, 'input.json'), JSON.stringify([{ title: 'Synthetic historical workspace candidate', doi: '10.1234/synthetic-migration' }]));
   await fs.writeFile(path.join(source, '.env'), 'PREFERENCE_LEARNING_API_KEY=dummy-in-fixture\n', { mode: 0o600 });
-  const context = await resolveApplicationRuntimeContext({ env, readOnly: true });
+  const context = await resolveApplicationRuntimeContext({ env, readOnly: true, historical: true });
   context.backupConfigHash = sha256(await fs.readFile(cfg));
-  context.backupInputs = [path.join(source, 'input.json')];
+  if (mode === 'local') context.backupInputs = [path.join(source, 'input.json')];
   for (const item of ['screening_standards.md', 'paper_feedback.json', 'standards_rule_suggestions_log.json']) {
     await fs.mkdir(context.reviewRoot, { recursive: true });
     const value = ({
@@ -99,8 +99,8 @@ test('macOS import preserves exact history, never activates old state and repeat
 
   assert.equal((await historicalBackupImport({ ...f, target })).status, 'already_archived');
 
-  // The old data root remains usable; no change to it is needed to abandon an archive.
-  assert.equal((await resolveApplicationRuntimeContext({ env: f.env, readOnly: true })).mode, 'local');
+  await assert.rejects(resolveApplicationRuntimeContext({ env: f.env, readOnly: true }), { code: 'MIGRATION_CANONICAL_CONFIG_REQUIRED' });
+  assert.equal((await resolveApplicationRuntimeContext({ env: f.env, readOnly: true, historical: true })).mode, 'local');
   assert.deepEqual(await fs.readFile(f.cfg), oldConfig);
   assert.deepEqual(await fs.readFile(f.input), before);
   assert.deepEqual(await fs.readFile(oldFeedbackPath), oldFeedback);
@@ -341,4 +341,68 @@ test('verified historical runs stay visible and non-resumable while a missing le
       assert.equal((await inspectStartupRecovery({ runRoot })).code, 'STARTUP_ARCHIVED_RUN_CHANGED');
     }
   }
+});
+
+test('historical feedback is imported once at migration, supplementing earlier active candidates safely', { skip: process.platform !== 'darwin' }, async t => {
+  const { prepareHistoricalWorkspace } = await import('../../workflow/tools/recovery/historical_backup_import.mjs');
+  const { switchHistoricalWorkspace } = await import('../../workflow/tools/recovery/workspace_migration_switch.mjs');
+  const { ReviewQueryService } = await import('../../workflow/tools/lib/control_review_query_service.mjs');
+  const { FeedbackService } = await import('../../workflow/tools/lib/control_feedback_service.mjs');
+  const runId = 'historical-week';
+  const paper = { title: 'Historical candidate', pmid: '123', rule_grade: 'B', semantic_grade: 'B', final_grade: 'B' };
+  const unrated = { ...paper, pmid: '456', title: 'Unread historical candidate' };
+  const unknownIdentity = { ...paper, pmid: '', title: 'No identifier' };
+  const f = await fixture(t, async ({ runRoot, researchRoot, reviewRoot }) => {
+    await new FeedbackService({ reviewRoot }).submit({ kind: 'manual_grade', manualGrade: 'A', expectedRevision: null, requestId: 'rated-history', paper });
+    const directory = path.join(researchRoot, 'pipeline', 'historical');
+    await fs.mkdir(directory, { recursive: true });
+    await fs.mkdir(path.join(runRoot, runId), { recursive: true });
+    const write = (file, data) => fs.writeFile(file, JSON.stringify(data));
+    await write(path.join(runRoot, runId, 'run_group.json'), { schemaVersion: 1, runId,
+      pipelineMode: 'desktop', status: 'completed', startedAt: '2026-09-01T00:00:00Z',
+      artifacts: [{ kind: 'pipeline', rootKey: 'research', path: 'pipeline/historical' }, { kind: 'weekly_export' }] });
+    await write(path.join(directory, 'run_report.json'), { run_id: runId, steps: { med_weekly_synthesis: { completed: true } } });
+    await write(path.join(directory, 'desktop_daily_review_source.json'), { triaged: [paper, unrated, unknownIdentity] });
+    await write(path.join(directory, 'zotero_writeback_summary.json'), { writeback_items: [paper, unrated, unknownIdentity] });
+  }, 'desktop');
+  const makeQuery = context => new ReviewQueryService({ context, root: context.projectRoot, feedback: new FeedbackService({ reviewRoot: context.reviewRoot }) });
+  const original = makeQuery(f.context);
+  const name = 'feedback-admissions-desktop.json';
+  assert.equal((await original.weekly({ view: 'all' })).total, 0);
+  await assert.rejects(fs.stat(path.join(f.context.reviewRoot, name)), { code: 'ENOENT' });
+
+  const prepared = await prepareHistoricalWorkspace({ ...f, target: path.join(f.root, 'migration') });
+  const request = { ...f, selection: prepared.selection, sourceRoot: f.source, confirmQuiescent: true,
+    workbenchStatus: async () => ({ status: 'not_running' }) };
+  const workEnv = { ...f.env, PAPERECHO_DATA_ROOT: prepared.workspace };
+  const targetReview = path.join(prepared.workspace, path.relative(f.source, f.context.reviewRoot));
+  const file = path.join(targetReview, name);
+  const initial = await fs.readFile(file);
+  assert.equal(JSON.parse(initial).historicalImport.version, 1);
+  assert.equal(JSON.parse(initial).records.length, 2);
+  await switchHistoricalWorkspace(request);
+  const context = await resolveApplicationRuntimeContext({ env: workEnv, readOnly: true });
+  const web = await resolveApplicationRuntimeContext({ env: workEnv, argv: ['--mode', 'web'], readOnly: true });
+  assert.equal(web.mode, 'web');
+  assert.equal((await makeQuery(web).weekly({ view: 'all' })).total, 0);
+  const active = makeQuery(context);
+  assert.equal((await active.weekly({ view: 'all' })).total, 2);
+  assert.equal((await active.weekly({ view: 'rated' })).items[0].manualGrade, 'A');
+
+  // An earlier migration left run data and decisions, but had no import version.
+  await fs.unlink(file);
+  await assert.rejects(resolveApplicationRuntimeContext({ env: workEnv, readOnly: true }),
+    { code: 'MIGRATION_FEEDBACK_ADMISSIONS_REQUIRED' });
+  await switchHistoricalWorkspace(request);
+  assert.deepEqual(await fs.readFile(file), initial);
+  await switchHistoricalWorkspace(request);
+  assert.deepEqual(await fs.readFile(file), initial);
+  await fs.rename(path.join(context.researchRoot, 'pipeline', 'historical'), path.join(f.root, 'archived-report'));
+  const reloaded = makeQuery(await resolveApplicationRuntimeContext({ env: workEnv, readOnly: true }));
+  const after = await reloaded.weekly({ view: 'all', focus: 'unrated' });
+  assert.equal(after.total, 2);
+  assert.equal(after.unratedTotal, 1);
+  assert.deepEqual(await fs.readFile(file), initial);
+  assert.deepEqual(await fs.readFile(path.join(targetReview, 'paper_feedback.json')),
+    await fs.readFile(path.join(f.context.reviewRoot, 'paper_feedback.json')));
 });

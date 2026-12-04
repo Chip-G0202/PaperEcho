@@ -25,7 +25,7 @@ export function createControlServices({ root, reviewRoot, env = process.env, llm
   const secrets = new SecretService({ root, env });
   const research = new ResearchEvaluationService({ root, reviewRoot, env, llmClient, redact: text => secrets.redact(text) });
   const rules = new RuleSuggestionService({ reviewRoot, root, env, configPath: context.configPath });
-  const config = new ConfigService({ root, env, configPath: context.configPath, runtimeMode: context.mode });
+  const config = new ConfigService({ root, env, configPath: context.configPath, runtimeMode: context.mode, canonicalOnly: true });
   const migratedWorkspace = context.layout === 'installed' && activeMigrationWorkspace(context.userDataRoot);
   const recoveryBlocked = migratedWorkspace ? async () => {
     const status = await inspectStartupRecovery({ runRoot: context.runRoot, researchRoot: context.researchRoot,
@@ -34,7 +34,6 @@ export function createControlServices({ root, reviewRoot, env = process.env, llm
   } : undefined;
   const feedback = new FeedbackService({
     reviewRoot,
-    requireVersionedRatings: true,
     ruleDecision: (input) => rules.decideWithReceipt(input),
     researchEvaluation: input => research.submit(input),
   });

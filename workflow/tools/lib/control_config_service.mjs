@@ -201,7 +201,7 @@ export function validateSetting(definition, value) {
   }
 }
 export class ConfigService {
-  constructor({ root, env = process.env, atomicOptions, verify = async () => {}, configPath, runtimeMode = '', afterSave }) { Object.assign(this, { root, env, atomicOptions, verify, configPath, runtimeMode, afterSave }); }
+  constructor({ root, env = process.env, atomicOptions, verify = async () => {}, configPath, runtimeMode = '', afterSave, canonicalOnly = false }) { Object.assign(this, { root, env, atomicOptions, verify, configPath, runtimeMode, afterSave, canonicalOnly }); }
   ownerPath(file) {
     if (file === 'paperecho.config.json' && this.configPath) return this.configPath;
     const envName = OWNER_PATH_ENV[file];
@@ -211,6 +211,10 @@ export class ConfigService {
   async readOwner(file) {
     // Fixed registry owns paths; callers cannot choose arbitrary files.
     const canonical = readApplicationConfig({ root: this.root, env: this.env, configPath: this.configPath });
+    if (this.canonicalOnly && canonical?.schemaVersion !== APPLICATION_SCHEMA_VERSION) {
+      if (canonical || await this.hasSavedOwner('paperecho.config.json')) throw new Error('CONFIG_MIGRATION_REQUIRED');
+      throw Object.assign(new Error('CONFIG_NOT_INITIALIZED'), { code: 'ENOENT' });
+    }
     if (canonical) return file === 'paperecho.config.json' ? canonical : structuredClone(canonical[DOMAIN_SECTIONS[file]] || {});
     return JSON.parse(await fs.readFile(this.ownerPath(file), 'utf8'));
   }
@@ -298,7 +302,7 @@ export class ConfigService {
     const initial = await this.readOwnerOrTemplate('paperecho.config.json');
     if (!initial.present || initial.value.scheduler) return initial.value;
     if (!automationEnabled(initial.value)) return initial.value;
-    await migrateApplicationConfig({ root: this.root, env: this.env, configPath: this.configPath, atomicOptions: this.atomicOptions });
+    if (!this.canonicalOnly) await migrateApplicationConfig({ root: this.root, env: this.env, configPath: this.configPath, atomicOptions: this.atomicOptions });
     const target = applicationConfigPath({ root: this.root, env: this.env, configPath: this.configPath });
     return withAtomicJsonLock(target, async () => {
       const owner = readApplicationConfig({ root: this.root, env: this.env, configPath: target });
@@ -376,7 +380,7 @@ export class ConfigService {
         return null;
       });
       if (template?.schemaVersion === APPLICATION_SCHEMA_VERSION) {
-        const legacyOwners = await Promise.all(Object.keys(DOMAIN_SECTIONS).map(file => this.hasSavedOwner(file)));
+        const legacyOwners = this.canonicalOnly ? [] : await Promise.all(Object.keys(DOMAIN_SECTIONS).map(file => this.hasSavedOwner(file)));
         if (!legacyOwners.some(Boolean)) {
           const target = applicationConfigPath({ root: this.root, env: this.env, configPath: this.configPath });
           return withAtomicJsonLock(target, async () => {
@@ -388,19 +392,20 @@ export class ConfigService {
             return receipt();
           });
         }
-        if (ownerFiles.includes('paperecho.config.json')) {
+        if (!this.canonicalOnly && ownerFiles.includes('paperecho.config.json')) {
           await migrateApplicationConfig({ root: this.root, env: this.env, configPath: this.configPath, prepare: prepareCanonical,
             atomicOptions: { ...this.atomicOptions, validateTemporary: verifyCanonical } });
           return receipt();
         }
       }
     }
-    if ((notificationEdit || automationEdit) && (readApplicationConfig({ root: this.root, env: this.env, configPath: this.configPath })?.schemaVersion || 0) < 6) {
+    if (!this.canonicalOnly && (notificationEdit || automationEdit) && (readApplicationConfig({ root: this.root, env: this.env, configPath: this.configPath })?.schemaVersion || 0) < 6) {
       // First migration and the requested edit share one lock and one verified publication.
       await migrateApplicationConfig({ root: this.root, env: this.env, configPath: applicationConfigPath({ root: this.root, env: this.env, configPath: this.configPath }), prepare: prepareCanonical,
         atomicOptions: { ...this.atomicOptions, validateTemporary: verifyCanonical } });
       return receipt();
     }
+    if (this.canonicalOnly && (await this.readOwner('paperecho.config.json')).schemaVersion !== APPLICATION_SCHEMA_VERSION) throw new Error('CONFIG_MIGRATION_REQUIRED');
     if (readApplicationConfig({ root: this.root, env: this.env, configPath: this.configPath })) {
       const target = applicationConfigPath({ root: this.root, env: this.env, configPath: this.configPath });
       return withAtomicJsonLock(target, async () => {

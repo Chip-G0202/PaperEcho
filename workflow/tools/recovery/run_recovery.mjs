@@ -119,13 +119,13 @@ export async function inspectStartupRecovery({ runRoot, resumeRunId = '', automa
       // Formal interval/duplicate skips have no planned business effects.
       if (manifest.status === 'skipped' && ledger.status === 'skipped' && ledger.workflowStatus === 'skipped'
         && !ledger.operations.length && Object.values(ledger.stages).every(stage => ['pending', 'skipped'].includes(stage.status))) {
-        dependencies.onVerifiedHistoricalRun?.({ runId, sha256: recoveryHistoryHash(manifest, ledger) });
+        dependencies.onVerifiedHistoricalRun?.({ runId, sha256: recoveryHistoryHash(manifest, ledger) }, manifest);
         continue;
       }
       const completedLedger = ledger.status === 'completed' || ledger.status === 'incomplete' && !ledger.operations.length && ledger.workflowStatus === 'completed';
       if (completedLedger && manifest.status === 'completed' && bound && facts.businessComplete && !facts.unresolvedOperations
         && ['verified', 'skipped'].includes(ledger.stages?.stage5_notification?.status) && receiptsComplete) {
-        dependencies.onVerifiedHistoricalRun?.({ runId, sha256: recoveryHistoryHash(manifest, ledger) });
+        dependencies.onVerifiedHistoricalRun?.({ runId, sha256: recoveryHistoryHash(manifest, ledger) }, manifest);
         continue;
       }
       if (facts.conflicts || manifest.status === 'completed' && ledger.status !== 'completed') throw new Error('STARTUP_RUN_UNCONFIRMED');

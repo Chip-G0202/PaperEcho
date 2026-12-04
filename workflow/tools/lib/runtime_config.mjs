@@ -346,7 +346,7 @@ export function applySampleLimit(items = [], limit = null, appliedAt = "pre_tria
 }
 
 // Optional interfaces share Runner configuration precedence and the workflow path owners.
-export async function resolveApplicationRuntimeContext({ cwd = defaultProjectRoot(), env = process.env, argv = [], readOnly = false } = {}) {
+export async function resolveApplicationRuntimeContext({ cwd = defaultProjectRoot(), env = process.env, argv = [], readOnly = false, historical = false } = {}) {
   const { parseRunnerArgs } = await import('../runner/args.mjs');
   const { resolveRunnerConfiguration } = await import('../runner/config_loader.mjs');
   const { existsSync } = await import('node:fs');
@@ -357,11 +357,11 @@ export async function resolveApplicationRuntimeContext({ cwd = defaultProjectRoo
   // The optional UI remains usable before a Runner config has been initialized.
   if (!cli.mode && !cli.configPath && !env.PAPERECHO_CONFIG && !existsSync(defaultConfigPath)) cli.mode = 'desktop';
   let resolved;
-  try { resolved = await resolveRunnerConfiguration(cli, { cwd, env, defaultConfigPath, readOnly }); }
+  try { resolved = await resolveRunnerConfiguration(cli, { cwd, env, defaultConfigPath, readOnly, historical }); }
   catch (error) {
     // UI-only bootstrap for a valid but unfinished configuration; Runner still fails closed.
     if (error.code !== 'CONFIG_MODE_REQUIRED' || cli.mode) throw error;
-    resolved = await resolveRunnerConfiguration({ ...cli, mode: 'desktop' }, { cwd, env, defaultConfigPath, readOnly });
+    resolved = await resolveRunnerConfiguration({ ...cli, mode: 'desktop' }, { cwd, env, defaultConfigPath, readOnly, historical });
   }
   let runtimeEnv = resolved.env;
   let localRepository = null;

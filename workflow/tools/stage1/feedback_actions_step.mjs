@@ -5,7 +5,6 @@
  */
 import { buildWritebackReadyArtifact, isWritebackEligibleItem } from "../lib/pipeline_stage_support.mjs";
 import { buildStage1TriageSummary } from "./triage_summary.mjs";
-import { runFeedbackItemActionsStep } from "./feedback_item_actions_step.mjs";
 import { loadTranslationCache, getTranslationConfig } from "../lib/title_translation_support.mjs";
 
 /**
@@ -28,42 +27,21 @@ export async function runFeedbackActionsAndWriteback({
   report,
   triagedAll,
   llmReviewCandidateSelection,
-  connectorOk,
-  researchRoot,
   reviewRoot,
   pipeDir,
   startedAt,
   timingContext,
   exportLimit,
   translationCachePath,
-  feedbackActionSink = null,
-  normalizedFeedbackRows = [],
-  skipItemActions = false,
-  migratedWorkspace = false,
   noWriteback = false,
 }) {
   const { recordTiming, flushTimingDiagnostics, lastKnownPhase } = timingContext;
 
-  // Feedback item actions
-  const applyItemActions = /^(1|true|yes)$/i.test(String(process.env.APPLY_FEEDBACK_ITEM_ACTIONS ?? "true"));
-  const feedbackItemActionsResult = skipItemActions || migratedWorkspace
-    ? { feedbackItemActionsReport: { status: "skipped", reason: migratedWorkspace ? "historical_input_preserved" : "radar_profile", planned_actions_count: 0, executed_actions_count: 0, feedback_used_for_item_actions: false, feedback_item_actions_default_enabled: false, feedback_item_actions_mode: "disabled", collection_scope_blocked_count: 0, collection_scope_blocked_samples: [] }, lastKnownPhase }
-    : typeof feedbackActionSink === "function"
-    ? {
-        feedbackItemActionsReport: await feedbackActionSink(normalizedFeedbackRows),
-        lastKnownPhase,
-      }
-    : await runFeedbackItemActionsStep({
-    connectorOk,
-    researchRoot,
-    reviewRoot,
-    pipeDir,
-    startedAt,
-    applyItemActions,
-    timingContext: { recordTiming, flushTimingDiagnostics, lastKnownPhase },
-      });
-  const { feedbackItemActionsReport } = feedbackItemActionsResult;
-  const updatedLastKnownPhase = feedbackItemActionsResult.lastKnownPhase;
+  const feedbackItemActionsReport = { status: "skipped", reason: "historical_input_preserved",
+    planned_actions_count: 0, executed_actions_count: 0, feedback_used_for_item_actions: false,
+    feedback_item_actions_default_enabled: false, feedback_item_actions_mode: "disabled",
+    collection_scope_blocked_count: 0, collection_scope_blocked_samples: [] };
+  const updatedLastKnownPhase = lastKnownPhase;
 
   // Update report
   report.steps.feedback_item_actions = feedbackItemActionsReport;

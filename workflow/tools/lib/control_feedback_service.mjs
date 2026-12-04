@@ -131,7 +131,7 @@ export function canonicalFeedbackActionRows(state, reviewRoot) {
   });
 }
 export class FeedbackService {
-  constructor({ reviewRoot, researchEvaluation, ruleDecision, atomicOptions, requireVersionedRatings = false } = {}) {
+  constructor({ reviewRoot, researchEvaluation, ruleDecision, atomicOptions, requireVersionedRatings = true } = {}) {
     Object.assign(this, { reviewRoot, researchEvaluation, ruleDecision, atomicOptions, requireVersionedRatings });
   }
   async submit(input) {
