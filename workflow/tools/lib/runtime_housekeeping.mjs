@@ -1,3 +1,4 @@
+import { activeMigrationWorkspace } from '../recovery/workspace_migration_selection.mjs';
 import { terminalWorkflowStatus } from "./orchestrator_status.mjs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -400,6 +401,8 @@ export async function runRetentionCleanup(options = {}) {
     deletedRuns: 0, deletedFiles: 0, deletedBytes: 0, immediateDeletedFiles: 0, immediateDeletedBytes: 0, immediateFailedCount: 0, skippedProtected: 0,
     failedCount: 0, warnings: [...(config.warnings || [])], samples: [], nextEligibleAt: new Date(now.getTime() + FULL_SCAN_INTERVAL_MS).toISOString(),
   };
+  const workspace = (options.env || process.env).PAPERECHO_DATA_ROOT;
+  if (workspace && activeMigrationWorkspace(workspace)) return { ...base, skipped: true, reason: "historical_input_preserved" };
   if (!config.valid || !config.enabled || config.retentionDays === 0) return { ...base, skipped: true, reason: !config.valid ? "invalid_config" : "cleanup_disabled" };
   const previousPath = path.join(path.resolve(options.runtimeRoot), "housekeeping", "last_cleanup.json");
   const previous = await readJson(previousPath, fsApi);

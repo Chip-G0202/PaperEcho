@@ -388,3 +388,28 @@ test('batch retries stay in the currently verified Desktop library when the jour
   assert.equal(f.calls.length, 1);
   assert.equal((await f.feedback.current()).find(entry => entry.doi === other.doi).zotero_sync.status, 'failed');
 });
+
+test('unconfirmed migrated history suspends automatic sync and retry while keeping the queued intent', async t => {
+  const f = await fixture(t);
+  const receipt = await f.submit('A');
+  const pending = await fs.readFile(path.join(f.reviewRoot, 'paper_feedback.json'));
+  let blocked = true;
+  f.sync.recoveryBlocked = async () => blocked;
+  f.sync.backendFactory = async () => {
+    assert.equal(blocked, false, 'the recovery gate must precede backend access');
+    return f.adapter;
+  };
+  f.sync.request();
+  await f.drain();
+  assert.equal((await f.sync.startBatch()).recoveryBlocked, true);
+  assert.deepEqual(await f.sync.status(article, true), {
+    zoteroSync: { status: 'blocked', reason: 'historical_recovery' }, decisionRevision: receipt.decisionRevision,
+  });
+  assert.deepEqual(await fs.readFile(path.join(f.reviewRoot, 'paper_feedback.json')), pending);
+  assert.equal(f.calls.length, 0);
+  blocked = false;
+  f.sync.request();
+  await f.drain();
+  assert.equal(f.calls.length, 1);
+  assert.equal((await f.latest()).zotero_sync.status, 'synced');
+});

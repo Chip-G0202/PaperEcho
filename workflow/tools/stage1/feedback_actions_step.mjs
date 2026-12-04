@@ -39,14 +39,15 @@ export async function runFeedbackActionsAndWriteback({
   feedbackActionSink = null,
   normalizedFeedbackRows = [],
   skipItemActions = false,
+  migratedWorkspace = false,
   noWriteback = false,
 }) {
   const { recordTiming, flushTimingDiagnostics, lastKnownPhase } = timingContext;
 
   // Feedback item actions
   const applyItemActions = /^(1|true|yes)$/i.test(String(process.env.APPLY_FEEDBACK_ITEM_ACTIONS ?? "true"));
-  const feedbackItemActionsResult = skipItemActions
-    ? { feedbackItemActionsReport: { status: "skipped", reason: "radar_profile", planned_actions_count: 0, executed_actions_count: 0, feedback_used_for_item_actions: false, feedback_item_actions_default_enabled: false, feedback_item_actions_mode: "disabled", collection_scope_blocked_count: 0, collection_scope_blocked_samples: [] }, lastKnownPhase }
+  const feedbackItemActionsResult = skipItemActions || migratedWorkspace
+    ? { feedbackItemActionsReport: { status: "skipped", reason: migratedWorkspace ? "historical_input_preserved" : "radar_profile", planned_actions_count: 0, executed_actions_count: 0, feedback_used_for_item_actions: false, feedback_item_actions_default_enabled: false, feedback_item_actions_mode: "disabled", collection_scope_blocked_count: 0, collection_scope_blocked_samples: [] }, lastKnownPhase }
     : typeof feedbackActionSink === "function"
     ? {
         feedbackItemActionsReport: await feedbackActionSink(normalizedFeedbackRows),
@@ -72,7 +73,7 @@ export async function runFeedbackActionsAndWriteback({
     executed_actions_count: Number(feedbackItemActionsReport.executed_actions_count || 0),
   });
   report.steps.med_query_learning.feedback_used_for_item_actions = feedbackItemActionsReport.feedback_used_for_item_actions;
-  report.steps.med_query_learning.feedback_item_actions_default_enabled = true;
+  report.steps.med_query_learning.feedback_item_actions_default_enabled = feedbackItemActionsReport.feedback_item_actions_default_enabled !== false;
   report.steps.med_query_learning.feedback_item_actions_mode = feedbackItemActionsReport.feedback_item_actions_mode;
   report.steps.med_query_learning.feedback_item_actions_status = feedbackItemActionsReport.status;
   report.collection_scope_blocked_count = Number(feedbackItemActionsReport.collection_scope_blocked_count || 0);

@@ -9,7 +9,9 @@ export async function preparePackagedStartup(options = {}) {
   const core = fileURLToPath(new URL('../../', import.meta.url));
   const applicationRoot = path.resolve(core, '../..');
   bindPackagedPowerShell({ core });
-  Object.assign(process.env, await resolveStartupEnvironment({ applicationRoot, env: process.env }));
+  const selected = await resolveStartupEnvironment({ applicationRoot, env: process.env });
+  delete process.env.PAPERECHO_WORKSPACE_SELECTION;
+  Object.assign(process.env, selected);
   return preparePackagedRuntime(options);
 }
 

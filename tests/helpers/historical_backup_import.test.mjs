@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { existsSync, readdirSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -11,7 +13,7 @@ import { resolveRunnerConfiguration } from '../../workflow/tools/runner/config_l
 import { prepareRuntimePaths, resolveApplicationRuntimeContext, resolveRuntimePaths } from '../../workflow/tools/lib/runtime_config.mjs';
 import { historicalBackupImport } from '../../workflow/tools/recovery/historical_backup_import.mjs';
 
-async function fixture(t) {
+async function fixture(t, writeHistory = async () => {}) {
   const parent = path.resolve('tests/runs/historical-backup-import');
   await fs.mkdir(parent, { recursive: true });
   const root = await fs.mkdtemp(path.join(parent, 'case-'));
@@ -23,7 +25,7 @@ async function fixture(t) {
   await fs.mkdir(path.dirname(cfg), { recursive: true });
   await fs.writeFile(cfg, JSON.stringify({ schemaVersion: 2, mode: 'local', common: { projectRoot: '..' },
     local: { enabled: true, input: '../input.json', outputRoot: '../local' } }));
-  await fs.writeFile(path.join(source, 'input.json'), '[]');
+  await fs.writeFile(path.join(source, 'input.json'), JSON.stringify([{ title: 'Synthetic historical workspace candidate', doi: '10.1234/synthetic-migration' }]));
   await fs.writeFile(path.join(source, '.env'), 'PREFERENCE_LEARNING_API_KEY=dummy-in-fixture\n', { mode: 0o600 });
   const context = await resolveApplicationRuntimeContext({ env, readOnly: true });
   context.backupConfigHash = sha256(await fs.readFile(cfg));
@@ -39,6 +41,7 @@ async function fixture(t) {
     })[item];
     await fs.writeFile(path.join(context.reviewRoot, item), value);
   }
+  await writeHistory(context);
   const input = path.join(root, 'source.pebackup');
   const password = Buffer.from('fixture-password-only');
   t.after(() => password.fill(0));
@@ -141,4 +144,201 @@ test('an interrupted import stays unpublished and can resume without discarding 
   await assert.rejects(fs.stat(path.join(target, 'snapshot')), { code: 'ENOENT' });
   assert.equal((await historicalBackupImport({ ...f, target })).status, 'archived');
   assert.equal((await fs.stat(path.join(target, interrupted))).isDirectory(), true);
+});
+
+test('prepared workspace defaults to read-only and activation rollback preserves both generations', { skip: process.platform !== 'darwin' }, async t => {
+  const { prepareHistoricalWorkspace } = await import('../../workflow/tools/recovery/historical_backup_import.mjs');
+  const { switchHistoricalWorkspace } = await import('../../workflow/tools/recovery/workspace_migration_switch.mjs');
+  const { resolveStartupEnvironment } = await import('../../workflow/tools/lib/startup_location.mjs');
+  const f = await fixture(t);
+  const before = await fs.readFile(f.cfg);
+  const originalBackup = await fs.readFile(f.input);
+  for (const boundary of ['before-conversion', 'before-verification', 'before-publish']) {
+    const target = path.join(f.root, boundary);
+    await assert.rejects(prepareHistoricalWorkspace({ ...f, target, checkpoint: stage => {
+      if (stage === boundary) throw new Error('FIXTURE_INTERRUPTED');
+    } }), /FIXTURE_INTERRUPTED/);
+    await assert.rejects(fs.stat(path.join(target, 'prepared-workspace')), { code: 'ENOENT' });
+    await assert.rejects(fs.stat(path.join(target, 'workspace-selection.json')), { code: 'ENOENT' });
+  }
+  const target = path.join(f.root, 'migration');
+  const crash = stage => { if (stage === 'after-publish') throw new Error('FIXTURE_INTERRUPTED'); };
+  await assert.rejects(prepareHistoricalWorkspace({ ...f, target, checkpoint: crash }), /FIXTURE_INTERRUPTED/);
+  const prepared = await prepareHistoricalWorkspace({ ...f, target });
+  assert.equal(prepared.status, 'prepared');
+  const activeEnv = { PAPERECHO_APPLICATION_ROOT: f.env.PAPERECHO_APPLICATION_ROOT, PAPERECHO_WORKSPACE_SELECTION: prepared.selection };
+  const candidatePaths = resolveRuntimePaths({ env: { ...f.env, PAPERECHO_DATA_ROOT: prepared.workspace } });
+  assert.throws(() => prepareRuntimePaths(candidatePaths), { code: 'MIGRATION_WORKSPACE_NOT_SELECTED' });
+  const action = { ...f, sourceRoot: f.source, selection: prepared.selection, confirmQuiescent: true,
+    workbenchStatus: async () => ({ status: 'not_running' }) };
+  await assert.rejects(switchHistoricalWorkspace({ ...action, workbenchStatus: async () => ({ status: 'ready' }) }),
+    { code: 'MIGRATION_WORKBENCH_MUST_STOP' });
+  const injectedPath = path.join(prepared.workspace, 'injected.json');
+  await fs.writeFile(injectedPath, '{}');
+  await assert.rejects(switchHistoricalWorkspace(action), { code: 'MIGRATION_PREPARED_UNEXPECTED_FILE' });
+  await fs.unlink(injectedPath);
+  await assert.rejects(switchHistoricalWorkspace({ ...action,
+    checkpoint: stage => { if (stage === 'before-selection-commit') throw new Error('FIXTURE_SWITCH_INTERRUPTED'); },
+  }), /FIXTURE_SWITCH_INTERRUPTED/);
+  assert.throws(() => prepareRuntimePaths(candidatePaths), { code: 'MIGRATION_WORKSPACE_NOT_SELECTED' });
+  assert.equal((await switchHistoricalWorkspace(action)).status, 'active');
+  const selected = await resolveStartupEnvironment({ env: activeEnv, applicationRoot: f.env.PAPERECHO_APPLICATION_ROOT });
+  assert.equal(selected.PAPERECHO_DATA_ROOT, prepared.workspace);
+  prepareRuntimePaths(candidatePaths);
+  const legacyConfig = path.join(prepared.workspace, 'old-config.json');
+  await fs.writeFile(legacyConfig, JSON.stringify({ schemaVersion: 2, mode: 'local' }));
+  await assert.rejects(resolveRunnerConfiguration({ mode: 'local', configPath: legacyConfig },
+    { env: selected, readOnly: true }), { code: 'MIGRATION_CANONICAL_CONFIG_REQUIRED' });
+  await assert.rejects(resolveRunnerConfiguration({ mode: 'local', feedback: 'old-feedback.jsonl', provided: { feedback: true } },
+    { env: selected, readOnly: true }), { code: 'MIGRATION_LEGACY_LOCAL_FEEDBACK_INPUT_REVIEW' });
+  const cli = await promisify(execFile)(process.execPath, ['workflow/tools/runner/cli.mjs', 'check', '--mode', 'local'], {
+    timeout: 10000, env: { ...process.env, ...activeEnv, PAPERECHO_SKIP_DOTENV: '1' },
+  });
+  assert.equal(cli.stdout.split('\n').filter(line => line.startsWith('{')).map(JSON.parse).find(row => row.type === 'preflight')?.canRun, true);
+  const executed = await promisify(execFile)(process.execPath, ['workflow/tools/runner/cli.mjs', 'run', '--mode', 'local', '--llm-mode', 'disabled'], {
+    timeout: 15000, env: { ...process.env, ...activeEnv, PAPERECHO_SKIP_DOTENV: '1' },
+  });
+  assert.equal(executed.stdout.split('\n').filter(line => line.startsWith('{')).map(JSON.parse).find(row => row.type === 'result')?.ok, true);
+  const newFile = path.join(prepared.workspace, 'new-only.json');
+  await fs.writeFile(newFile, '{}');
+  assert.equal((await switchHistoricalWorkspace({ ...action, rollback: true })).status, 'rolled-back');
+  await assert.rejects(resolveStartupEnvironment({ env: activeEnv, applicationRoot: f.env.PAPERECHO_APPLICATION_ROOT }), { code: 'MIGRATION_ROLLED_BACK_USE_PREVIOUS_VERSION' });
+  assert.equal(await fs.readFile(newFile, 'utf8'), '{}');
+  assert.deepEqual(await fs.readFile(f.cfg), before);
+  assert.deepEqual(await fs.readFile(f.input), originalBackup);
+});
+
+test('one persisted cutover owns a source across different authenticated backups and targets', { skip: process.platform !== 'darwin' }, async t => {
+  const { prepareHistoricalWorkspace } = await import('../../workflow/tools/recovery/historical_backup_import.mjs');
+  const { switchHistoricalWorkspace } = await import('../../workflow/tools/recovery/workspace_migration_switch.mjs');
+  const { readMigrationAuthority, readMigrationSelection } = await import('../../workflow/tools/recovery/workspace_migration_selection.mjs');
+  const { resolveStartupEnvironment } = await import('../../workflow/tools/lib/startup_location.mjs');
+  const f = await fixture(t);
+  const secondInput = path.join(f.root, 'another.pebackup');
+  await new BackupService({ context: f.context, env: f.env }).create({ output: secondInput, password: f.password });
+  const targets = await Promise.all([
+    prepareHistoricalWorkspace({ ...f, target: path.join(f.root, 'first') }),
+    prepareHistoricalWorkspace({ ...f, input: secondInput, target: path.join(f.root, 'second') }),
+  ]);
+  assert.notEqual(targets[0].manifestSha256, targets[1].manifestSha256);
+  const start = ({ selection }) => resolveStartupEnvironment({
+    applicationRoot: f.env.PAPERECHO_APPLICATION_ROOT,
+    env: { PAPERECHO_WORKSPACE_SELECTION: selection },
+  });
+  const attempts = targets.map(({ selection }, index) => ({
+    ...f, input: index === 0 ? f.input : secondInput, selection, sourceRoot: f.source, confirmQuiescent: true,
+    workbenchStatus: async () => ({ status: 'not_running' }),
+  }));
+  const results = await Promise.allSettled(attempts.map(attempt => switchHistoricalWorkspace(attempt)));
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  const winner = results.findIndex(result => result.status === 'fulfilled');
+  const loser = 1 - winner;
+  assert.equal(results[loser].reason.code, 'MIGRATION_SOURCE_ALREADY_ACTIVE');
+  assert.equal(readMigrationAuthority(f.source).selection, targets[winner].selection);
+  assert.equal(readMigrationSelection(targets[loser].selection).record.state, 'prepared');
+  await assert.rejects(start(targets[loser]), { code: 'MIGRATION_WORKSPACE_NOT_SELECTED' });
+  assert.equal((await start(targets[winner])).PAPERECHO_DATA_ROOT, targets[winner].workspace);
+  const retained = path.join(targets[winner].workspace, 'new-only.json');
+  await fs.writeFile(retained, '{}');
+  await switchHistoricalWorkspace(attempts[winner]);
+  assert.equal(readMigrationAuthority(f.source).revision, 1);
+  const independent = await fixture(t);
+  const separate = await prepareHistoricalWorkspace({ ...independent, target: path.join(independent.root, 'new') });
+  await switchHistoricalWorkspace({ ...independent, sourceRoot: independent.source, selection: separate.selection,
+    confirmQuiescent: true, workbenchStatus: attempts[0].workbenchStatus });
+  assert.equal(readMigrationAuthority(independent.source).selection, separate.selection);
+  await switchHistoricalWorkspace({ ...attempts[winner], rollback: true });
+  assert.equal(readMigrationAuthority(f.source).state, 'rolled-back');
+  await switchHistoricalWorkspace(attempts[loser]);
+  assert.equal(readMigrationAuthority(f.source).selection, targets[loser].selection);
+  assert.equal(readMigrationAuthority(f.source).revision, 2);
+  await assert.rejects(start(targets[winner]), { code: 'MIGRATION_WORKSPACE_NOT_SELECTED' });
+  assert.equal(await fs.readFile(retained, 'utf8'), '{}');
+});
+
+test('the v2.6 sibling fence blocks old admission through activation and rollback', { skip: process.platform !== 'darwin' }, async t => {
+  const { prepareHistoricalWorkspace } = await import('../../workflow/tools/recovery/historical_backup_import.mjs');
+  const { switchHistoricalWorkspace } = await import('../../workflow/tools/recovery/workspace_migration_switch.mjs');
+  const { readMigrationAuthority, readMigrationSelection } = await import('../../workflow/tools/recovery/workspace_migration_selection.mjs');
+  const f = await fixture(t);
+  const candidate = await prepareHistoricalWorkspace({ ...f, target: path.join(f.root, 'target') });
+  const request = { ...f, selection: candidate.selection, sourceRoot: f.source, confirmQuiescent: true,
+    workbenchStatus: async () => ({ status: 'not_running' }) };
+  const legacyMarker = path.join(f.root, 'legacy-restore-status.mjs');
+  const { pathToFileURL } = await import('node:url');
+  const { stdout: releasedSource } = await promisify(execFile)('git', ['show', 'v2.6:workflow/tools/recovery/restore_transaction_status.mjs']);
+  await fs.writeFile(legacyMarker, releasedSource.replace('../lib/restore_filesystem.mjs',
+    new URL('../../workflow/tools/lib/restore_filesystem.mjs', import.meta.url).href));
+  const legacy = await import(pathToFileURL(legacyMarker).href);
+  const oldWrites = () => legacy.assertRestoreWritable(path.join(f.context.reviewRoot, 'paper_feedback.json'));
+  oldWrites();
+  await assert.rejects(switchHistoricalWorkspace({ ...request, workbenchStatus: async () => ({ status: 'ready' }) }),
+    { code: 'MIGRATION_WORKBENCH_MUST_STOP' });
+  assert.equal(readMigrationAuthority(f.source), null);
+  const lock = path.join(f.context.runRoot, '.workflow.lease.json');
+  const requestWithFixtureFence = request;
+  await assert.rejects(switchHistoricalWorkspace({ ...requestWithFixtureFence, checkpoint: async stage => {
+    if (stage !== 'before-selection-commit') return;
+    assert.throws(oldWrites, { code: 'RESTORE_RECOVERY_REQUIRED' });
+    await fs.mkdir(path.dirname(lock), { recursive: true });
+    await fs.writeFile(lock, '{"pid":2147483647,"createdAt":"2000-01-01T00:00:00Z"}');
+  } }), { code: 'MIGRATION_WORKSPACE_BUSY' });
+  assert.equal(readMigrationAuthority(f.source), null);
+  assert.equal(readMigrationSelection(candidate.selection).record.state, 'prepared');
+  await fs.unlink(lock);
+  await switchHistoricalWorkspace(requestWithFixtureFence);
+  assert.equal(readMigrationAuthority(f.source).state, 'active');
+  assert.throws(oldWrites, { code: 'RESTORE_RECOVERY_REQUIRED' });
+  await assert.rejects(switchHistoricalWorkspace({ ...requestWithFixtureFence, rollback: true, checkpoint: async stage => {
+    if (stage !== 'before-selection-commit') return;
+    const environment = { ...f.env, PAPERECHO_DATA_ROOT: candidate.workspace };
+    assert.throws(() => prepareRuntimePaths(resolveRuntimePaths({ env: environment })), { code: 'MIGRATION_WORKSPACE_TRANSITION_IN_PROGRESS' });
+    throw new Error('FIXTURE_ROLLBACK_INTERRUPTED');
+  } }), /FIXTURE_ROLLBACK_INTERRUPTED/);
+  assert.equal(readMigrationSelection(candidate.selection).record.state, 'active');
+  await switchHistoricalWorkspace({ ...requestWithFixtureFence, rollback: true });
+  assert.equal(readMigrationSelection(candidate.selection).record.state, 'rolled-back');
+  oldWrites();
+});
+
+test('verified historical runs stay visible and non-resumable while a missing ledger remains unknown', { skip: process.platform !== 'darwin' }, async t => {
+  const { prepareHistoricalWorkspace } = await import('../../workflow/tools/recovery/historical_backup_import.mjs');
+  const { switchHistoricalWorkspace } = await import('../../workflow/tools/recovery/workspace_migration_switch.mjs');
+  const { startRunGroup, finishRunGroup } = await import('../../workflow/tools/lib/runtime_housekeeping.mjs');
+  const { createRunRecoveryCoordinator, inspectStartupRecovery } = await import('../../workflow/tools/recovery/run_recovery.mjs');
+  const runId = 'confirmed-history';
+  for (const missingLedger of [false, true]) {
+    const f = await fixture(t, async ({ runRoot }) => {
+      await startRunGroup({ runRoot, runId, pipelineMode: 'local' });
+      if (!missingLedger) {
+        const run = await createRunRecoveryCoordinator({ runRoot, runId, mode: 'local', profile: 'standard',
+          configHash: 'a'.repeat(64), inputHash: 'b'.repeat(64), artifactPath: path.join(runRoot, runId, 'input_artifact.json') });
+        await run.persistArtifact([]);
+        for (const stage of ['stage1', 'state_persist', 'stage4_exports']) await run.store.setStage(stage, 'verified');
+        await run.store.setStage('stage5_notification', 'skipped');
+        await run.store.setRunStatus('completed', 'completed');
+      }
+      await finishRunGroup({ manifestPath: path.join(runRoot, runId, 'run_group.json'), status: 'completed' });
+    });
+    const candidate = await prepareHistoricalWorkspace({ ...f, target: path.join(f.root, 'migration') });
+    await switchHistoricalWorkspace({ ...f, selection: candidate.selection, sourceRoot: f.source, confirmQuiescent: true,
+      workbenchStatus: async () => ({ status: 'not_running' }) });
+    const runRoot = path.join(candidate.workspace, path.relative(f.source, f.context.runRoot));
+    const directory = path.join(runRoot, runId);
+    const manifest = await fs.readFile(path.join(directory, 'run_group.json'));
+    assert.deepEqual(manifest, await fs.readFile(path.join(f.context.runRoot, runId, 'run_group.json')));
+    const check = await inspectStartupRecovery({ runRoot });
+    if (missingLedger) {
+      assert.equal(check.code, 'STARTUP_HISTORICAL_LEDGER_MISSING');
+      await assert.rejects(fs.stat(path.join(directory, 'operation_ledger.json')), { code: 'ENOENT' });
+    } else {
+      assert.equal(check.state, 'SAFE_TO_CONTINUE');
+      assert.equal((await inspectStartupRecovery({ runRoot, resumeRunId: runId })).code, 'STARTUP_ARCHIVED_RUN_NOT_RESUMABLE');
+      const ledger = path.join(directory, 'operation_ledger.json');
+      const oldLedger = await fs.readFile(path.join(f.context.runRoot, runId, 'operation_ledger.json'));
+      assert.deepEqual(await fs.readFile(ledger), oldLedger);
+      await fs.writeFile(ledger, JSON.stringify({ ...JSON.parse(oldLedger), workflowStatus: 'incomplete' }));
+      assert.equal((await inspectStartupRecovery({ runRoot })).code, 'STARTUP_ARCHIVED_RUN_CHANGED');
+    }
+  }
 });

@@ -29,8 +29,8 @@ export function publicEmailDelivery(receipt) {
 // Email is the first real channel. Configuration, secrets and delivery keep their owners.
 export class NotificationChannelService {
   #testing = false;
-  constructor({ config, secrets, review, context, env = {}, transport, qqTransport, channelTransports = {}, clock = () => new Date() }) {
-    Object.assign(this, { config, secrets, review, context, env, transport, qqTransport, channelTransports, clock });
+  constructor({ config, secrets, review, context, env = {}, recoveryBlocked, transport, qqTransport, channelTransports = {}, clock = () => new Date() }) {
+    Object.assign(this, { config, secrets, review, context, env, recoveryBlocked, transport, qqTransport, channelTransports, clock });
   }
   async configuration() {
     const owner = (await this.config.readOwnerOrTemplate('paperecho.config.json')).value;
@@ -126,6 +126,7 @@ export class NotificationChannelService {
     if (this.#testing) return { status: 'busy', error: 'test_in_progress' };
     this.#testing = true;
     try {
+      if (await this.recoveryBlocked?.()) return { status: 'blocked', error: 'historical_recovery' };
       const { owner, email, qq, receiptRoot } = await this.configuration();
       const value = owner.common?.notifications?.channels?.[input.channel] || {};
       const { readiness } = input.channel === 'qq' ? await this.qqReadiness(qq) : input.channel === 'email' ? await this.readiness(email) : await this.platformReadiness(input.channel, value);

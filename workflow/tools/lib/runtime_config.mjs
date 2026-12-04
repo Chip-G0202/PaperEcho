@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from "node:url";
 import { yyMd, isoWeek } from "./date_label_support.mjs";
 import { copyEnvironment } from './credential_registry.mjs';
+import { assertActiveMigratedWorkspace, activeMigrationWorkspace } from '../recovery/workspace_migration_selection.mjs';
 import { inspectRestoreTransaction } from '../recovery/restore_transaction_status.mjs';
 
 function toPosix(p) {
@@ -148,6 +149,7 @@ export function assertNotHistoricalArchive(value, { fsApi = fs } = {}) {
       if (status.isSymbolicLink() || !status.isFile() || status.nlink !== 1 || status.size > 8192) pathFailure('RUNTIME_RESTORE_MARKER_INVALID');
       const receipt = JSON.parse(fsApi.readFileSync(marker, 'utf8'));
       if (receipt.purpose === 'historical-import') pathFailure('RUNTIME_HISTORICAL_ARCHIVE_READ_ONLY');
+      if (receipt.purpose === 'workspace-migration') assertActiveMigratedWorkspace(directory, receipt);
     } catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error; }
     if (directory === path.dirname(directory)) break;
   }
@@ -231,6 +233,8 @@ export function buildRuntimeConfig({ cwd = defaultProjectRoot(), env = process.e
     },
   };
 }
+
+export { activeMigrationWorkspace };
 
 export function buildLocalRuntimeConfig({ cwd = defaultProjectRoot(), env = process.env, argv = process.argv.slice(2), defaultRoot = "" } = {}) {
   const paths = resolveRuntimePaths({ applicationRoot: cwd, env });

@@ -131,8 +131,8 @@ export function canonicalFeedbackActionRows(state, reviewRoot) {
   });
 }
 export class FeedbackService {
-  constructor({ reviewRoot, researchEvaluation, ruleDecision, atomicOptions } = {}) {
-    Object.assign(this, { reviewRoot, researchEvaluation, ruleDecision, atomicOptions });
+  constructor({ reviewRoot, researchEvaluation, ruleDecision, atomicOptions, requireVersionedRatings = false } = {}) {
+    Object.assign(this, { reviewRoot, researchEvaluation, ruleDecision, atomicOptions, requireVersionedRatings });
   }
   async submit(input) {
     if (input.kind === 'research_evaluation') {
@@ -159,6 +159,9 @@ export class FeedbackService {
         const undo = kind === 'manual_grade_undo';
         const manual = kind === 'manual_grade';
         const direct = undo || (manual && Object.hasOwn(input, 'expectedRevision'));
+        if (this.requireVersionedRatings && (!direct || !Object.hasOwn(input, 'expectedRevision'))) {
+          throw new Error('RATING_VERSIONED_DECISION_REQUIRED');
+        }
         const manualGrade = manual ? String(input.manualGrade || '').trim().toUpperCase() : '';
         if (manual && !GRADE_ORDER.includes(manualGrade)) throw new Error('MANUAL_GRADE_INVALID');
         if (direct && input.expectedRevision !== null && !(Number.isSafeInteger(input.expectedRevision) && input.expectedRevision > 0)) throw new Error('RATING_REVISION_INVALID');

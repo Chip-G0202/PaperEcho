@@ -98,26 +98,26 @@ export function buildNormalizedFeedbackLearning(normalizedFeedbackRows = [], fee
  * @param {Object} options.workflowRules - Workflow rules
  * @returns {Promise<Object>} Preference learning results
  */
-export async function runPreferenceLearningPhase({ reviewRoot, desktopRoot, researchRoot, root, pipeDir, now, workflowRules, normalizedFeedbackRows = null, feedbackSource = "", learningLlmClient }) {
+export async function runPreferenceLearningPhase({ reviewRoot, desktopRoot, researchRoot, root, pipeDir, now, workflowRules, normalizedFeedbackRows = null, feedbackSource = "", learningLlmClient, migratedWorkspace = false }) {
   const pubmedPmcConfigPath = path.join(root, "config", "pubmed_pmc_search.json");
 
   // Manual standard evaluation
-  const manualStandardEvaluation = await processManualStandardEvaluation({
+  const manualStandardEvaluation = migratedWorkspace ? { status: "skipped", reason: "historical_input_preserved" } : await processManualStandardEvaluation({
     reviewRoot,
     pubmedConfigPath: pubmedPmcConfigPath,
     auditPath: path.join(pipeDir, "manual_standard_evaluation_audit.json"),
   });
 
   // Feedback learning
-  let feedbackLearning = loadPreviousFeedbackPrefs(now, {
+  let feedbackLearning = migratedWorkspace ? buildNormalizedFeedbackLearning() : loadPreviousFeedbackPrefs(now, {
     reviewRoot,
     desktopRoot,
     projectRoot: root,
     researchRoot,
   });
-  if (Array.isArray(normalizedFeedbackRows)) {
+  if (!migratedWorkspace && Array.isArray(normalizedFeedbackRows)) {
     feedbackLearning = buildNormalizedFeedbackLearning(normalizedFeedbackRows, feedbackSource);
-  } else {
+  } else if (!migratedWorkspace) {
     const canonical = currentLegacyPaperFeedback(await readCanonicalFeedback(reviewRoot));
     if (canonical.length) {
       feedbackLearning = buildNormalizedFeedbackLearning(canonical.map((entry) => ({

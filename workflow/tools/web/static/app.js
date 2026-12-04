@@ -1045,9 +1045,10 @@ async function paperReview(focusManual) {
         syncAll.hidden = batchStatus.hidden = true;
         return;
       }
-      syncAll.disabled = Boolean(batch?.running || !outstanding);
+      syncAll.disabled = Boolean(result.recoveryBlocked || batch?.running || !outstanding);
       syncAll.setAttribute('aria-busy', String(Boolean(batch?.running)));
-      if (result.unavailable) batchStatus.textContent = '暂时无法确认当前 Zotero 文库。';
+      if (result.recoveryBlocked) batchStatus.textContent = '请先在本地诊断中核验历史运行，再同步 Zotero。';
+      else if (result.unavailable) batchStatus.textContent = '暂时无法确认当前 Zotero 文库。';
       else if (batch?.running) batchStatus.textContent = `正在同步 ${batch.total} 篇文献`;
       else if (batch?.total) batchStatus.textContent = batch.unfinished
         ? `已同步 ${batch.synced} 篇，${batch.unfinished} 篇未完成`
@@ -1110,6 +1111,7 @@ async function paperReview(focusManual) {
         failed:'Zotero 同步失败',
         synced:showZoteroSuccess ? '已同步至 Zotero' : '', unchanged:'',
         blocked:({ not_written:'尚未交付 Zotero。', no_grade:'当前没有生效等级，Zotero 分类待确认。',
+          historical_recovery:'需先核验历史运行，Zotero 同步暂缓。',
           collection:'找不到可安全使用的 Zotero 分类。', library:'无法确认当前 Zotero 文库。',
           delivery_hold:'文献交付受限，Zotero 分类保持原状。' })[reason] || '无法确认这篇文献的 Zotero 对应记录。',
       };
@@ -1774,7 +1776,7 @@ function runtimePathOptions(selected, onChange) {
   return fieldset;
 }
 const emailResultLabels = { success: '发送成功', failed: '发送失败', pending: '待恢复', none: '尚未发送', busy: '发送中', blocked: '暂时无法发送' };
-const emailErrorLabels = { authentication_failed: '认证失败', authorization_failed: '发送权限不可用', destination_unavailable: '目标不可用', rate_limited: '发送频率受限', payload_invalid: '消息不符合平台要求', connection_failed: '连接失败', configuration_invalid: '配置错误', configuration_incomplete: '配置不完整', temporarily_unavailable: '暂时无法发送', test_in_progress: '测试通知正在发送' };
+const emailErrorLabels = { authentication_failed: '认证失败', authorization_failed: '发送权限不可用', destination_unavailable: '目标不可用', rate_limited: '发送频率受限', payload_invalid: '消息不符合平台要求', connection_failed: '连接失败', configuration_invalid: '配置错误', configuration_incomplete: '配置不完整', temporarily_unavailable: '暂时无法发送', test_in_progress: '测试通知正在发送', historical_recovery: '请先核查历史运行的外部操作结果，再发送测试通知' };
 function emailDeliveryText(delivery) {
   const time = delivery.at && Number.isFinite(Date.parse(delivery.at)) ? ` · ${new Date(delivery.at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}` : '';
   return `最近发送：${emailResultLabels[delivery.status] || '尚未发送'}${delivery.kind === 'test' ? '（测试通知）' : ''}${time}${delivery.error ? ` · ${emailErrorLabels[delivery.error] || '暂时无法发送'}` : ''}`;

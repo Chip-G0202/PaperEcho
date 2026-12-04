@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { emailTransportConfig } from "../stage5/email_sender.mjs";
 import { resolveStage5Request } from "../stage5/main.mjs";
 import { resolveLlmRuntime } from "../lib/llm_json_support.mjs";
-import { buildRuntimeConfig, resolveRuntimePaths } from "../lib/runtime_config.mjs";
+import { buildRuntimeConfig, resolveRuntimePaths, assertNotHistoricalArchive } from "../lib/runtime_config.mjs";
 import { readBoundedJson } from '../lib/atomic_json.mjs';
 import { inspectRestoreTransaction } from '../recovery/restore_transaction_status.mjs';
 import { inspectStartupRecovery } from '../recovery/run_recovery.mjs';
@@ -161,8 +161,9 @@ export async function runPreflight(options, dependencies = {}) {
     const receipt = path.join(paths.userDataRoot, '.paperecho-restore.json');
     const present = await fsp.lstat(receipt).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
     if (present) {
-      await readBoundedJson(paths.userDataRoot, receipt, { maxBytes: 8192 });
-      requiredMissing.push(missing('restored history review', '恢复的历史状态不能自动重新激活', '保留历史数据；完成独立的恢复状态审阅后再启用 workflow', 'recovery'));
+      const restore = await readBoundedJson(paths.userDataRoot, receipt, { maxBytes: 8192 });
+      if (restore?.purpose === 'workspace-migration') assertNotHistoricalArchive(paths.userDataRoot);
+      else requiredMissing.push(missing('restored history review', '恢复的历史状态不能自动重新激活', '保留历史数据；完成独立的恢复状态审阅后再启用 workflow', 'recovery'));
     }
   } catch { requiredMissing.push(missing('restore status inspection', '无法确认恢复状态安全', '检查恢复凭据和数据根权限；不会自动清理或重放', 'recovery')); }
   const entry = path.resolve(entries[options.mode]);
@@ -276,7 +277,11 @@ export async function runPreflight(options, dependencies = {}) {
   const startupRecovery = await inspectStartupRecovery({ runRoot: buildExecutionPlan(options, { env, repoRoot, entries }).runRoot,
     researchRoot: options.mode === 'local' ? undefined : runtime.researchRoot, resumeRunId: options.resume, automatic: Boolean(options.scheduledDaily),
     dataRoots: [runtime.projectRoot, runtime.reviewRoot, options.outputRoot].filter(Boolean) });
-  if (startupRecovery.blocking && !startupRecovery.canResume) requiredMissing.push(missing('startup recovery', '先前运行的安全终态尚未确认', '查看 System Health 和本次运行登记；不会自动清锁或重放外部操作', 'recovery'));
+  if (startupRecovery.blocking && !startupRecovery.canResume) {
+    const historical = startupRecovery.code === 'STARTUP_HISTORICAL_LEDGER_MISSING';
+    requiredMissing.push(missing('startup recovery', historical ? '历史运行缺少操作账本，无法确认外部写入结果' : '先前运行的安全终态尚未确认',
+      historical ? '在本地诊断核对旧版完成回执及 Zotero 或通知结果，保留历史原件' : '查看 System Health 和本次运行登记，保留原始证据', 'recovery'));
+  }
   const canRun = requiredMissing.length === 0;
   const retry = retryCommand(options);
   const requiredWithRetry = requiredMissing.map((item) => ({ ...item, retryCommand: retry }));

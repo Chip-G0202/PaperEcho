@@ -8,7 +8,7 @@ import { importLocalCandidates } from "./local_import.mjs";
 import { atomicWriteJson, LocalRepository, readFeedbackJsonl } from "./local_repository.mjs";
 import { LocalTiming, formatTimingSummary } from "./local_timing.mjs";
 import { buildExportManifest, buildRunSummary } from "../lib/run_summary.mjs";
-import { buildLocalRuntimeConfig, buildRuntimeConfig } from "../lib/runtime_config.mjs";
+import { buildLocalRuntimeConfig, buildRuntimeConfig, activeMigrationWorkspace } from "../lib/runtime_config.mjs";
 import { generateLiteratureTitleTranslations } from "../lib/title_translation_generation.mjs";
 import { isManualReviewReachable } from '../stage4/finalize_exports_support.mjs';
 import { resolveStage5Request, runStage5Notification } from "../stage5/main.mjs";
@@ -158,7 +158,13 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
     } else {
       timing.skip("local_import", "no_local_input");
     }
+    const feedbackRuntime = buildRuntimeConfig();
     await timing.run("feedback_load", async () => {
+      consumedEventIds = new Set(Array.isArray(learningState.consumed_feedback_event_ids) ? learningState.consumed_feedback_event_ids.map(String) : []);
+      if (feedbackRuntime.layout === "installed" && activeMigrationWorkspace(feedbackRuntime.userDataRoot)) {
+        if (options.feedback) throw new Error("MIGRATION_LEGACY_LOCAL_FEEDBACK_INPUT_REVIEW");
+        return;
+      }
       if (options.feedback) {
         const incoming = await readFeedbackJsonl(options.feedback, { tolerateIncompleteTail: false });
         const feedbackOperation = recoveryCoordinator && incoming.length
@@ -168,7 +174,6 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
         if (feedbackOperation) await recoveryCoordinator.completeFileOperation(feedbackOperation, repository.feedbackPath, { eventCount: incoming.length });
       }
       const persistedFeedback = await readFeedbackJsonl(repository.feedbackPath);
-      consumedEventIds = new Set(Array.isArray(learningState.consumed_feedback_event_ids) ? learningState.consumed_feedback_event_ids.map(String) : []);
       const pendingFeedback = [];
       seenPendingEventIds = new Set();
       for (const event of persistedFeedback) {
@@ -181,7 +186,7 @@ async function executeLocalPipeline(options = {}, dependencies = {}) {
     }, () => ({ feedback_consumed_count: normalizedFeedbackRows.length }));
     const stage1 = dependencies.runStage1 || (await import(`../stage1/main.mjs?local=${Date.now()}`)).runResearchOsPipeline;
     const previousPapers = new Map(repository.papers.map(paper => [paper.local_id, paper]));
-    const { reviewRoot: ratingRoot } = buildRuntimeConfig();
+    const { reviewRoot: ratingRoot } = feedbackRuntime;
     const activeDecisionKeys = async () => new Set(
       currentPaperFeedback(await readCanonicalFeedback(ratingRoot)).flatMap(entry => entry.decisionRevision || entry.feedback ? entry.keys : [])
     );

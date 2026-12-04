@@ -1,3 +1,5 @@
+import { inspectStartupRecovery } from '../recovery/run_recovery.mjs';
+import { activeMigrationWorkspace } from '../recovery/workspace_migration_selection.mjs';
 import { ZoteroRatingSync, createRatingBackend } from './zotero_rating_sync.mjs';
 import { ControlRunService } from './control_run_service.mjs';
 import { ControlAutomationService } from './control_automation_service.mjs';
@@ -24,13 +26,21 @@ export function createControlServices({ root, reviewRoot, env = process.env, llm
   const research = new ResearchEvaluationService({ root, reviewRoot, env, llmClient, redact: text => secrets.redact(text) });
   const rules = new RuleSuggestionService({ reviewRoot, root, env, configPath: context.configPath });
   const config = new ConfigService({ root, env, configPath: context.configPath, runtimeMode: context.mode });
+  const migratedWorkspace = context.layout === 'installed' && activeMigrationWorkspace(context.userDataRoot);
+  const recoveryBlocked = migratedWorkspace ? async () => {
+    const status = await inspectStartupRecovery({ runRoot: context.runRoot, researchRoot: context.researchRoot,
+      dataRoots: [context.projectRoot, reviewRoot] });
+    return status.blocking;
+  } : undefined;
   const feedback = new FeedbackService({
     reviewRoot,
+    requireVersionedRatings: true,
     ruleDecision: (input) => rules.decideWithReceipt(input),
     researchEvaluation: input => research.submit(input),
   });
   const zoteroSync = ['desktop','web'].includes(context.mode) && !['radar', 'daily_radar'].includes(env.PAPERECHO_RUN_PROFILE)
     ? new ZoteroRatingSync({ reviewRoot, backend:context.mode === 'desktop' ? 'cli' : 'web_api',
+      recoveryBlocked,
       libraryId:context.mode === 'web' ? `user:${env.ZOTERO_USER_ID || ''}` : undefined,
       backendFactory: async kind => {
       if (kind !== { desktop:'cli', web:'web_api' }[context.mode]) throw new Error('ZOTERO_LIBRARY_UNVERIFIED');
@@ -43,10 +53,13 @@ export function createControlServices({ root, reviewRoot, env = process.env, llm
       return secrets.withCredential('ZOTERO_API_KEY', key => createRatingBackend(context.mode, env, key));
     } }) : null;
   const review = new ReviewQueryService({ root, reviewRoot, feedback, rules, context, config, zoteroRatingApplicable:Boolean(zoteroSync) });
-  const automation = new ControlAutomationService({ config, context, env });
+  const migrationScheduleStatus = async () => ({ state: 'unknown', code: 'SCHEDULER_MIGRATION_REVIEW_REQUIRED' });
+  const automation = migratedWorkspace
+    ? { status: migrationScheduleStatus, reconcile: migrationScheduleStatus, changed: migrationScheduleStatus }
+    : new ControlAutomationService({ config, context, env });
   config.afterSave = updates => automation.changed(updates);
   const schedule = new ControlScheduleStatusService({ context: { ...context, reviewRoot }, config });
-  const notifications = new NotificationChannelService({ config, secrets, review, context, env, transport: notificationTransport, qqTransport, channelTransports });
+  const notifications = new NotificationChannelService({ config, secrets, review, context, env, recoveryBlocked, transport: notificationTransport, qqTransport, channelTransports });
   const setup = new SetupService({ config, context, env });
   const doctor = new DoctorService({ config, secrets, research, review, context, env });
   const supportBundle = new SupportBundleService({ doctor, secrets, context, env });

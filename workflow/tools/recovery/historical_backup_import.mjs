@@ -4,8 +4,10 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { BackupService, backupSafePath, readBackupFile } from '../lib/backup_service.mjs';
 import { BACKUP_LIMITS, sha256 } from '../lib/backup_format.mjs';
-import { boundedDirectory, readBoundedJson, withAtomicJsonLock } from '../lib/atomic_json.mjs';
+import { boundedDirectory, readBoundedJson, withAtomicJsonLock, writeAtomicJson } from '../lib/atomic_json.mjs';
 import { resolveRuntimePaths } from '../lib/runtime_config.mjs';
+import { convertHistoricalWorkspace } from './historical_workspace_conversion.mjs';
+import { migrationWorkspaceName, migrationSelectionName, migrationFactsName, readMigrationSelection } from './workspace_migration_selection.mjs';
 import { secureCredentialFile } from '../lib/credential_file_security.mjs';
 
 const execute = promisify(execFile);
@@ -28,7 +30,7 @@ async function statIfPresent(file) {
 function checkedPlan(manifest, contents) {
   const names = new Set(manifest.files.map(file => file.path.toLowerCase()));
   for (const name of names) {
-    if (name.split('/').some(segment => segment === receiptName || /(?:\.lock|\.lease\.json|\.tmp|\.claim(?:\.json)?)$/.test(segment))) {
+    if (name.split('/').some(segment => [receiptName, migrationFactsName].includes(segment) || /(?:\.lock|\.lease\.json|\.tmp|\.claim(?:\.json)?)$/.test(segment))) {
       throw fail('HISTORY_ACTIVE_STATE_UNSAFE');
     }
     let parent = path.posix.dirname(name);
@@ -103,11 +105,15 @@ async function verifyArchive(root, manifest, plan) {
       || receipt?.workflowAllowed !== false || receipt?.reactivateClaims !== false || receipt?.purpose !== 'historical-import') throw fail('HISTORY_RECEIPT_MISMATCH');
 }
 
-export async function historicalBackupImport({ input, password, target = '', env = process.env, signal } = {}) {
+export const historicalBackupImport = options => importVerifiedBackup(options, false);
+export const prepareHistoricalWorkspace = options => importVerifiedBackup(options, true);
+
+async function importVerifiedBackup({ input, password, target = '', env = process.env, signal, checkpoint = async () => {} } = {}, convert) {
   if (!path.isAbsolute(input || '')) throw fail('HISTORY_INPUT_PATH_REQUIRED');
   input = path.resolve(input);
   return new BackupService().withVerifiedContents({ input, password, signal }, async (manifest, contents) => {
     const plan = checkedPlan(manifest, contents);
+    if (convert && !target) throw fail('MIGRATION_TARGET_REQUIRED');
     if (!target) return { ...plan, status: 'verified_archive' };
     // Windows continues to require the existing NTFS/DACL-backed restore path.
     if (process.platform !== 'darwin') throw fail('HISTORY_IMPORT_PLATFORM_UNVERIFIED');
@@ -118,7 +124,8 @@ export async function historicalBackupImport({ input, password, target = '', env
     const parent = path.dirname(target);
     const parentIdentity = await checkParent(parent);
     await backupSafePath(target);
-    const archived = path.join(target, archiveName);
+    const archived = path.join(target, convert ? migrationWorkspaceName : archiveName);
+    const selectionFile = path.join(target, migrationSelectionName);
     const result = status => ({ ...plan, status, archiveRoot: archived, reactivatedClaims: false });
     const transactionFile = path.join(target, 'archive-import.json');
     let targetIdentity;
@@ -139,8 +146,19 @@ export async function historicalBackupImport({ input, password, target = '', env
     return withAtomicJsonLock(transactionFile, async () => {
       await privateDirectory(target, targetIdentity);
       if (await statIfPresent(archived)) {
-        await verifyArchive(archived, manifest, plan);
-        return result('already_archived');
+        if (!convert) {
+          await verifyArchive(archived, manifest, plan);
+          return result('already_archived');
+        }
+        if (!await statIfPresent(selectionFile)) {
+          // A crash after publish but before selection cannot activate a workspace.
+          await validatePrepared(archived, manifest, plan);
+          await createSelection(archived, selectionFile, plan);
+        }
+        const { record } = readMigrationSelection(selectionFile);
+        if (record.manifestSha256 !== plan.manifestSha256) throw fail('MIGRATION_SELECTION_INVALID');
+        if (record.state === 'prepared') await validatePrepared(archived, manifest, plan);
+        return { ...plan, status: record.state, workspace: archived, selection: selectionFile };
       }
       const space = await fs.statfs(parent, { bigint: true });
       if (space.bavail * space.bsize < BigInt(manifest.totalBytes) + 1048576n) throw fail('HISTORY_DISK_SPACE_REQUIRED');
@@ -161,6 +179,13 @@ export async function historicalBackupImport({ input, password, target = '', env
         await writeExclusive(destination, contents.get(file.path));
       }
       await verifyArchive(stage, manifest, plan);
+      let evidence;
+      if (convert) {
+        evidence = await convertHistoricalWorkspace({ stage, manifest, signal, checkpoint });
+        await writeAtomicJson(path.join(stage, receiptName), { ...receipt, purpose: 'workspace-migration', evidenceSha256: sha256(Buffer.from(JSON.stringify(evidence))) }, { validateTemporary: file => fs.chmod(file, 0o600) });
+        await validatePrepared(stage, manifest, plan);
+        await checkpoint('before-publish');
+      }
       signal?.throwIfAborted();
       const currentParent = await checkParent(parent);
       if (currentParent.dev !== parentIdentity.dev || currentParent.ino !== parentIdentity.ino) throw fail('HISTORY_TARGET_CHANGED');
@@ -169,7 +194,10 @@ export async function historicalBackupImport({ input, password, target = '', env
       if (await statIfPresent(archived)) throw fail('HISTORY_TARGET_EXISTS');
       // Publication is inside the reserved private container on one volume.
       await fs.rename(stage, archived);
-      return result('archived');
+      if (!convert) return result('archived');
+      await checkpoint('after-publish');
+      await createSelection(archived, selectionFile, plan);
+      return { ...plan, status: 'prepared', workspace: archived, selection: selectionFile, evidence };
     }, {
       timeoutMs: 1500, staleMs: 1000,
       canBreakStaleLock: async file => {
@@ -180,5 +208,56 @@ export async function historicalBackupImport({ input, password, target = '', env
       },
     });
 
+  });
+}
+
+async function validatePrepared(root, manifest, plan) {
+  await privateDirectory(root);
+  const receipt = await readBoundedJson(root, path.join(root, receiptName));
+  const facts = await readBoundedJson(root, path.join(root, migrationFactsName));
+  if (receipt?.purpose !== 'workspace-migration' || receipt.manifestSha256 !== plan.manifestSha256 || !facts
+      || receipt.evidenceSha256 !== sha256(Buffer.from(JSON.stringify(facts)))) throw fail('MIGRATION_PREPARED_EVIDENCE_MISSING');
+  const allowed = new Set([...manifest.files.map(file => file.path), receiptName, migrationFactsName]);
+  const legacy = manifest.configEntry + (facts.configBefore < 3 ? '.legacy-backup' : `.v${facts.configBefore}-backup`);
+  if (!allowed.has(legacy)) {
+    const original = await readBoundedJson(root, path.join(root, legacy), { maxBytes: BACKUP_LIMITS.fileBytes });
+    if (original) {
+      if (sha256(Buffer.from(JSON.stringify(original))) !== facts.originalConfigSha256) throw fail('MIGRATION_PREPARED_DATA_CHANGED');
+      allowed.add(legacy);
+    }
+  }
+  const directories = new Set();
+  for (const file of allowed) {
+    for (let directory = path.dirname(file); directory !== '.'; directory = path.dirname(directory)) directories.add(directory);
+  }
+  const visit = async directory => {
+    for (const entry of await boundedDirectory(directory, BACKUP_LIMITS.files)) {
+      const child = path.join(directory, entry.name);
+      const relative = path.relative(root, child);
+      if (entry.isDirectory()) {
+        if (!directories.has(relative)) throw fail('MIGRATION_PREPARED_UNEXPECTED_FILE');
+        await privateDirectory(child);
+        await visit(child);
+      } else if (!entry.isFile() || !allowed.has(relative)) throw fail('MIGRATION_PREPARED_UNEXPECTED_FILE');
+    }
+  };
+  await visit(root);
+  for (const file of manifest.files) {
+    const target = path.join(root, file.path);
+    await backupSafePath(target);
+    const bytes = await readBackupFile(target, BACKUP_LIMITS.fileBytes);
+    try {
+      const observed = file.path === manifest.configEntry ? sha256(Buffer.from(JSON.stringify(JSON.parse(bytes)))) : sha256(bytes);
+      const expected = file.path === manifest.configEntry ? facts.canonicalConfigSha256 : file.sha256;
+      if (observed !== expected) throw fail('MIGRATION_PREPARED_DATA_CHANGED');
+    } finally { bytes.fill(0); }
+  }
+}
+
+async function createSelection(workspace, selectionFile, plan) {
+  const target = await privateDirectory(workspace);
+  await writeAtomicJson(selectionFile, { schemaVersion: 1, state: 'prepared', revision: 0,
+    manifestSha256: plan.manifestSha256, targetIdentity: `${target.dev}:${target.ino}` }, {
+    validateTemporary: file => fs.chmod(file, 0o600),
   });
 }

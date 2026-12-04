@@ -63,8 +63,8 @@ export async function recoverRatingBindings(reviewRoot, summary) {
 }
 
 export class ZoteroRatingSync {
-  constructor({ reviewRoot, backendFactory, backend, libraryId, defer = (fn, ms) => setTimeout(fn, ms).unref() }) {
-    Object.assign(this, { reviewRoot, backendFactory, backend, libraryId, defer });
+  constructor({ reviewRoot, backendFactory, backend, libraryId, recoveryBlocked, defer = (fn, ms) => setTimeout(fn, ms).unref() }) {
+    Object.assign(this, { reviewRoot, backendFactory, backend, libraryId, recoveryBlocked, defer });
   }
 
   async current() { return currentPaperFeedback(await readCanonicalFeedback(this.reviewRoot)); }
@@ -104,6 +104,7 @@ export class ZoteroRatingSync {
     const [entry] = await this.findMany([paper]);
     const intent = entry?.zotero_sync;
     if (retry && intent?.binding && ['A','B','C','D'].includes(intent.grade)) {
+      if (await this.recoveryBlocked?.()) return { zoteroSync:{status:'blocked',reason:'historical_recovery'}, decisionRevision:entry.decisionRevision };
       if (intent.status !== 'syncing') await this.update(entry, { status:'pending' });
       this.request();
       return { zoteroSync:{status:intent.status === 'syncing' ? 'syncing' : 'pending'}, decisionRevision:entry.decisionRevision };
@@ -129,6 +130,7 @@ export class ZoteroRatingSync {
     const outstanding = current.filter(entry => this.canBatch(entry.zotero_sync, libraryId)).length;
     const pending = current.filter(entry => this.inScope(entry.zotero_sync, libraryId) && runnable.has(entry.zotero_sync.status)).length;
     const response = { available:true, outstanding, pending };
+    if (outstanding && await this.recoveryBlocked?.()) return { ...response, recoveryBlocked:true };
     if (!this.batch) return response;
     if (this.batch.result) return { ...response, batch:this.batch.result };
     const statuses = new Map(current.map(entry => [entry.identity, entry.zotero_sync]));
@@ -155,7 +157,7 @@ export class ZoteroRatingSync {
   async prepareBatch() {
     const entries = await this.current();
     const status = await this.batchStatus(entries);
-    if (status.batch?.running) return status;
+    if (status.recoveryBlocked || status.batch?.running) return status;
     let libraryId = this.libraryId;
     const libraries = new Set(entries.filter(row => this.canBatch(row.zotero_sync)).map(row => row.zotero_sync.binding.library.id));
     if (this.backend === 'cli' && libraries.size > 1) {
@@ -195,7 +197,7 @@ export class ZoteroRatingSync {
         await withZoteroRatingMutation(this.reviewRoot, async () => {
           for (let round = 0; round < 8; round++) {
             const entry = (await this.current()).find(row => runnable.has(row.zotero_sync?.status));
-            if (!entry) return;
+            if (!entry || await this.recoveryBlocked?.()) return;
             if (!await this.update(entry, { status:'syncing' })) continue;
             let result;
             try { result = await this.execute(entry); }

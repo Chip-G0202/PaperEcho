@@ -1,3 +1,4 @@
+import { readVerifiedHistoricalRuns } from './workspace_migration_selection.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash } from 'node:crypto';
@@ -40,6 +41,8 @@ export function inspectRecoveryLedger(ledger) {
 // A bounded read-only projection of existing owners, never a recovery journal.
 // Inspect every registered group in the bound: an older unfinished run is not
 // hidden by a newer completed one, and inspection limits stay UNKNOWN.
+export const recoveryHistoryHash = (manifest, ledger) => createHash('sha256').update(JSON.stringify([manifest, ledger])).digest('hex');
+
 export async function inspectStartupRecovery({ runRoot, resumeRunId = '', automatic = false, ownLeaseOwnerId = '', dataRoots = [], researchRoot } = {}, dependencies = {}) {
   const result = (state, code, extra = {}) => ({ state, code, blocking: state !== 'SAFE_TO_CONTINUE', canResume: false, ...extra });
   let bytes = 0;
@@ -66,11 +69,18 @@ export async function inspectStartupRecovery({ runRoot, resumeRunId = '', automa
       if (dayClaim) validateScheduleDayClaim(dayClaim, now);
     }
     const pending = [], seen = new Set();
+    const archived = readVerifiedHistoricalRuns(runRoot);
     for (const entry of await boundedDirectory(runRoot)) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       const runId = validateRecoveryRunId(entry.name), directory = path.join(runRoot, runId); seen.add(runId);
       const manifest = await read(runRoot, path.join(directory, 'run_group.json'));
       const ledger = await read(runRoot, path.join(directory, 'operation_ledger.json'));
+      if (archived?.has(runId)) {
+        if (archived.get(runId) !== recoveryHistoryHash(manifest, ledger)) throw new Error('STARTUP_ARCHIVED_RUN_CHANGED');
+        if (resumeRunId === runId) return result('UNKNOWN', 'STARTUP_ARCHIVED_RUN_NOT_RESUMABLE');
+        continue;
+      }
+      if (archived && manifest?.status === 'completed' && !ledger) return result('UNKNOWN', 'STARTUP_HISTORICAL_LEDGER_MISSING');
       if (!manifest || !ledger || manifest.schemaVersion !== 1 || manifest.runId !== runId || !Number.isFinite(Date.parse(manifest.startedAt))) throw new Error('STARTUP_RUN_UNCONFIRMED');
       validateOperationLedger(ledger, { expectedRunId: runId });
       const statuses = ['running', 'completed', 'skipped', 'failed', 'incomplete', 'interrupted', 'timed_out'];
@@ -108,10 +118,16 @@ export async function inspectStartupRecovery({ runRoot, resumeRunId = '', automa
       const bound = /^[a-f0-9]{64}$/.test(ledger.artifact?.hash || '') && path.isAbsolute(artifact || '') && within(directory, artifact);
       // Formal interval/duplicate skips have no planned business effects.
       if (manifest.status === 'skipped' && ledger.status === 'skipped' && ledger.workflowStatus === 'skipped'
-        && !ledger.operations.length && Object.values(ledger.stages).every(stage => ['pending', 'skipped'].includes(stage.status))) continue;
+        && !ledger.operations.length && Object.values(ledger.stages).every(stage => ['pending', 'skipped'].includes(stage.status))) {
+        dependencies.onVerifiedHistoricalRun?.({ runId, sha256: recoveryHistoryHash(manifest, ledger) });
+        continue;
+      }
       const completedLedger = ledger.status === 'completed' || ledger.status === 'incomplete' && !ledger.operations.length && ledger.workflowStatus === 'completed';
       if (completedLedger && manifest.status === 'completed' && bound && facts.businessComplete && !facts.unresolvedOperations
-        && ['verified', 'skipped'].includes(ledger.stages?.stage5_notification?.status) && receiptsComplete) continue;
+        && ['verified', 'skipped'].includes(ledger.stages?.stage5_notification?.status) && receiptsComplete) {
+        dependencies.onVerifiedHistoricalRun?.({ runId, sha256: recoveryHistoryHash(manifest, ledger) });
+        continue;
+      }
       if (facts.conflicts || manifest.status === 'completed' && ledger.status !== 'completed') throw new Error('STARTUP_RUN_UNCONFIRMED');
       pending.push({ runId, canResume: bound, autoResume: autoResume && facts.businessComplete });
     }
@@ -122,7 +138,7 @@ export async function inspectStartupRecovery({ runRoot, resumeRunId = '', automa
     const canResume = Boolean(one?.canResume && one.runId === resumeRunId && (!automatic || one.autoResume));
     if (pending.some(run => !run.canResume)) return result('UNKNOWN', 'STARTUP_RUN_UNBOUND', { pendingRuns: pending.length });
     return result('RECOVERY_REQUIRED', 'STARTUP_RUN_RECOVERY_REQUIRED', { canResume, runId: one?.runId || null, pendingRuns: pending.length, automaticSafe: Boolean(one?.canResume && one.autoResume) });
-  } catch { return result('UNKNOWN', 'STARTUP_STATE_UNCONFIRMED'); }
+  } catch (error) { return result('UNKNOWN', error.message === 'STARTUP_ARCHIVED_RUN_CHANGED' ? error.message : 'STARTUP_STATE_UNCONFIRMED'); }
 }
 
 export async function acquireStartupWorkflowLease(options, dependencies = {}) {

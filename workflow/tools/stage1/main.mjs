@@ -23,7 +23,7 @@ import { readCanonicalFeedback, currentPaperFeedback, projectPaperRating } from 
 import { getLiteratureIdentityKeys } from "../lib/literature_identity.mjs";
 import { ensureZoteroBackendReady } from "../lib/ensure_zotero_backend_ready.mjs";
 import { checkPwshVersionGate } from "./pwsh_gate.mjs";
-import { buildRuntimeConfig, buildRuntimeSafetyConfig } from "../lib/runtime_config.mjs";
+import { buildRuntimeConfig, buildRuntimeSafetyConfig, activeMigrationWorkspace } from "../lib/runtime_config.mjs";
 import { applyJournalQualityGate, buildEasyScholarSummary, buildJournalQualityConfig } from "./easyscholar_journal_quality_gate.mjs";
 import { dayLabel as reviewDayLabel, monthLabel as reviewMonthLabel } from "../lib/report_period_support.mjs";
 import { runLlmGradeReviewStep } from "./llm_grade_review_step.mjs";
@@ -209,6 +209,7 @@ export async function runResearchOsPipeline({
   const pubmedPmcConfig = loadPubMedPmcSearchConfig({ root: ROOT, now: new Date() });
   emitRunProgress('feedback_learning', 'running');
   const llmPreferenceStarted = Date.now();
+  const migratedWorkspace = RUNTIME.layout === "installed" && activeMigrationWorkspace(RUNTIME.userDataRoot);
   const learningRules = suppliedRatingSnapshot?.workflowRules || loadRatingWorkflowRules(ROOT);
   const preferenceLearning = radarProfile || learningRules.invalid ? radarPreferenceLearningPlaceholder() : await runPreferenceLearningPhase({
     reviewRoot: REVIEW_ROOT,
@@ -221,6 +222,7 @@ export async function runResearchOsPipeline({
     normalizedFeedbackRows,
     feedbackSource,
     learningLlmClient,
+    migratedWorkspace,
   });
 
   // Update report with preference learning results
@@ -745,6 +747,7 @@ export async function runResearchOsPipeline({
     feedbackActionSink,
     normalizedFeedbackRows: normalizedFeedbackRows || [],
     skipItemActions: radarProfile,
+    migratedWorkspace,
     noWriteback: radarProfile,
   }).catch(async (error) => {
     if (error.code === "FEEDBACK_ENRICHMENT_INCOMPLETE") {

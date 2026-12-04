@@ -9,7 +9,7 @@ import { resolveApplicationRuntimeContext, buildRuntimeConfig } from '../tools/l
 import { canonicalFeedbackPath } from '../tools/lib/control_feedback_service.mjs';
 import { ruleSuggestionsLogPath } from '../tools/lib/screening_standards_paths.mjs';
 import { createControlServices } from '../tools/lib/control_application_services.mjs';
-const base = fileURLToPath(new URL('./.control-test-tmp/', import.meta.url));
+const base = process.env.PAPERECHO_CONTROL_TEST_TMP || fileURLToPath(new URL('./.control-test-tmp/', import.meta.url));
 async function fixture(t) {
   await fs.mkdir(base, { recursive: true });
   const root = await fs.mkdtemp(path.join(base, 'roots-'));
@@ -69,7 +69,12 @@ for (const mode of ['default', 'project', 'configured', 'local']) test(`Control 
   const api = await client(t, { root: repo, env });
   const weekly = (await api('/api/weekly')).json;
   assert.equal(weekly.total, 1); assert.equal(weekly.items[0].title, `${mode} current paper`);
-  const submitted = await api('/api/feedback', { runId: weekly.runId, paperId: weekly.items[0].id, value: 'relevant', requestId: 'current-feedback' });
+  const feedbackTarget = { runId: weekly.runId, paperId: weekly.items[0].id };
+  const relative = await api('/api/feedback', { ...feedbackTarget, value: 'relevant', requestId: 'legacy-relative' });
+  assert.equal(relative.json.error, 'RATING_VERSIONED_DECISION_REQUIRED');
+  const unversioned = await api('/api/feedback', { ...feedbackTarget, manualGrade: 'B', requestId: 'legacy-unversioned' });
+  assert.equal(unversioned.json.error, 'RATING_VERSIONED_DECISION_REQUIRED');
+  const submitted = await api('/api/feedback', { ...feedbackTarget, manualGrade: 'B', expectedRevision: null, requestId: 'current-feedback' });
   assert.equal(submitted.status, 200);
   assert.equal(JSON.parse(await fs.readFile(canonicalFeedbackPath(context.reviewRoot), 'utf8')).history.length, 1);
   const research = await api('/api/research', { text: '希望机制研究', requestId: 'current-research' });

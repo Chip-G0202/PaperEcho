@@ -16,7 +16,9 @@ const help = `PaperEcho CLI
   status [--user-data-root <absolute-path>]
   workbench [--no-open|--stop] [--user-data-root <absolute-path>]
   backup <absolute-path> [--password-stdin]
-  migrate <absolute-backup-path> [--archive-to <absolute-path>] [--password-stdin]
+  migrate <absolute-backup-path> [--archive-to <absolute-path>|--prepare-to <absolute-path>] [--password-stdin]
+  migrate <absolute-backup-path> --activate <selection> --source-root <absolute-path> --confirm-quiescent
+  migrate <absolute-backup-path> --rollback <selection> --confirm-quiescent
   version
 `;
 
@@ -36,6 +38,12 @@ export async function cliMain(argv, { stdout = process.stdout, stderr = process.
     stdout.write(JSON.stringify({ schemaVersion: 1, type: 'version', version: pkg.version }) + '\n');
     return EXIT_CODES.success;
   }
+  if (env.PAPERECHO_WORKSPACE_SELECTION && command !== 'migrate') {
+    if (args.some(arg => /^--(?:user-data-root|config|output-root)(?:=|$)/.test(arg))) return fail('MIGRATION_SELECTION_CONFLICT');
+    const { resolveStartupEnvironment } = await import('../lib/startup_location.mjs');
+    try { env = await resolveStartupEnvironment({ applicationRoot: env.PAPERECHO_APPLICATION_ROOT, env }); }
+    catch (error) { return fail(/^MIGRATION_[A-Z_]+$/.test(error.code) ? error.code : 'MIGRATION_SELECTION_UNAVAILABLE'); }
+  }
   if (command === 'doctor') {
     const validConfig = args.length === 0 || args.length === 1 && /^--config=.+$/.test(args[0])
       || args.length === 2 && args[0] === '--config' && Boolean(args[1]) && !args[1].startsWith('--');
@@ -51,19 +59,31 @@ export async function cliMain(argv, { stdout = process.stdout, stderr = process.
     const [input, ...rest] = args;
     const pipe = rest.at(-1) === '--password-stdin';
     if (pipe) rest.pop();
-    if (!path.isAbsolute(input || '') || rest.length && (rest.length !== 2 || rest[0] !== '--archive-to' || !path.isAbsolute(rest[1]))) {
+    const [action, target, sourceFlag, sourceRoot, confirm] = rest;
+    const pathsOnly = ['--archive-to', '--prepare-to'].includes(action) && rest.length === 2;
+    const activate = action === '--activate' && rest.length === 5 && sourceFlag === '--source-root' && path.isAbsolute(sourceRoot) && confirm === '--confirm-quiescent';
+    const rollback = action === '--rollback' && rest.length === 3 && sourceFlag === '--confirm-quiescent';
+    if (!path.isAbsolute(input || '') || rest.length && (!path.isAbsolute(target || '') || !(pathsOnly || activate || rollback))) {
       return fail('CLI_ARGUMENT_INVALID');
     }
     const { readBackupPassword } = await import('./backup.mjs');
-    const { historicalBackupImport } = await import('../recovery/historical_backup_import.mjs');
     let password;
     try {
       password = await readBackupPassword(process.stdin, stderr, pipe);
-      const result = await historicalBackupImport({ input, password, target: rest[1], env });
+      let result;
+      if (activate || rollback) {
+        const { switchHistoricalWorkspace } = await import('../recovery/workspace_migration_switch.mjs');
+        result = await switchHistoricalWorkspace({ selection: target, input, password, sourceRoot: activate ? sourceRoot : undefined,
+          rollback, confirmQuiescent: true, env });
+      } else {
+        const { historicalBackupImport, prepareHistoricalWorkspace } = await import('../recovery/historical_backup_import.mjs');
+        const prepare = action === '--prepare-to' ? prepareHistoricalWorkspace : historicalBackupImport;
+        result = await prepare({ input, password, target, env });
+      }
       stdout.write(JSON.stringify(result) + '\n');
       return EXIT_CODES.success;
     } catch (error) {
-      return fail(/^(?:HISTORY|BACKUP)_[A-Z_]+$/.test(error.code) ? error.code
+      return fail(/^(?:MIGRATION|HISTORY|BACKUP)_[A-Z_]+$/.test(error.code) ? error.code
         : ['ENOSPC', 'EPERM', 'EACCES'].includes(error.code) ? 'HISTORY_' + error.code : 'HISTORY_IMPORT_FAILED');
     } finally { password?.fill(0); }
   }
@@ -115,7 +135,7 @@ export async function cliMain(argv, { stdout = process.stdout, stderr = process.
   try { parsed = parseRunnerArgs(['--fixed-mode', ...runnerArgs]); }
   catch { return fail('CLI_ARGUMENT_INVALID'); }
   runnerArgs.splice(modeAt + (runId ? 3 : 1), args[modeAt] === '--mode' ? 2 : 1);
-  try { return await launch({ mode: parsed.mode, runnerPath, argv: runnerArgs }); }
+  try { return await launch({ mode: parsed.mode, runnerPath, argv: runnerArgs, env }); }
   catch { return fail('CLI_RUNNER_START_FAILED'); }
 }
 

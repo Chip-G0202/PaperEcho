@@ -5,9 +5,10 @@ import { fileURLToPath } from "node:url";
 
 import { MODES, PROFILES, RUNNER_SCHEMA_VERSION, SUPPORTED_RUNNER_CONFIG_SCHEMAS } from "./constants.mjs";
 import { canonicalQueryHash } from "../stage1/source_state.mjs";
-import { DOMAIN_SECTIONS, validateApplicationSections, normalizeNotificationPreferences } from '../lib/application_config.mjs';
+import { APPLICATION_SCHEMA_VERSION, DOMAIN_SECTIONS, validateApplicationSections, normalizeNotificationPreferences } from '../lib/application_config.mjs';
 import { copyEnvironment, mapCredentialReference } from '../lib/credential_registry.mjs';
 import { resolveRuntimePaths, prepareRuntimePaths, assertRuntimeDataPath, assertNotHistoricalArchive } from '../lib/runtime_config.mjs';
+import { activeMigrationWorkspace } from '../recovery/workspace_migration_selection.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const DEFAULT_CONFIG_PATH = path.join(REPO_ROOT, "config", "paperecho.config.json");
@@ -295,6 +296,10 @@ export async function resolveRunnerConfiguration(cliOptions, dependencies = {}) 
   }
   prepareRuntimePaths(paths, { readOnly: dependencies.readOnly === true });
   const loaded = await loadConfigFile({ requestedPath, source: configSource, fsApi, cwd });
+  const migratedWorkspace = paths.layout === 'installed' && activeMigrationWorkspace(paths.userDataRoot);
+  if (migratedWorkspace && loaded.config?.schemaVersion !== APPLICATION_SCHEMA_VERSION) {
+    fail('MIGRATION_CANONICAL_CONFIG_REQUIRED', '已迁移工作区必须使用迁移后的应用配置');
+  }
   const config = normalizeNotificationPreferences(loaded.config);
   const configSelection = selectConfigMode(config);
   const warnings = [];
@@ -418,6 +423,9 @@ export async function resolveRunnerConfiguration(cliOptions, dependencies = {}) 
   const input = provided.input ? cliOptions.input : resolveRelative(pathSection.input, configDir);
   const outputRoot = provided.outputRoot ? cliOptions.outputRoot : resolveRelative(pathSection.outputRoot, configDir) || (paths.layout !== 'dev' && mode === 'local' ? path.join(paths.userDataRoot, 'review_results', 'local') : '');
   const feedback = provided.feedback ? cliOptions.feedback : resolveRelative(pathSection.feedback, configDir);
+  if (migratedWorkspace && mode === 'local' && feedback) {
+    fail('MIGRATION_LEGACY_LOCAL_FEEDBACK_INPUT_REVIEW', '已迁移工作区的人工评级请使用工作台');
+  }
   const statePaths = [effectiveEnv.ZOTERO_PROJECT_ROOT, effectiveEnv.review_results_OUTPUT_ROOT, effectiveEnv.review_results_ROOT,
     effectiveEnv.PAPERECHO_APPLICATION_CONFIG, effectiveEnv.PAPERECHO_SOURCE_STATE_ROOT,
     effectiveEnv.PAPERECHO_NOTIFICATION_RECEIPT_ROOT, effectiveEnv.PAPERECHO_NOTIFICATION_HEALTH_ROOT, outputRoot];

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { activeMigrationWorkspace } from './workspace_migration_selection.mjs';
 import { isRestoreStagingPath } from '../lib/restore_filesystem.mjs';
 
 export const restoreTargetKey = target => createHash('sha256').update(path.resolve(target).toLowerCase()).digest('hex');
@@ -60,6 +61,7 @@ export function assertRestoreWritable(file, { stagingGuard } = {}) {
   if (isRestoreStagingPath(stagingGuard, file)) { stagingGuard.assertHeld(); return; }
   if (inspectRestoreTransaction(file).blocking) throw Object.assign(new Error('RESTORE_RECOVERY_REQUIRED'), { code: 'RESTORE_RECOVERY_REQUIRED' });
   for (let root = path.resolve(file); ; root = path.dirname(root)) {
+    activeMigrationWorkspace(root);
     if ((fs.existsSync(restoreTransactionRoot(root)) || fs.existsSync(path.join(root, upgradeSourcePointer))) && inspectRestoreTransaction(root).blocking) {
       throw Object.assign(new Error('RESTORE_RECOVERY_REQUIRED'), { code: 'RESTORE_RECOVERY_REQUIRED' });
     }

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { readBoundedJson, readBoundedBytes, boundedDirectory, writeAtomicJson, withAtomicJsonLock } from './atomic_json.mjs';
 import { secureCredentialFile } from './credential_file_security.mjs';
 import { resolveRuntimePaths, assertRuntimeDataPath } from './runtime_config.mjs';
+import { activeMigrationWorkspace, readMigrationSelection } from '../recovery/workspace_migration_selection.mjs';
 import { inspectRestoreTransaction } from '../recovery/restore_transaction_status.mjs';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
@@ -21,6 +22,19 @@ function validateTarget(applicationRoot, env, target) {
 }
 // Called by the shared packaged bootstrap before preparing any data/cache/log owner.
 export async function resolveStartupEnvironment({ applicationRoot, env, platform = process.platform }) {
+  if (env.PAPERECHO_WORKSPACE_SELECTION) {
+    if (platform !== 'darwin' || explicitStartupLocation(env)) fail('MIGRATION_SELECTION_CONFLICT');
+    const { record, target } = readMigrationSelection(env.PAPERECHO_WORKSPACE_SELECTION);
+    if (record.state === 'rolled-back') fail('MIGRATION_ROLLED_BACK_USE_PREVIOUS_VERSION');
+    if (record.state !== 'active') fail('MIGRATION_WORKSPACE_NOT_SELECTED');
+    const root = target;
+    activeMigrationWorkspace(root);
+    const selected = { ...env, PAPERECHO_LAYOUT: 'installed', PAPERECHO_DATA_ROOT: root };
+    delete selected.PAPERECHO_WORKSPACE_SELECTION;
+    const paths = resolveRuntimePaths({ applicationRoot, env: selected });
+    assertRuntimeDataPath(paths, root);
+    return selected;
+  }
   if (platform !== 'win32' || explicitStartupLocation(env)) return { ...env };
   const file = startupLocationFile(env);
   assertRuntimeDataPath({ layout: 'installed', userDataRoot: path.dirname(file) }, file);
