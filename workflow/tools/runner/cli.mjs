@@ -15,7 +15,7 @@ const help = `PaperEcho CLI
   resume <runId> --mode <desktop|web|local> [--config <file>]
   run    --mode local --input <file-or-dir> [--output-root <path>]
   doctor [--config <file>]
-  status [--user-data-root <absolute-path>]
+  status [--dsh-identity] [--user-data-root <absolute-path>]
   workbench [--no-open|--stop] [--user-data-root <absolute-path>]
   backup <absolute-path> [--password-stdin]
   migrate <absolute-backup-path> [--archive-to <absolute-path>|--prepare-to <absolute-path>] [--password-stdin]
@@ -149,6 +149,7 @@ export async function cliMain(argv, { stdout = process.stdout, stderr = process.
     const runtimeEnv = { ...env };
     const distinct = new Set();
     let open = true;
+    let dshIdentity = false;
     let stop = false;
     let port;
     for (let index = 0; index < args.length; index++) {
@@ -164,7 +165,8 @@ export async function cliMain(argv, { stdout = process.stdout, stderr = process.
         const value = args[++index] || '';
         if (!/^[1-9][0-9]{0,4}$/.test(value) || Number(value) > 65535) return fail('CLI_ARGUMENT_INVALID');
         port = Number(value);
-      } else if (command === 'workbench' && arg === '--no-open') open = false;
+      } else if (command === 'status' && arg === '--dsh-identity') dshIdentity = true;
+      else if (command === 'workbench' && arg === '--no-open') open = false;
       else if (command === 'workbench' && arg === '--stop') stop = true;
       else return fail('CLI_ARGUMENT_INVALID');
     }
@@ -178,7 +180,7 @@ export async function cliMain(argv, { stdout = process.stdout, stderr = process.
       const { launchControlCenter } = await import(active.binding
         ? pathToFileURL(path.join(active.binding.resourceRoot, 'workflow/tools/web/launcher.mjs')).href : entry.href);
       const result = await launchControlCenter({ root: active.env.PAPERECHO_APPLICATION_ROOT,
-        env: active.env, stop, statusOnly: command === 'status', port, ...(open ? {} : { openBrowser: async () => {} }) });
+        env: active.env, stop, statusOnly: command === 'status', dshIdentity, port, ...(open ? {} : { openBrowser: async () => {} }) });
       stdout.write(JSON.stringify({ schemaVersion: 1, type: 'workbench', ...result }) + '\n');
       return EXIT_CODES.success;
     } catch (error) {

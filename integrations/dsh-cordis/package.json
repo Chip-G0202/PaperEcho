@@ -5,7 +5,7 @@
   "description": "Optional read-only PaperEcho integration for DeepSeek Harness",
   "license": "MIT",
   "type": "module",
-  "engines": { "node": ">=18", "dsh": "0.2.2-rc.1" },
+  "engines": { "node": ">=18", "dsh": "0.2.2-rc.5" },
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",

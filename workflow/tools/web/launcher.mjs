@@ -3,6 +3,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
+import { workbenchReadIdentity } from './read_identity.mjs';
 import { environmentForControlChild } from '../lib/env_file_bootstrap.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startControlCenter, resolveControlCenterStartup, controlCenterInstance, controlCenterWorkspace, controlCenterBuild, controlCenterOwner, CONTROL_CENTER_HOST, CONTROL_CENTER_PORT, CONTROL_CENTER_ROOT, CONTROL_CENTER_PRODUCT } from './server.mjs';
@@ -132,7 +133,7 @@ export async function openDefaultBrowser(url, { spawnImpl = spawn, platform = pr
     child.once('exit', (code) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error('BROWSER_FAILED')); });
   });
 }
-export async function launchControlCenter({ root = CONTROL_CENTER_ROOT, env = process.env, argv = [], port = CONTROL_CENTER_PORT, stop = false, statusOnly = false, resolveStartup = resolveControlCenterStartup, spawnImpl = spawn, openBrowser = openDefaultBrowser, probe, timeoutMs = 15000 } = {}) {
+export async function launchControlCenter({ root = CONTROL_CENTER_ROOT, env = process.env, argv = [], port = CONTROL_CENTER_PORT, stop = false, statusOnly = false, dshIdentity = false, resolveStartup = resolveControlCenterStartup, spawnImpl = spawn, openBrowser = openDefaultBrowser, probe, timeoutMs = 15000 } = {}) {
   if (!isSupportedNodeVersion()) throw new Error('RUNTIME_REQUIRED');
   const startup = await resolveStartup({ root, env, argv, ...(statusOnly ? { readOnly: true } : {}) });
   const instance = controlCenterInstance(startup.root, startup.context);
@@ -143,6 +144,12 @@ export async function launchControlCenter({ root = CONTROL_CENTER_ROOT, env = pr
   const ports = controlCenterPorts(instance, port);
   const discover = (wait = true) => discoverWorkspaceControlCenter(startup, ports, { wait, probe: injectedProbe, build });
   let selected = await discover(!statusOnly);
+  if (statusOnly && dshIdentity && selected?.status === 'same') {
+    const owner = await controlCenterOwner(startup.root, startup.context);
+    const identity = owner?.url === selected.url && await workbenchReadIdentity(startup.context?.userDataRoot || startup.root).catch(() => null);
+    return { status: 'ready', url: selected.url,
+      ...(identity && { dsh: { endpoint: selected.url, workspace, publicKey: identity.publicKey } }) };
+  }
   if (statusOnly) return selected?.status === 'same' ? { status: 'ready', url: selected.url }
     : { status: selected?.status === 'changed' ? 'restart_required' : selected?.status === 'starting' ? 'starting' : selected ? 'not_running' : 'unavailable' };
   if (stop) {

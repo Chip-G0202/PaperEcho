@@ -9,12 +9,13 @@ import { createUpdateChecker, readUpdateBuild } from './update_check.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
+import { randomBytes, timingSafeEqual, createHash, sign } from 'node:crypto';
 import { createControlServices } from '../lib/control_application_services.mjs';
 import { loadDotEnv } from '../lib/env_file_bootstrap.mjs';
 import { copyEnvironment } from '../lib/credential_registry.mjs';
 import { resolveApplicationRuntimeContext, assertRuntimeDataPath, workbenchLeaseRoot } from '../lib/runtime_config.mjs';
 import { assertActiveCore, inspectCoreFiles } from '../lib/active_core.mjs';
+import { workbenchReadIdentity } from './read_identity.mjs';
 import { readBoundedJson } from '../lib/atomic_json.mjs';
 import { acquireWorkflowLease, inspectWorkflowLease, releaseRunLease } from '../recovery/operation_ledger.mjs';
 import { assertRestoreWritable, restoreIdentity, inspectRestoreTransaction, restoreTransactionRoot } from '../recovery/restore_transaction_status.mjs';
@@ -97,6 +98,7 @@ export async function controlCenterOwner(root, context = {}) {
   const [normal, recovery] = workbenchLeaseDirectories(context.userDataRoot || root);
   return await readWorkbenchOwner(normal) || await readWorkbenchOwner(recovery);
 }
+const signedReads = new Set(['/api/ready', '/api/session', '/api/run', '/api/status']);
 export const MAX_BODY_BYTES = 65536;
 export function safeLink(value) {
   try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : null; } catch { return null; }
@@ -130,6 +132,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
   const identity = { ...snapshot.identity, product: CONTROL_CENTER_PRODUCT, protocol: 1, instance, workspace, pid: process.pid,
     generation: randomBytes(16).toString('hex') };
   let ready = false;
+  let readIdentity = null;
   const { current } = snapshot;
   const { version, commit, development } = current;
   const checkUpdates = createUpdateChecker({ current, fetchImpl: updateFetchImpl });
@@ -137,18 +140,27 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
   const [normalLease, recoveryLease] = workbenchLeaseDirectories(dataRoot);
   const startupIdentity = await fs.lstat(dataRoot).then(restoreIdentity, error => { if (error.code === 'ENOENT') return null; throw error; });
   const session = randomBytes(32).toString('hex');
+  const readSession = randomBytes(32).toString('hex');
   const token = randomBytes(32).toString('hex');
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    let proofRoute;
+    const challenge = req.headers['x-paperecho-read-challenge'];
     const send = (status, value, credentialReceipt = false) => {
       // Only fixed, confirmed credential outcome metadata is independent of secret fingerprints.
       const safeStatus = credentialReceipt && value?.savedToFile === true && value.currentServiceUpdated === true
         && ['replaced', 'cleared'].includes(value.status) ? value.status : null;
       const filtered = services.secrets.redact(JSON.stringify(safeStatus ? { ...value, status: undefined } : value));
       const text = safeStatus ? JSON.stringify({ ...JSON.parse(filtered), status: safeStatus }) : filtered;
+      if (proofRoute && readIdentity) {
+        const cookie = res.getHeader('Set-Cookie') || '';
+        const payload = JSON.stringify([challenge, proofRoute, status, identity.generation, cookie, text]);
+        res.setHeader('X-PaperEcho-Read-Generation', identity.generation);
+        res.setHeader('X-PaperEcho-Read-Signature', sign(null, Buffer.from(payload), readIdentity.privateKey).toString('base64url'));
+      }
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(text);
     };
@@ -161,6 +173,13 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       const decoded = decodeURIComponent(rawPath);
       if (decoded.includes('..') || decoded.includes('\\') || decoded.includes('\0')) return send(404, { error: 'NOT_FOUND' });
       const url = new URL(req.url, `http://${req.headers.host}`);
+      if (challenge !== undefined) {
+        if (req.method !== 'GET' || !signedReads.has(decoded) || req.url !== decoded || !/^[a-f0-9]{64}$/.test(challenge)) {
+          return send(400, { error: 'READ_PROOF_REQUEST_INVALID' });
+        }
+        if (!readIdentity) return send(503, { error: 'READ_IDENTITY_UNAVAILABLE' });
+        proofRoute = decoded;
+      }
       const cookieName = `paperecho_${actualPort}`;
       if (req.method === 'GET' && decoded === '/api/ready') return send(ready ? 200 : 503, { ...identity, ready });
       if (!ready) return send(503, { error: 'WORKBENCH_STARTING' });
@@ -169,8 +188,8 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
         return send(409, { error: 'WORKBENCH_RESOURCE_CHANGED' });
       }
       if (req.method === 'GET' && decoded === '/api/session') {
-        res.setHeader('Set-Cookie', `${cookieName}=${session}; HttpOnly; SameSite=Strict; Path=/`);
-        return send(200, { token });
+        res.setHeader('Set-Cookie', `${cookieName}=${proofRoute ? readSession : session}; HttpOnly; SameSite=Strict; Path=/`);
+        return send(200, proofRoute ? { scope: 'read' } : { token });
       }
       if (req.method === 'GET' && snapshot.files.has(decoded)) {
         const [bytes, type] = snapshot.files.get(decoded);
@@ -179,7 +198,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       }
       if (!decoded.startsWith('/api/')) return send(404, { error: 'NOT_FOUND' });
       const cookie = String(req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
-      if (!equal(cookie, session)) return send(403, { error: 'SESSION_REQUIRED' });
+      if (!equal(cookie, proofRoute ? readSession : session)) return send(403, { error: 'SESSION_REQUIRED' });
       if (req.method === 'GET') {
         if (decoded === '/api/run') return send(200, await services.manualRun.status());
         if (decoded === '/api/version') return send(200, { version, commit, development });
@@ -267,7 +286,11 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       if (decoded === '/api/credentials') {
         if (['replace', 'clear'].includes(input.action)) {
           const result = await services.secrets[input.action](input.id, ...(input.action === 'replace' ? [input.value] : []));
-          await services.automation?.reconcile();
+          if (!recovering && host === CONTROL_CENTER_HOST) {
+      // A cache or platform permission error only disables the optional bridge.
+      readIdentity = await workbenchReadIdentity(dataRoot, { create: true }).catch(() => null);
+    }
+    await services.automation?.reconcile();
           return send(200, result, true);
         }
         return send(400, { error: 'CREDENTIAL_ACTION_NOT_SUPPORTED' });
@@ -362,6 +385,10 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
     if (!lease.acquired || await readWorkbenchOwner(other)) throw new Error('WORKBENCH_ALREADY_RUNNING');
     if (context) await assertActiveCore(context, env, CONTROL_CENTER_ROOT, snapshot.loadedBuild);
     if (inspectRestoreTransaction(dataRoot).blocking !== recovering) throw new Error('RESTORE_RECOVERY_REQUIRED');
+    if (!recovering && host === CONTROL_CENTER_HOST) {
+      // A cache or platform permission error only disables the optional bridge.
+      readIdentity = await workbenchReadIdentity(dataRoot, { create: true }).catch(() => null);
+    }
     await services.automation?.reconcile();
     services.zoteroSync?.request();
     ready = true;
