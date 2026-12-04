@@ -126,11 +126,51 @@ function resolveLegacyCapabilityInput(capability, { env = process.env, legacyPat
   return { value: structuredClone(current[capability] || {}), env: effectiveEnv, configPath: applicationConfigPath({ env }), canonical: true };
 }
 
-// One effective AI service. Resolving legacy owners is read-only and idempotent.
+const capabilityInvocations = {
+  translation: 'PAPERECHO_INVOCATION_TRANSLATION_CONFIG',
+  preference: 'PAPERECHO_INVOCATION_PREFERENCE_CONFIG',
+};
+const inferProvider = endpoint => {
+  try { const host = new URL(endpoint).hostname; return host === 'api.anthropic.com' ? 'anthropic' : host === 'api.openai.com' ? 'openai' : 'compatible'; }
+  catch { return 'compatible'; }
+};
+function capabilityService(endpoint, provider) {
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return '';
+    return `${provider || inferProvider(endpoint)}|${url.origin + url.pathname.replace(/\/+$/, '').replace(/\/(chat\/completions|messages)$/, '')}`;
+  } catch { return ''; }
+}
+
+// One task may override its model without changing the other task's service.
 export function resolveCapabilityInput(capability, options = {}) {
+  const env = options.env || process.env;
+  if (!Object.values(capabilityInvocations).some(key => env[key])) return resolveDefaultCapabilityInput(capability, options);
+  const sharedEnv = { ...env };
+  for (const key of Object.values(capabilityInvocations)) delete sharedEnv[key];
+  const base = resolveDefaultCapabilityInput(capability, { ...options, env:sharedEnv });
+  if (!env[capabilityInvocations[capability]]) return { ...base, env:{ ...base.env, ...Object.fromEntries(Object.values(capabilityInvocations).filter(key=>env[key]).map(key=>[key,env[key]])) } };
+  const override = resolveLegacyCapabilityInput(capability, options);
+  const value = { ...base.value, ...override.value };
+  if (override.value.endpoint && !override.value.provider) value.provider = inferProvider(value.endpoint);
+  const serviceIdentity = capabilityService(value.endpoint, value.provider);
+  const allowed = { ...override.env };
+  for (const key of ['PAPERECHO_MODEL_API_KEY','TITLE_TRANSLATION_API_KEY','PREFERENCE_LEARNING_API_KEY']) delete allowed[key];
+  if (serviceIdentity && serviceIdentity === capabilityService(base.value.endpoint,base.value.provider)) {
+    for (const key of ['PAPERECHO_MODEL_API_KEY','TITLE_TRANSLATION_API_KEY','PREFERENCE_LEARNING_API_KEY']) if (base.env[key]) allowed[key] = base.env[key];
+  } else {
+    const original = resolveLegacyCapabilityInput(capability, { ...options, env:sharedEnv });
+    const key = capability === 'translation' ? 'TITLE_TRANSLATION_API_KEY' : 'PREFERENCE_LEARNING_API_KEY';
+    const endpoint = original.env[key.replace('_API_KEY','_ENDPOINT')] || original.value?.endpoint;
+    if (serviceIdentity && serviceIdentity === capabilityService(endpoint,original.value?.provider) && original.env[key]) allowed[key] = original.env[key];
+  }
+  // The task's credential is chosen from this verified environment only.
+  return { ...override, value:{ ...value, serviceIdentity }, env:allowed };
+}
+
+function resolveDefaultCapabilityInput(capability, options = {}) {
   const input = resolveLegacyCapabilityInput(capability, options);
   const env = options.env || process.env;
-  if (env.PAPERECHO_INVOCATION_TRANSLATION_CONFIG || env.PAPERECHO_INVOCATION_PREFERENCE_CONFIG) return input;
   const directory = path.dirname(options.legacyPath);
   const owner = name => resolveLegacyCapabilityInput(name, { env, legacyPath: env[name === 'translation' ? 'TITLE_TRANSLATION_CONFIG_PATH' : 'PREFERENCE_LEARNING_CONFIG_PATH'] || path.join(directory, name === 'translation' ? 'title_translation.config.json' : 'preference_learning.config.json') });
   const translation = owner('translation'), preference = owner('preference');
@@ -146,14 +186,13 @@ export function resolveCapabilityInput(capability, options = {}) {
     model: legacyValue(selected.env[prefix + '_MODEL'], selected.value?.model || ''),
     thinking: true, stream: true,
   };
-  const infer = endpoint => { try { return new URL(endpoint).hostname === 'api.anthropic.com' ? 'anthropic' : new URL(endpoint).hostname === 'api.openai.com' ? 'openai' : 'compatible'; } catch { return 'compatible'; } };
-  const provider = shared.provider || infer(shared.endpoint);
+  const provider = shared.provider || inferProvider(shared.endpoint);
   const effectiveEnv = { ...input.env };
   const base = value => { try { const u = new URL(value); return u.origin + u.pathname.replace(/\/+$/, '').replace(/\/(chat\/completions|messages)$/, ''); } catch { return ''; } };
   const target = base(shared.endpoint);
   for (const [name, keyPrefix, original] of [['translation', 'TITLE_TRANSLATION', translation], ['preference', 'PREFERENCE_LEARNING', preference]]) {
     const source = endpointOf(original, keyPrefix);
-    const originalProvider = original.value?.provider || infer(source);
+    const originalProvider = original.value?.provider || inferProvider(source);
     if (!target || base(source) !== target || (provider === 'anthropic') !== (originalProvider === 'anthropic')) delete effectiveEnv[keyPrefix + '_API_KEY'];
     for (const key of ['ENDPOINT', 'MODEL', 'TEMPERATURE', 'TIMEOUT_MS', 'TOP_P', 'STREAM', 'THINKING', 'MAX_RETRIES']) delete effectiveEnv[keyPrefix + '_' + key];
   }

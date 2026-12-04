@@ -173,22 +173,39 @@ const proposalFields = {
   'web.userId': { modes:['web'], required:'web', confirmation:true },
   'local.input': { modes:['local'], required:'local', confirmation:true },
   'local.output': { modes:['local'], advanced:true },
+  'desktop.zoteroExe': { modes:['desktop'], advanced:true, proposedByAI:false },
+  'sources.domain': { modes:['desktop','web'] },
   'sources.override': { modes:['desktop','web'], confirmation:true },
   'rss.sources': { modes:['desktop','web'] },
   'pubmed.query': { modes:['desktop','web'] },
   'openalex.query': { modes:['desktop','web'] },
+  'crossref.query': { modes:['desktop','web'] },
+  'europe_pmc.query': { modes:['desktop','web'] },
+  'arxiv.query': { modes:['desktop','web'] },
+  'semantic_scholar.query': { modes:['desktop','web'] },
   'ai.provider': { required:'shared_model', confirmation:true },
   'ai.endpoint': { required:'shared_model', confirmation:true },
   'ai.model': { required:'shared_model', confirmation:true },
   'translation.model': { advanced:true },
   'preference.model': { advanced:true },
   'translation.enabled': { default:true },
+  'review.master': { default:true },
+  'review.enabled': { default:true },
   'preference.enabled': {},
   'radar.enabled': { modes:['desktop','web'], confirmation:true },
   'weekly.interval': { default:7, confirmation:true },
   'scheduler.time': { default:'15:00', confirmation:true },
   'email.enabled': { confirmation:true },
+  'email.recipient': { required:'email_delivery', sensitive:true, proposedByAI:false },
   'smtp.port': { default:465, confirmation:true },
+  'notification.radar': { default:true },
+  'notification.weekly': { default:true },
+  'notification.failure': { default:false },
+  'notification.health': { default:false },
+  'qq.enabled': { default:false, confirmation:true },
+  'wechat.enabled': { default:false, confirmation:true },
+  'feishu.enabled': { default:false, confirmation:true },
+  'wecom.enabled': { default:false, confirmation:true },
 };
 
 export function configurationContract() {
@@ -414,7 +431,11 @@ export class ConfigService {
       return result;
     } finally { if (admission?.acquired) await releaseRunLease(admission); }
   }
-  async persistMany(updates, { baseRevision, credentialBinding = false } = {}) {
+  async previewMany(updates, { baseRevision } = {}) {
+    if (!this.canonicalOnly) throw new Error('CONFIG_MIGRATION_REQUIRED');
+    return this.persistMany(updates,{ baseRevision, preview:true });
+  }
+  async persistMany(updates, { baseRevision, credentialBinding = false, preview = false } = {}) {
     if ((this.canonicalOnly || baseRevision !== undefined) && !/^[a-f0-9]{64}$/.test(baseRevision || '')) throw new Error('SETTING_REVISION_REQUIRED');
     const ensureRevision = async target => {
       if (baseRevision !== undefined && await this.revision(target) !== baseRevision) throw new Error('SETTING_REVISION_CONFLICT');
@@ -469,6 +490,27 @@ export class ConfigService {
     };
     const receipt = candidate => ({ saved:true,
       ...(candidate && { revision:configurationRevision(JSON.stringify(candidate,null,2)+'\n') }), results: resolved.map(({ id, definition }) => ({ id, saved: true, reload: definition.reload })) });
+    if (preview) {
+      const target = applicationConfigPath({root:this.root,env:this.env,configPath:this.configPath});
+      await ensureRevision(target);
+      const saved = readApplicationConfig({root:this.root,env:this.env,configPath:target});
+      if (saved?.schemaVersion !== APPLICATION_SCHEMA_VERSION && await this.hasSavedOwner('paperecho.config.json')) throw new Error('CONFIG_MIGRATION_REQUIRED');
+      const current = saved || initialConfiguration(await this.readTemplate());
+      const candidate = await prepareCanonical(structuredClone(current));
+      await ensureRevision(target);
+      const changes = resolved.flatMap(({ id, definition }) => {
+        const section = DOMAIN_SECTIONS[definition.file];
+        const before = get(section ? current[section] : current,definition.key);
+        const after = get(section ? candidate[section] : candidate,definition.key);
+        if (JSON.stringify(before) === JSON.stringify(after)) return [];
+        const contract = proposalFields[id];
+        const showValues = contract && !contract.sensitive && !/^(?:rss\.sources|web\.userId|local\.|desktop\.)/.test(id);
+        return [{ id, ...(showValues && { before:before ?? null, after:after ?? null }) }];
+      });
+      const indirect = ['scheduler','weekly.enabled','profile'].filter(key => JSON.stringify(get(current,key)) !== JSON.stringify(get(candidate,key))
+        && !resolved.some(({definition})=>definition.key===key));
+      return { revision:baseRevision, requiresConfirmation:resolved.some(({id})=>changesOperationalTarget(id)), changes, indirect };
+    }
     if (!await this.hasSavedOwner('paperecho.config.json')) {
       const template = await this.readTemplate().catch(error => {
         if (error.code !== 'ENOENT') throw error;

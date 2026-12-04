@@ -215,16 +215,40 @@ test('canonical shared settings save atomically and invocation configuration rem
   canonical.translation = { enabled: true, endpoint: 'https://legacy.invalid/v1', model: 'old-a' };
   canonical.preference = { endpoint: 'https://legacy.invalid/v1', model: 'old-b' };
   const configPath = path.join(root, 'canonical.json'); await fs.writeFile(configPath, JSON.stringify(canonical));
-  const input = { ...env, PAPERECHO_APPLICATION_CONFIG: configPath, [SHARED_MODEL_KEY]: 'dummy-only' };
+  const input = { ...env, PAPERECHO_APPLICATION_CONFIG: configPath };
   const service = new ConfigService({ root, env: input, configPath });
   const fields = { endpoint: 'https://new.invalid/v1', model: 'chosen', provider: 'compatible', temperature: 0.2, timeout_ms: 10000, top_p: 0.6, stream: false, thinking: false, max_retries: 1 };
   await service.updateMany([{ id: 'ai.enabled', value: true }, ...Object.entries(fields).map(([key, value]) => ({ id: `ai.${key}`, value }))]);
   const saved = JSON.parse(await fs.readFile(configPath, 'utf8'));
   assert.equal(saved.translation.model, 'old-a'); assert.deepEqual(saved.preference, canonical.preference);
+  await new SecretService({ root,env:input }).replace(SHARED_MODEL_KEY,'dummy-only');
   for (const runtime of [getTranslationConfig({ env: input }), getPreferenceLearningConfig({ env: input })]) {
     assert.equal(runtime.model, 'chosen'); assert.equal(runtime.endpoint, 'https://new.invalid/v1/chat/completions'); assert.equal(runtime.temperature, 0.2);
   }
-  assert.equal(getTranslationConfig({ env: { ...input, PAPERECHO_INVOCATION_TRANSLATION_CONFIG: env.TITLE_TRANSLATION_CONFIG_PATH } }).model, 'dummy');
+  const isolatedOverride = { ...input, PAPERECHO_INVOCATION_TRANSLATION_CONFIG: env.TITLE_TRANSLATION_CONFIG_PATH };
+  const translation = getTranslationConfig({ env:isolatedOverride });
+  assert.equal(translation.model,'dummy');
+  assert.equal(translation.endpoint,'https://provider.invalid/v1/chat/completions');
+  assert.equal(translation.apiKeyConfigured,false);
+  assert.ok(!translation.apiKey);
+  const preference = getPreferenceLearningConfig({ env:isolatedOverride });
+  assert.equal(preference.model,'chosen');
+  assert.equal(preference.apiKey,'dummy-only');
+
+  await fs.writeFile(env.TITLE_TRANSLATION_CONFIG_PATH,JSON.stringify({ model:'short-title' }));
+  const sharedOverride = getTranslationConfig({ env:isolatedOverride });
+  assert.equal(sharedOverride.model,'short-title');
+  assert.equal(sharedOverride.endpoint,'https://new.invalid/v1/chat/completions');
+  assert.equal(sharedOverride.apiKeyConfigured,true);
+  assert.equal(modelCredentials(isolatedOverride).translation,'dummy-only');
+  await fs.writeFile(env.PREFERENCE_LEARNING_CONFIG_PATH,JSON.stringify({ endpoint:'https://legacy.invalid/v1',model:'learning-only' }));
+  const explicit = { ...input, PAPERECHO_INVOCATION_PREFERENCE_CONFIG:env.PREFERENCE_LEARNING_CONFIG_PATH,
+    PREFERENCE_LEARNING_API_KEY:'dummy-legacy-preference' };
+  const learning = getPreferenceLearningConfig({ env:explicit });
+  assert.equal(learning.model,'learning-only');
+  assert.equal(learning.apiKey,'dummy-legacy-preference');
+  assert.equal(getTranslationConfig({ env:explicit }).apiKeyConfigured,true);
+  assert.equal(modelCredentials(explicit).translation,'dummy-only');
 });
 
 test('new grade review defaults on, explicit old off state and migration bytes remain unchanged', async t => {

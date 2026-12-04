@@ -359,10 +359,29 @@ test('settings reject missing and stale revisions without overwriting a peer or 
   assert.deepEqual(contract.fields.find(field => field.id === 'scheduler.time').validation,
     original.json.find(field => field.id === 'scheduler.time').validation);
   assert.equal(contract.fields.some(field => field.id === 'ai.credential_service'), false);
+  for (const name of ['arxiv','crossref','europe_pmc','semantic_scholar']) {
+    assert.equal(contract.fields.find(field=>field.id===`${name}.query`).path,`sources.retrieval.${name}.query`);
+  }
+  const recipient = contract.fields.find(field=>field.id==='email.recipient');
+  assert.equal(recipient.sensitive,true);
+  assert.equal(recipient.proposedByAI,false);
+  assert.equal(Object.hasOwn(recipient,'value'),false);
+  const preview = route+'/preview';
+  const draft = { updates:[{id:'translation.model',value:'preview-only'},{id:'email.recipient',value:'fixture@example.invalid'}] };
+  const beforePreview = await fs.readFile(configPath,'utf8');
+  assert.equal((await app.post(preview,draft)).status,428);
+  const planned = await app.post(preview,draft,{'if-match':etag});
+  assert.equal(planned.status,200);
+  assert.equal(planned.json.requiresConfirmation,true);
+  assert.equal(planned.json.changes.find(field=>field.id==='translation.model').after,'preview-only');
+  assert.deepEqual(planned.json.changes.find(field=>field.id==='email.recipient'),{id:'email.recipient'});
+  assert.equal(await fs.readFile(configPath,'utf8'),beforePreview);
+  assert.equal((await app.post(preview,{updates:[{id:'local.feedback',value:'old'}]},{'if-match':etag})).json.error,'SETTING_UNKNOWN');
   const peer = await Promise.all(['first-model','second-model'].map(value =>
     app.post(route,{id:'translation.model',value},{'if-match':etag})));
   assert.deepEqual(peer.map(result=>result.status).sort(),[200,409]);
   const saved = await fs.readFile(configPath,'utf8');
+  assert.equal((await app.post(preview,draft,{'if-match':etag})).status,409);
   assert.equal((await app.post(route,{id:'translation.model',value:'unversioned'})).status,428);
   assert.equal(await fs.readFile(configPath,'utf8'),saved);
   const updated = await app.get(route);

@@ -312,10 +312,11 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       }
       if (decoded === '/api/research') return send(200, await services.feedback.submit({ kind: 'research_evaluation', text: input.text, requestId: input.requestId }));
       if (decoded === '/api/decision') return send(200, await services.feedback.submit({ kind: 'rule_decision', id: input.id, decision: input.decision, revisedRule: input.revisedRule, humanApproval: input.humanApproval }));
-      if (decoded === '/api/settings') {
+      if (decoded === '/api/settings' || decoded === '/api/settings/preview') {
         const baseRevision = /^"([a-f0-9]{64})"$/.exec(req.headers['if-match'] || '')?.[1];
         if (!baseRevision) return send(428, { error:'SETTING_REVISION_REQUIRED' });
         const options = { baseRevision, confirmed:input.confirmed === true };
+        if (decoded === '/api/settings/preview') return send(200,await services.config.previewMany(input.updates,{ baseRevision }));
         return send(200, Array.isArray(input.updates) ? await services.config.updateMany(input.updates, options) : await services.config.update(input.id, input.value, options));
       }
       return send(404, { error: 'NOT_FOUND' });

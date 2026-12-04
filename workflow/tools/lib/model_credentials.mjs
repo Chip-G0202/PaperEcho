@@ -19,6 +19,17 @@ export function modelCredentials(env = process.env) {
   const shared = usableKey(inputs.preference.env[SHARED_MODEL_KEY]);
   const compatible = Boolean(endpoint('translation') && endpoint('translation') === endpoint('preference'));
   const conflict = Boolean(a && b && a !== b);
+  if (env.PAPERECHO_INVOCATION_TRANSLATION_CONFIG || env.PAPERECHO_INVOCATION_PREFERENCE_CONFIG) {
+    const sources = {};
+    const keys = {};
+    for (const [name, input] of Object.entries(inputs)) {
+      const source = endpoint(name) && ['PAPERECHO_MODEL_API_KEY','PREFERENCE_LEARNING_API_KEY','TITLE_TRANSLATION_API_KEY'].find(key => usableKey(input.env[key]));
+      sources[name] = source || '';
+      keys[name] = usableKey(input.env[source]);
+    }
+    return { serviceIdentity:inputs.preference.value?.serviceIdentity, compatible, conflict, source:sources.preference,
+      ...keys, sharedConfigured:Boolean(shared), effectiveShared:Object.values(sources).includes(SHARED_MODEL_KEY) };
+  }
   const effective = compatible ? shared || b || a : '';
   return { serviceIdentity: inputs.preference.value?.serviceIdentity, compatible, conflict, source: effective ? shared ? SHARED_MODEL_KEY : b ? 'PREFERENCE_LEARNING_API_KEY' : 'TITLE_TRANSLATION_API_KEY' : '',
     translation: effective, preference: effective,
