@@ -5,6 +5,9 @@ import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { pathToFileURL } from "node:url";
 
 import {
   OFFICIAL_REPO,
@@ -18,6 +21,7 @@ import {
   hashFile,
   inspectActiveRun,
   isManagedPath,
+  listManagedFiles,
   isPersistentPath,
   normalizeRepoUrl,
   parseArgs,
@@ -37,6 +41,13 @@ import {
   validateRelativePath,
   verifyPreflightHashes,
 } from "../../skills/paperecho-update/scripts/update.mjs";
+
+import { resolveApplicationRuntimeContext, resolveRuntimePaths } from '../tools/lib/runtime_config.mjs';
+import { inspectCoreFiles, readActiveCore } from '../tools/lib/active_core.mjs';
+import { bindInitialCore, selectBoundWorkspace } from '../tools/lib/core_binding_service.mjs';
+import { acquireWorkflowLease, releaseRunLease } from '../tools/recovery/operation_ledger.mjs';
+import { acquireCoreAdmission } from '../tools/lib/core_maintenance.mjs';
+import { startBrowserWorkbench } from '../../desktop/browser-workbench/start.mjs';
 
 const OLD_COMMIT = "1".repeat(40);
 const NEW_COMMIT = "2".repeat(40);
@@ -303,5 +314,105 @@ test("a packaged application uses the release result and never uses source deplo
     assert.equal(result.downloadUrl, official);
     assert.equal(result.safeToApply, false);
     assert.equal(result.requiresMigrationReview, true);
+  }
+});
+
+test('updates one bound program and both external workspaces under the shared maintenance boundary', { skip:process.platform !== 'darwin' }, async t => {
+  const pair = await makeNonGitPair(t);
+  const home = await temp(t,'paperecho-updater-home-');
+  const clean = { HOME:home, USERPROFILE:home, LOCALAPPDATA:home, PAPERECHO_SKIP_DOTENV:'1' };
+  for (const root of [pair.live,pair.target]) {
+    await fs.cp(path.resolve('workflow/tools'),path.join(root,'workflow/tools'),{recursive:true});
+    await fs.copyFile('config/paperecho.config.example.json',path.join(root,'config','paperecho.config.example.json')).catch(async error=>{
+      if (error.code !== 'ENOENT') throw error;
+      await fs.mkdir(path.join(root,'config'),{recursive:true});
+      await fs.copyFile('config/paperecho.config.example.json',path.join(root,'config','paperecho.config.example.json'));
+    });
+    await write(root,'package.json',JSON.stringify({name:'paperecho',type:'module',version:root===pair.live?'2.2.0':'2.3.0'}));
+  }
+  // Fixture program and state are local. Git/Release discovery is mocked, but
+  // the deployment transaction writes the live program and verifies its files.
+  await fs.appendFile(path.join(pair.target,'workflow/tools/web/static/app.js'),'\n// VERIFIED_UPDATE_BUILD_B\n');
+  const updaterState = await readUpdaterState(pair.live);
+  for (const relative of await listManagedFiles(pair.live,contract)) updaterState.managedManifest[relative] = await hashFile(path.join(pair.live,relative));
+  await write(pair.live,'.paperecho/update/state.json',JSON.stringify(updaterState));
+  const old = await inspectCoreFiles(pair.live);
+  const target = await inspectCoreFiles(pair.target);
+  const data = await Promise.all([temp(t,'update-workspace-a-'),temp(t,'update-workspace-b-')]);
+  const saved = [JSON.stringify({schemaVersion:6,mode:'local'}),JSON.stringify({schemaVersion:6,mode:'local',local:{input:'../input.json'}})];
+  const envFor = workspace=>({...clean,PAPERECHO_LAYOUT:'installed',PAPERECHO_DATA_ROOT:workspace,
+    PAPERECHO_APPLICATION_ROOT:pair.live,PAPERECHO_RESOURCE_ROOT:pair.live});
+  for (const [i,workspace] of data.entries()) {
+    await write(workspace,'config/paperecho.config.json',saved[i]);
+    await write(workspace,'input.json','[]');
+    await write(workspace,'historical-evidence.json',`{"workspace":${i}}`);
+    const env = envFor(workspace);
+    await bindInitialCore({paths:resolveRuntimePaths({env}),env,loadedRoot:pair.live,expectedBuild:old.build,confirmQuiescent:true});
+  }
+  await selectBoundWorkspace({workspace:data[0],env:clean});
+  const options = {cwd:pair.live,env:clean,platform:'darwin'};
+  const deps = updaterFixture(pair.target,pair.live);
+  const actual = await resolveApplicationRuntimeContext({env:envFor(data[1]),readOnly:true});
+  const lease = await acquireWorkflowLease({runRoot:actual.runRoot,runId:'external-runner',profile:'standard'});
+  try {
+    assert.equal((await inspectActiveRun(pair.live,{env:clean})).reason,'active_workflow_lease');
+    const blocked = await applyUpdate(options,deps);
+    assert.ok(blocked.blockers.includes('active_run'),JSON.stringify(blocked));
+    assert.equal((await inspectCoreFiles(pair.live)).build,old.build);
+  } finally { await releaseRunLease(lease); }
+
+  const prior = await startBrowserWorkbench({env:envFor(data[0]),port:0});
+  let priorBuild;
+  try {
+    priorBuild = prior.identity.coreBuild;
+    assert.ok((await applyUpdate(options,deps)).blockers.includes('active_run'));
+  } finally { await prior.close(); }
+  const rollback = await applyUpdate(options,{...deps,hooks:{validate:()=>{ throw new Error('fixture interrupted activation'); }}});
+  assert.equal(rollback.rollbackVerified,true,JSON.stringify(rollback));
+  assert.equal((await inspectCoreFiles(pair.live)).build,old.build);
+  for (const workspace of data) assert.equal((await readActiveCore(workspace,clean)).build,old.build);
+
+  let raced = false;
+  const report = await applyUpdate(options,{...deps,hooks:{validate:async()=>{
+    const contender = await acquireCoreAdmission(resolveRuntimePaths({env:envFor(data[1])}),'runner');
+    if (contender.acquired) await releaseRunLease(contender);
+    assert.equal(contender.acquired,false);
+    raced = true;
+  }}});
+  assert.equal(report.status,'updated',JSON.stringify(report));
+  assert.equal(raced,true);
+  assert.equal((await inspectCoreFiles(pair.live)).build,target.build);
+  for (const [i,workspace] of data.entries()) {
+    assert.equal((await readActiveCore(workspace,clean)).build,target.build);
+    assert.equal((await readActiveCore(workspace,clean)).revision,2);
+    assert.equal(await fs.readFile(path.join(workspace,'config/paperecho.config.json'),'utf8'),saved[i]);
+    assert.equal(await fs.readFile(path.join(workspace,'historical-evidence.json'),'utf8'),`{"workspace":${i}}`);
+  }
+  // A stopped process may still have imported old modules. It cannot reopen
+  // the workspace until a fresh host loads the deployed build.
+  await assert.rejects(startBrowserWorkbench({env:envFor(data[0]),port:0}), /CORE_PROCESS_RESTART_REQUIRED/);
+  const entry = pathToFileURL(path.resolve('desktop/browser-workbench/start.mjs')).href;
+  const fresh = spawn(process.execPath,['--input-type=module','-e',
+    `import { startBrowserWorkbench } from ${JSON.stringify(entry)};
+    const app = await startBrowserWorkbench({port:0});
+    process.on('message',async()=>{await app.close();process.disconnect()});
+    process.send({url:app.url,core:app.identity.coreBuild});`],
+    {env:{...envFor(data[0]),PATH:process.env.PATH},stdio:['ignore','ignore','pipe','ipc']});
+  const closed = once(fresh,'close');
+  let diagnostics = '';
+  fresh.stderr.on('data',chunk=>{diagnostics+=chunk.toString();});
+  try {
+    const ready = await Promise.race([
+      once(fresh,'message').then(([message])=>message),
+      closed.then(()=>assert.fail(diagnostics)),
+    ]);
+    assert.notEqual(ready.core,priorBuild);
+    assert.match(await fetch(ready.url+'/app.js').then(response=>response.text()),/VERIFIED_UPDATE_BUILD_B/);
+    const stalePage = await fetch(ready.url+'/api/session',{headers:{'X-PaperEcho-Resource-Build':priorBuild}});
+    assert.equal(stalePage.status,409);
+    assert.equal((await stalePage.json()).error,'WORKBENCH_RESOURCE_CHANGED');
+  } finally {
+    if (fresh.connected) fresh.send('close');
+    await closed;
   }
 });

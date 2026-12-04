@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { parseRunnerArgs } from "../tools/runner/args.mjs";
 import { EXIT_CODES } from "../tools/runner/constants.mjs";
-import { buildLauncherInvocation, runFixedModeLauncher } from "../tools/runner/launcher.mjs";
+import { buildLauncherInvocation, installedHeadlessInvocation, runFixedModeLauncher } from "../tools/runner/launcher.mjs";
 import { main as executeRunner, redactText, runProduction } from "../tools/runner/main.mjs";
 // These tests inject the execution boundaries; filesystem logging has its own isolated suite.
 const runnerMain = (argv, dependencies = {}) => executeRunner(argv, { runtimeLog: { write: async () => ({ ok: true }) }, ...dependencies });
@@ -78,6 +78,33 @@ test("three launchers fix their own mode and use an absolute Runner path", () =>
     assert.equal(path.isAbsolute(launcher.RUNNER_PATH), true);
     const invocation = buildLauncherInvocation({ mode: launcher.MODE, runnerPath: launcher.RUNNER_PATH, argv: ["--check"] });
     assert.deepEqual(invocation.args.slice(1, 4), ["--mode", launcher.MODE, "--fixed-mode"]);
+  }
+});
+
+test("native fixed-mode launchers reuse installed Headless and retain the IPC and mode contract", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(),"paperecho-installed-launcher-"));
+  t.after(() => fs.rm(root,{recursive:true,force:true}));
+  for (const [platform, executable, resources] of [
+    ['darwin','Contents/MacOS/PaperEcho','Contents/Resources/core'],
+    ['win32','PaperEcho.exe','resources/core'],
+  ]) {
+    const applicationRoot = platform === 'darwin' ? path.join(root,'Contents') : root;
+    const resourceRoot = path.join(root,resources);
+    const binary = path.join(root,executable);
+    const entry = path.join(resourceRoot,'desktop/electron/headless.mjs');
+    for (const file of [binary,entry]) {
+      await fs.mkdir(path.dirname(file),{recursive:true});
+      await fs.writeFile(file,'fixture');
+    }
+    for (const launcher of [desktopLauncher,webLauncher,localLauncher]) {
+      const fixed = buildLauncherInvocation({mode:launcher.MODE,runnerPath:launcher.RUNNER_PATH,argv:['--check'],env:{NODE_OPTIONS:'ignored'}});
+      const native = await installedHeadlessInvocation(fixed,{applicationRoot,resourceRoot},platform);
+      assert.equal(native.command,binary);
+      assert.deepEqual(native.args,[entry,'--mode',launcher.MODE,'--fixed-mode','--check']);
+      assert.equal(native.options.env.ELECTRON_RUN_AS_NODE,'1');
+      assert.equal(native.options.env.NODE_OPTIONS,undefined);
+      assert.ok(native.options.stdio.includes('ipc'));
+    }
   }
 });
 

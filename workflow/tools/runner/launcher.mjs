@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
+import fs from "node:fs/promises";
 
 import { EXIT_CODES, MODES } from "./constants.mjs";
 
@@ -15,6 +16,24 @@ export function buildLauncherInvocation({ mode, runnerPath, argv = process.argv.
     options: { shell: false, stdio: ["inherit", "inherit", "inherit", "ipc"], windowsHide: true, ...(env ? { env } : {}) },
   };
 }
+export async function installedHeadlessInvocation(invocation, binding, platform = process.platform) {
+  const { applicationRoot, resourceRoot } = binding;
+  const resources = path.join(applicationRoot, platform === 'darwin' ? 'Resources' : 'resources', 'core');
+  if (!['darwin','win32'].includes(platform) || resources !== resourceRoot) throw new Error('HEADLESS_INSTALL_LAYOUT_UNAVAILABLE');
+  const command = path.join(applicationRoot, platform === 'darwin' ? 'MacOS/PaperEcho' : 'PaperEcho.exe');
+  const entry = path.join(resourceRoot,'desktop/electron/headless.mjs');
+  for (const file of [command,entry]) {
+    if (!(await fs.lstat(file)).isFile() || await fs.realpath(file) !== file) throw new Error('HEADLESS_INSTALL_ENTRY_UNVERIFIED');
+  }
+  // Use the installed runtime's own Headless module with the existing IPC
+  // contract so Ctrl+C is delivered to the owned Runner, including from Skills.
+  const env = { ...invocation.options.env, ELECTRON_RUN_AS_NODE:'1' };
+  delete env.NODE_OPTIONS;
+  delete env.NODE_PATH;
+  return { command, args:[entry,...invocation.args.slice(1)],
+    options:{ ...invocation.options, env } };
+}
+
 export async function runFixedModeLauncher(options = {}, dependencies = {}) {
   let env = options.env || process.env;
   const explicitTarget = options.argv?.some(arg => /^--(?:config|output-root)(?:=|$)/.test(arg));
@@ -24,6 +43,7 @@ export async function runFixedModeLauncher(options = {}, dependencies = {}) {
     env = await resolveFormalStartupEnvironment({ applicationRoot: env.PAPERECHO_APPLICATION_ROOT, env });
   }
   let { runnerPath } = options;
+  let nativeBinding;
   if (env.PAPERECHO_LAYOUT === 'installed' && runnerPath) {
     const localRoot = path.resolve(path.dirname(runnerPath), '../../..');
     const { resolveRuntimePaths } = await import('../lib/runtime_config.mjs');
@@ -31,10 +51,12 @@ export async function runFixedModeLauncher(options = {}, dependencies = {}) {
     const active = await activeCoreEnvironment(resolveRuntimePaths({ applicationRoot:localRoot, env }), env);
     if (active.binding) {
       runnerPath = path.join(active.binding.resourceRoot, 'workflow/tools/runner/main.mjs');
+      if (active.binding.kind === 'installed' && !process.versions.electron) nativeBinding = active.binding;
       env = active.env;
     }
   }
-  const invocation = buildLauncherInvocation({ ...options, runnerPath, env });
+  const fixed = buildLauncherInvocation({ ...options, runnerPath, env });
+  const invocation = nativeBinding ? await installedHeadlessInvocation(fixed,nativeBinding) : fixed;
   const spawnImpl = dependencies.spawnImpl || spawn;
   return new Promise((resolve, reject) => {
     const child = spawnImpl(invocation.command, invocation.args, invocation.options);

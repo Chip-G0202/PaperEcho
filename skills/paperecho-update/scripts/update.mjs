@@ -176,10 +176,10 @@ async function packagedCandidate(root) {
   } catch { return null; }
 }
 
-async function checkPublishedRelease({ version, fetchImpl } = {}) {
+async function checkPublishedRelease({ version, fetchImpl, resourceRoot } = {}) {
   // Load the same trusted source implementation as the application UI. A
   // standalone Skill can point the user to the application's update page.
-  const module = new URL("../../../workflow/tools/web/update_check.mjs", import.meta.url);
+  const module = resourceRoot ? pathToFileURL(path.join(resourceRoot,"workflow/tools/web/update_check.mjs")) : new URL("../../../workflow/tools/web/update_check.mjs", import.meta.url);
   if (!existsSync(fileURLToPath(module))) throw Object.assign(new Error("RELEASE_CHECKER_NOT_INSTALLED"), { code: "use_application_update_checker" });
   const { createUpdateChecker } = await import(module.href);
   return createUpdateChecker({ current: { version, platform: process.platform, arch: process.arch }, fetchImpl })();
@@ -370,12 +370,30 @@ async function boundedNamedFiles(root, names, maxDepth = 6, limit = 5000) {
   return found;
 }
 
-export async function inspectActiveRun(root, { now = Date.now() } = {}) {
+async function updateAdmission() {
+  const file = new URL('../../../workflow/tools/lib/source_update_admission.mjs', import.meta.url);
+  if (!existsSync(fileURLToPath(file))) return null; // Legacy standalone Skill.
+  return import(file.href);
+}
+
+export async function inspectActiveRun(root, { now = Date.now(), env = process.env, platform = process.platform } = {}) {
+  const owners = ['darwin','win32'].includes(platform) ? await updateAdmission() : null;
+  let bound = 0;
+  if (owners) {
+    const state = await owners.inspectSourceUpdateAdmission(root,env);
+    if (state.active) return { ...state, marker:null };
+    bound = state.bound;
+  } else if (env.PAPERECHO_LAYOUT === 'installed' && ['darwin','win32'].includes(platform)) {
+    return { active:true, reason:'active_core_admission_unavailable', marker:null, bound };
+  }
   const roots = [path.join(root, ".paperecho"), path.join(root, "review_results")].filter(existsSync);
   const markers = [];
-  for (const scanRoot of roots) markers.push(...await boundedNamedFiles(scanRoot, new Set(["run.lock", "resume.lease.json", "current_run.json"])));
+  for (const scanRoot of roots) markers.push(...await boundedNamedFiles(scanRoot, new Set(["run.lock", "resume.lease.json", "current_run.json", ".workflow.lease.json"])));
   for (const marker of markers) {
     const name = path.basename(marker);
+    if (name === ".workflow.lease.json") {
+      return { active:true, reason:"active_workflow_lease", marker:slash(path.relative(root, marker)), bound };
+    }
     if (name === "run.lock") return { active: true, reason: "active_run_lock", marker: slash(path.relative(root, marker)) };
     try {
       const value = JSON.parse(await fs.readFile(marker, "utf8"));
@@ -383,7 +401,7 @@ export async function inspectActiveRun(root, { now = Date.now() } = {}) {
       if (name === "current_run.json" && ["running", "started", "resuming"].includes(String(value.status).toLowerCase())) return { active: true, reason: "active_current_run", marker: slash(path.relative(root, marker)) };
     } catch { return { active: true, reason: "unreadable_run_marker", marker: slash(path.relative(root, marker)) }; }
   }
-  return { active: false, reason: null, marker: null };
+  return { active: false, reason: null, marker: null, bound };
 }
 
 export async function acquireUpdateLock(root, { now = new Date(), ttlMs = UPDATE_LOCK_TTL_MS, ownerId = randomUUID() } = {}) {
@@ -642,13 +660,29 @@ export async function preflight(options = {}, deps = {}) {
   let plan = { changes: [], conflicts: [], preflightHashes: {}, addCount: 0, modifyCount: 0, deleteCount: 0 };
   let activeRun = { active: false };
   let compatibility = { compatible: false };
-  try { install = await detectInstallations({ installDir: options.installDir, cwd: options.cwd, platform: options.platform, env: options.env, home: options.home, runner }); }
-  catch (error) { blockers.push(error.code || "install_detection_failed"); return { status: "blocked", safeToApply: false, blockers, error: cleanError(error), candidates: error.candidates || [] }; }
+  try {
+    const platform = options.platform || process.platform;
+    const owners = ['darwin','win32'].includes(platform) ? await updateAdmission() : null;
+    const invocation = options.env || process.env;
+    const selected = await owners?.selectedUpdateCore(path.resolve(options.installDir || options.cwd || process.cwd()),invocation);
+    if (selected && options.installDir && path.resolve(options.installDir) !== selected.binding.applicationRoot
+      && path.resolve(options.installDir) !== selected.binding.resourceRoot) throw Object.assign(new Error('WRONG_ACTIVE_CORE'),{code:'wrong_active_core'});
+    if (selected?.binding.kind === 'installed') {
+      if (!selected.version) throw Object.assign(new Error('PACKAGED_VERSION_UNVERIFIED'),{code:'current_version_unverified'});
+      install = { kind:'packaged', version:selected.version, path:selected.binding.applicationRoot, resourceRoot:selected.binding.resourceRoot };
+    } else {
+      install = await detectInstallations({ installDir:selected?.binding.resourceRoot || options.installDir, cwd:options.cwd,
+        platform, env:invocation, home:options.home, runner });
+    }
+  } catch (error) {
+    blockers.push(error.code || "install_detection_failed");
+    return { status:"blocked", safeToApply:false, blockers, error:cleanError(error), candidates:error.candidates || [] };
+  }
   const checkRelease = deps.checkRelease || checkPublishedRelease;
   if (install.kind === "packaged") {
     let release;
     let blocker;
-    try { release = await checkRelease({ version: install.version }); }
+    try { release = await checkRelease({ version: install.version, resourceRoot:install.resourceRoot }); }
     catch (error) { blocker = error.code || "remote_unavailable"; }
     return { status: "packaged", deploymentKind: "packaged", currentVersion: install.version,
       updateAvailable: release?.status === "available", releaseStatus: release?.status || "unavailable",
@@ -693,8 +727,11 @@ export async function preflight(options = {}, deps = {}) {
       staged.lockfileChanged = lockfileChanged;
     } catch (error) { blockers.push(error.code || "staging_validation_failed"); }
   }
-  activeRun = await inspectActiveRun(install.path);
+  const targetEnv = { env:options.env || process.env, platform:options.platform || process.platform };
+  try { activeRun = await inspectActiveRun(install.path, targetEnv); }
+  catch (error) { blockers.push(error.code === 'wrong_active_core' ? error.code : 'active_core_admission_unavailable'); }
   if (activeRun.active) blockers.push("active_run");
+
   const comparableVersion = Boolean(target && current?.currentVersion);
   const versionComparison = comparableVersion ? compareVersions(parseStableTag(current.currentVersion), target.version) : null;
   const updateAvailable = versionComparison != null && versionComparison < 0;
@@ -708,20 +745,43 @@ function publicReport(report) { const { _internal, ...safe } = report; return sa
 export async function applyUpdate(options = {}, deps = {}) {
   const report = await preflight(options, deps);
   if (!report.safeToApply) { if (report._internal?.staged?.staging) await fs.rm(report._internal.staged.staging, { recursive: true, force: true }); return publicReport(report); }
+  const { install, staged } = report._internal;
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const owners = ['darwin','win32'].includes(platform) ? await updateAdmission() : null;
+  try {
+    if (!owners && ['darwin','win32'].includes(platform)) throw new Error('active_core_admission_unavailable');
+    // Check once more before entering the continuously held update boundary.
+    if ((await inspectActiveRun(install.path,{env,platform})).active) throw new Error('active_run');
+    const apply = receipt => applyPreparedUpdate(report, options, deps, { receipt });
+    return owners ? await owners.withSourceUpdateAdmission(install.path,env,apply) : await apply();
+  } catch (error) {
+    return { status:'blocked', safeToApply:false, liveModificationStarted:false, rollbackAttempted:false,
+      rollbackVerified:false, blockers:[error.code || error.message || 'active_core_admission_unavailable'] };
+  } finally {
+    if (staged?.staging) await fs.rm(staged.staging, { recursive:true, force:true });
+  }
+}
+
+async function applyPreparedUpdate(report, options, deps, { receipt }) {
   const { install, target, staged, current, plan } = report._internal;
   let lock;
   let transaction;
   let beforePersistent;
+  let previousUpdaterState;
+  let updaterStateCommitted = false;
   try {
     lock = await acquireUpdateLock(install.path, deps.lockOptions);
     if (!lock.acquired) return { status: "blocked", safeToApply: false, failedStage: "update_lock", liveModificationStarted: false, rollbackAttempted: false, rollbackVerified: false, blockers: [lock.reason] };
-    if ((await inspectActiveRun(install.path)).active) throw Object.assign(new Error("ACTIVE_RUN_AFTER_PREFLIGHT"), { stage: "toctou", code: "active_run" });
+    if ((await inspectActiveRun(install.path,{platform:'legacy'})).active) throw Object.assign(new Error("ACTIVE_RUN_AFTER_PREFLIGHT"), { stage: "toctou", code: "active_run" });
     const currentAgain = await inspectCurrentVersion(install.path, { runner: deps.runner || runCommand });
     if (currentAgain.currentCommit !== current.currentCommit || currentAgain.currentVersion !== current.currentVersion) throw Object.assign(new Error("CURRENT_VERSION_CHANGED_AFTER_PREFLIGHT"), { stage: "toctou", code: "current_version_toctou" });
     if (!await verifyPreflightHashes(install.path, plan.preflightHashes)) throw Object.assign(new Error("MANAGED_CHANGED_AFTER_PREFLIGHT"), { stage: "toctou", code: "managed_toctou" });
     const latestAgain = await resolveLatestRemote({ runner: deps.runner || runCommand });
     if (latestAgain.tag !== target.tag || latestAgain.commit !== target.commit) throw Object.assign(new Error("TARGET_CHANGED_AFTER_PREFLIGHT"), { stage: "toctou", code: "target_toctou" });
     beforePersistent = await persistentIntegrity(install.path, staged.contract);
+    previousUpdaterState = await readUpdaterState(install.path);
+    await receipt?.prepare(staged.staging);
     transaction = current.gitInstall
       ? await transactionalGitDeploy({ liveRoot: install.path, targetRoot: staged.staging, target, plan, contract: staged.contract, runner: deps.runner || runCommand, hooks: deps.hooks || {} })
       : await transactionalFileDeploy({ liveRoot: install.path, targetRoot: staged.staging, plan, hooks: deps.hooks || {} });
@@ -739,8 +799,11 @@ export async function applyUpdate(options = {}, deps = {}) {
     const now = new Date().toISOString();
     const managedManifest = {};
     for (const relative of await listManagedFiles(install.path, staged.contract)) managedManifest[relative] = await hashFile(path.join(install.path, ...relative.split("/")));
+    await receipt?.publish();
     await writeUpdaterState(install.path, { schemaVersion: 1, sourceRepo: OFFICIAL_REPO, installPath: install.path, installedTag: target.tag, installedCommit: target.commit, deployedAt: now, previousTag: current.currentVersion, previousCommit: current.currentCommit, managedManifestVersion: 1, managedManifest, lastSuccessfulUpdate: now, rollbackSnapshot: { path: slash(path.relative(install.path, transaction.snapshotRoot)), createdAt: transaction.manifest.createdAt } });
-    await pruneSnapshots(install.path, 2);
+    updaterStateCommitted = true;
+    await receipt?.finish();
+    await pruneSnapshots(install.path, 2).catch(() => {});
     return { status: "updated", oldTag: current.currentVersion, oldCommit: current.currentCommit, newTag: target.tag, newCommit: target.commit, installPath: install.path, managedAdded: plan.addCount, managedModified: plan.modifyCount, managedDeleted: plan.deleteCount, persistentVerified: true, dependenciesChanged: staged.lockfileChanged, validationPassed: true, rollbackSnapshot: slash(path.relative(install.path, transaction.snapshotRoot)), liveModificationStarted: true, rollbackAttempted: false, rollbackVerified: false };
   } catch (error) {
     let rollbackVerified = error.transaction?.rollbackVerified ?? false;
@@ -764,10 +827,19 @@ export async function applyUpdate(options = {}, deps = {}) {
         catch { rollbackVerified = false; }
       }
     }
-    return { status: "failed", failedStage: error.stage || "apply", liveModificationStarted: Boolean(transaction?.liveModificationStarted || error.transaction?.liveModificationStarted), rollbackAttempted, rollbackVerified, blockers: [error.code || cleanError(error)] };
+    if (rollbackVerified && updaterStateCommitted) {
+      try {
+        if (previousUpdaterState) await writeUpdaterState(install.path,previousUpdaterState);
+        else await fs.unlink(path.join(install.path,...UPDATE_STATE_REL.split("/")));
+      } catch { rollbackVerified = false; }
+    }
+    let associationVerified = true;
+    if (rollbackVerified || !transaction?.liveModificationStarted && !error.transaction?.liveModificationStarted) {
+      try { await receipt?.restore(); } catch { associationVerified = false; rollbackVerified = false; }
+    }
+    return { status: "failed", failedStage: error.stage || "apply", liveModificationStarted: Boolean(transaction?.liveModificationStarted || error.transaction?.liveModificationStarted), rollbackAttempted, rollbackVerified, blockers: [error.code || cleanError(error), ...(!associationVerified ? ["active_core_recovery_required"] : [])] };
   } finally {
     if (lock?.acquired) await releaseUpdateLock(lock);
-    if (staged?.staging) await fs.rm(staged.staging, { recursive: true, force: true });
   }
 }
 

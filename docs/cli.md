@@ -39,3 +39,9 @@
 
 
 正常运行使用 Schema 6 配置。需要迁移时，参照[升级验收](upgrade-acceptance.md)。一次性 Local 文献导入仍可使用 `run --mode local --input <file-or-dir> --output-root <path>` 和内置默认值。旧 `--feedback` 与 `local.feedback` 仅作为历史迁移输入识别，日常人工评级在工作台完成。
+
+## Agent Skills 与活动核心
+
+已确认的活动核心优先于其他源码副本。源码模式使用选定核心的统一 CLI。仅安装桌面应用时，可以通过应用的 `--headless` 入口运行相同的 `check`、`run` 和 `resume` 子命令，仍须使用对应 Skill 的固定模式。共享启动器在已绑定的安装布局中使用内置 Headless 和运行时，Agent 目录无需复制核心。
+
+更新 Skill 从包含统一维护模块的源码入口检查并应用源码更新。单独复制的 Skill 可定位安装版并引导用户使用应用内更新检查。源码更新要求暂停不受当前维护租约保护的旧版程序和自定义调度。检测到不兼容的持久化契约时，按升级文档先验证数据迁移。

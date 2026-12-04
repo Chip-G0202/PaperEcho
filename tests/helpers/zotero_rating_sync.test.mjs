@@ -71,6 +71,16 @@ test('a superseded core leaves durable Zotero intents pending without external c
   assert.equal(f.calls.length,0);
 });
 
+test('closing the owning workbench prevents deferred Zotero writes', async t => {
+  const f = await fixture(t);
+  await f.submit('A');
+  f.sync.request();
+  f.sync.stop();
+  await f.drain();
+  assert.equal(f.calls.length,0);
+  assert.equal((await f.latest()).zotero_sync.status,'pending');
+});
+
 test('Zotero status receipts share one feedback snapshot and never expose bindings', async t => {
   const f = await fixture(t);
   const first = await f.submit('A');

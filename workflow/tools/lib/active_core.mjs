@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readBoundedBytes } from './atomic_json.mjs';
 import { secureCredentialFile } from './credential_file_security.mjs';
+import { coreProgramPath } from './core_maintenance.mjs';
 import { startupLocationFile } from './startup_location.mjs';
 
 const error = code => Object.assign(new Error(code), { code });
@@ -29,7 +30,8 @@ const stateOwners = new Set([
   'workflow/tools/stage1/rating_feedback_learning.mjs',
   'workflow/tools/stage1/source_state.mjs',
 ]);
-const optionalResources = ['package-lock.json', 'build-identity.json', 'config/prompt-title-translation.md', 'config/prompt-preference-learning.md'];
+const optionalResources = ['package-lock.json', 'build-identity.json', 'config/prompt-title-translation.md', 'config/prompt-preference-learning.md',
+  'desktop/electron/headless.mjs', 'desktop/electron/runtime.mjs'];
 const within = (root, file) => {
   const relative = path.relative(root, file);
   return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep));
@@ -98,6 +100,10 @@ export async function readActiveCore(workspace, env, { verifyFiles = true, allow
     || typeof record.applicationRoot !== 'string' || typeof record.resourceRoot !== 'string'
     || !hex.test(record.build || '') || !['installed', 'source'].includes(record.kind)
     || record.dataSchema !== schema || record.protocol !== protocol || !hex.test(record.dataContract || '')) throw error('CORE_BINDING_INVALID');
+  const program = coreProgramPath(record.resourceRoot,env);
+  if (!allowTransition && await readBoundedBytes(path.dirname(program), coreTransitionPath(program), { maxBytes:32768 })) {
+    throw error('CORE_RECOVERY_REQUIRED');
+  }
   const data = await safeDirectory(workspace);
   if (record.workspaceIdentity !== `${data.dev}:${data.ino}`) throw error('CORE_WORKSPACE_REPLACED');
   if (within(workspace, record.applicationRoot) || within(record.applicationRoot, workspace)
@@ -118,8 +124,32 @@ export async function activeCoreEnvironment(paths, env) {
     PAPERECHO_APPLICATION_ROOT: binding.applicationRoot, PAPERECHO_RESOURCE_ROOT: binding.resourceRoot } } : { env, binding:null };
 }
 
-export async function assertActiveCore(paths, env, loadedRoot) {
+export async function assertActiveCore(paths, env, loadedRoot, loadedBuild) {
   if (paths.layout !== 'installed' || !['darwin', 'win32'].includes(process.platform)) return;
   const binding = await readActiveCore(paths.userDataRoot, env);
   if (binding && binding.resourceRoot !== path.resolve(loadedRoot)) throw error('CORE_ENTRY_MISMATCH');
+  if (binding && loadedBuild && loadedBuild !== binding.build) throw error('CORE_PROCESS_RESTART_REQUIRED');
+}
+
+export async function activeCoreBindings(resourceRoot, env) {
+  if (!['darwin','win32'].includes(process.platform)) return [];
+  const directory = path.dirname(activeCoreRecordPath(resourceRoot, env));
+  const files = await fs.readdir(directory).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  if (files.length > 500) throw error('CORE_INSPECTION_LIMIT');
+  const bindings = [];
+  for (const name of files.sort()) {
+    if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+    const file = path.join(directory,name);
+    const bytes = await readBoundedBytes(directory,file,{maxBytes:8192});
+    if (!bytes) continue;
+    await secureCredentialFile(file,{checkOnly:true});
+    const record = JSON.parse(bytes.toString('utf8'));
+    if (record.resourceRoot !== resourceRoot) continue;
+    if (typeof record.workspace !== 'string' || activeCoreRecordPath(record.workspace,env) !== file) throw error('CORE_BINDING_INVALID');
+    bindings.push(await readActiveCore(record.workspace,env));
+  }
+  return bindings;
 }

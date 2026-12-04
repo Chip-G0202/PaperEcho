@@ -13,7 +13,7 @@ import { createControlServices } from '../lib/control_application_services.mjs';
 import { loadDotEnv } from '../lib/env_file_bootstrap.mjs';
 import { copyEnvironment } from '../lib/credential_registry.mjs';
 import { resolveApplicationRuntimeContext, assertRuntimeDataPath, workbenchLeaseRoot } from '../lib/runtime_config.mjs';
-import { assertActiveCore } from '../lib/active_core.mjs';
+import { assertActiveCore, inspectCoreFiles } from '../lib/active_core.mjs';
 import { readBoundedJson } from '../lib/atomic_json.mjs';
 import { acquireWorkflowLease, inspectWorkflowLease, releaseRunLease } from '../recovery/operation_ledger.mjs';
 import { assertRestoreWritable, restoreIdentity, inspectRestoreTransaction, restoreTransactionRoot } from '../recovery/restore_transaction_status.mjs';
@@ -45,6 +45,7 @@ const assets = new Map([['/ai-capabilities.js', ['../lib/ai_capabilities.cjs', '
 let buildSnapshot;
 export const CONTROL_CENTER_BRIDGE_PROTOCOL = 1;
 async function snapshotWorkbench() {
+  const loaded = await inspectCoreFiles(CONTROL_CENTER_ROOT);
   const files = new Map(await Promise.all([...assets].map(async ([route, [name, type]]) => [
     route, [await fs.readFile(path.resolve(here, name.startsWith('../') ? name : 'static/' + name)), type],
   ])));
@@ -71,7 +72,8 @@ async function snapshotWorkbench() {
   const identity = Object.freeze({ coreBuild, apiBuild, assetBuild, bridgeProtocol: CONTROL_CENTER_BRIDGE_PROTOCOL });
   const [app, type] = files.get('/app.js');
   files.set('/app.js', [Buffer.concat([Buffer.from(`const paperechoAssetBuild = "${coreBuild}";\n`), app]), type]);
-  return { identity, files, current };
+  if ((await inspectCoreFiles(CONTROL_CENTER_ROOT)).build !== loaded.build) throw new Error('CORE_PROCESS_RESTART_REQUIRED');
+  return { identity, files, current, loadedBuild:loaded.build };
 }
 function workbenchSnapshot() { return buildSnapshot ||= snapshotWorkbench(); }
 export async function controlCenterBuild() { return (await workbenchSnapshot()).identity; }
@@ -325,6 +327,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
   let lease;
   let release = Promise.resolve();
   server.once('close', () => {
+    if (lease?.acquired) services.zoteroSync?.stop?.();
     if (lease?.acquired) release = releaseRunLease(lease).catch(() => { /* Stale leases are recovered by the next owner. */ });
   });
   const close = async () => {
@@ -343,7 +346,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
     lease = await acquireWorkflowLease({ runRoot, runId: 'http-workbench',
       profile: `workbench:${address}:${activePort}`, ownerId: identity.generation, ttlMs: 3000 });
     if (!lease.acquired || await readWorkbenchOwner(other)) throw new Error('WORKBENCH_ALREADY_RUNNING');
-    if (context) await assertActiveCore(context, env, CONTROL_CENTER_ROOT);
+    if (context) await assertActiveCore(context, env, CONTROL_CENTER_ROOT, snapshot.loadedBuild);
     if (inspectRestoreTransaction(dataRoot).blocking !== recovering) throw new Error('RESTORE_RECOVERY_REQUIRED');
     await services.automation?.reconcile();
     services.zoteroSync?.request();

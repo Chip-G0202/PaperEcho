@@ -184,19 +184,21 @@ export class ZoteroRatingSync {
     return this.batchStatus();
   }
 
+  stop() { this.stopped = true; }
+
   wake() {
-    if (this.active || this.queued) return;
+    if (this.stopped || this.active || this.queued) return;
     this.queued = true;
     this.defer(async () => {
       this.queued = false;
-      if (this.active) return;
+      if (this.stopped || this.active) return;
       this.active = true;
       let more = false;
       try {
         if (!(await this.current()).some(row => runnable.has(row.zotero_sync?.status))) return;
         await withZoteroRatingMutation(this.reviewRoot, async () => {
           await this.authorize?.();
-          for (let round = 0; round < 8; round++) {
+          for (let round = 0; !this.stopped && round < 8; round++) {
             const entry = (await this.current()).find(row => runnable.has(row.zotero_sync?.status));
             if (!entry || await this.recoveryBlocked?.()) return;
             if (!await this.update(entry, { status:'syncing' })) continue;
@@ -230,6 +232,7 @@ export class ZoteroRatingSync {
   }
 
   request() {
+    if (this.stopped) return;
     if (this.active) this.requested = true;
     this.wake();
   }

@@ -4,7 +4,7 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { acquireCoreAdmission } from './core_maintenance.mjs';
+import { acquireCoreAdmission, withCoreProgramLock, coreTransactionLockOptions } from './core_maintenance.mjs';
 import { withAtomicJsonLock, writeAtomicJson, readBoundedBytes, readBoundedJson } from './atomic_json.mjs';
 import { secureCredentialFile } from './credential_file_security.mjs';
 import { resolveApplicationRuntimeContext, workbenchLeaseRoot, assertRuntimeDataPath } from './runtime_config.mjs';
@@ -15,19 +15,6 @@ import { activeCoreRecordPath, coreTransitionPath, inspectCoreFiles, readActiveC
 
 const fail = code => Object.assign(new Error(code), { code });
 const execute = promisify(execFile);
-const bindingLock = {
-  metadata:{ hostname:os.hostname() },
-  async canBreakStaleLock(file) {
-    try {
-      const bytes = await readBoundedBytes(path.dirname(file), file, { maxBytes:1024 });
-      const owner = JSON.parse(bytes.toString('utf8'));
-      if (owner.hostname !== os.hostname() || !Number.isSafeInteger(owner.pid) || owner.pid <= 1) return false;
-      try { process.kill(owner.pid, 0); } catch (error) { return error.code === 'ESRCH'; }
-    } catch { return false; }
-    return false;
-  },
-};
-
 // The probe gets a fresh local workspace, no provider configuration, and no
 // write permission outside its own directory. No candidate business run is started.
 async function probeCandidate(paths, env) {
@@ -124,7 +111,7 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
   if (context.configPath !== paths.configPath) throw fail('CORE_WORKSPACE_CONFIG_REQUIRED');
   const record = activeCoreRecordPath(workspace, env);
   assertRuntimeDataPath({ layout:'installed', userDataRoot:path.dirname(record) }, record);
-  return withAtomicJsonLock(record, async () => {
+  return withCoreProgramLock(resourceRoot, env, () => withAtomicJsonLock(record, async () => {
     if (inspectRestoreTransaction(workspace).blocking || await identity() !== workspaceIdentity) throw fail('CORE_WORKSPACE_UNAVAILABLE');
     const leases = [];
     try {
@@ -198,7 +185,7 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
     } finally {
       for (const lease of leases.reverse()) await releaseRunLease(lease);
     }
-  }, bindingLock);
+  }, coreTransactionLockOptions));
 }
 
 // Selecting an existing, approved workspace is separate from adding a binding.
