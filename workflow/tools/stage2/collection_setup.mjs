@@ -78,20 +78,33 @@ export async function buildCollectionGuard(rootKey, { mcpToolCall, forceRefresh 
 
   const top = await readCollections({ mcpToolCall, callId: 3, forceRefresh });
   const collections = Array.isArray(top) ? [...top] : [];
+  let discovered = [];
   if (rootKey && _cachedCollectionsSource !== "cli") {
     try {
       // Use getAllCollections for API backend to avoid N recursive API calls
       const adapter = mcpToolCall?.adapter?.backend || mcpToolCall?.adapter;
       if (adapter && typeof adapter.getAllCollections === "function") {
         const allCols = await adapter.getAllCollections();
-        if (Array.isArray(allCols)) collections.push(...allCols);
+        if (Array.isArray(allCols)) discovered = allCols;
       } else {
         const descendants = await readSubcollections(rootKey, { mcpToolCall, recursive: true, id: 4, stage: "stage2_collection_guard_tree" });
-        if (Array.isArray(descendants)) collections.push(...descendants);
+        if (Array.isArray(descendants)) discovered = descendants;
       }
     } catch {
       // Guard still fails closed if required collections cannot be resolved.
     }
+  }
+
+  const known = new Map(collections.filter(collection => collection?.key).map(collection => [collection.key, collection]));
+  for (const entry of discovered) {
+    const previous = entry?.key && known.get(entry.key);
+    if (previous) {
+      const parent = collection => collection.parentCollection || collection.parent || false;
+      if (previous.name !== entry.name || parent(previous) !== parent(entry)) throw new Error('COLLECTION_IDENTITY_CONFLICT');
+      continue;
+    }
+    if (entry?.key) known.set(entry.key, entry);
+    collections.push(entry);
   }
 
   const guard = buildZoteroCollectionGuard(collections);

@@ -357,3 +357,28 @@ test("writeback collection preparation reports contract setup partial failure", 
     /ensure_writeback_collections_failed:create_failed/,
   );
 });
+
+test("Web collections repeated by key retain their identity without hiding distinct name conflicts", async () => {
+  const pool = { key: "POOL", name: "文献池", parentCollection: false };
+  const worthy = { key: "WORTHY", name: "值得精读", parentCollection: false };
+  let all = [pool, worthy, { key: "CHILD", name: "26.07", parentCollection: pool.key }];
+  const mcpToolCall = async name => {
+    assert.equal(name, "get_collections");
+    return result([pool, worthy]);
+  };
+  mcpToolCall.backendType = "web_api";
+  mcpToolCall.adapter = { getAllCollections: async () => all };
+
+  invalidateCollectionGuardCache();
+  await buildCollectionGuard(pool.key, { mcpToolCall });
+  assert.equal((await ensureTopCollectionByName(worthy.name, { mcpToolCall })).key, worthy.key);
+
+  invalidateCollectionGuardCache();
+  all = [...all, { ...worthy, key: "OTHER" }];
+  await buildCollectionGuard(pool.key, { mcpToolCall });
+  await assert.rejects(ensureTopCollectionByName(worthy.name, { mcpToolCall }), /TOP_COLLECTION_AMBIGUOUS/);
+
+  invalidateCollectionGuardCache();
+  all = [pool, { ...worthy, parentCollection: pool.key }];
+  await assert.rejects(buildCollectionGuard(pool.key, { mcpToolCall }), /COLLECTION_IDENTITY_CONFLICT/);
+});
