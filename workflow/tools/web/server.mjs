@@ -17,6 +17,7 @@ import { copyEnvironment } from '../lib/credential_registry.mjs';
 import { resolveApplicationRuntimeContext, assertRuntimeDataPath, workbenchLeaseRoot } from '../lib/runtime_config.mjs';
 import { assertActiveCore, inspectCoreFiles } from '../lib/active_core.mjs';
 import { createEmbedOwner } from './workbench_embed.mjs';
+import { createWorkbenchPairing, WORKBENCH_PAIR_ROUTE } from './workbench_pairing.mjs';
 import { workbenchReadIdentity } from './read_identity.mjs';
 import { readBoundedJson } from '../lib/atomic_json.mjs';
 import { acquireWorkflowLease, inspectWorkflowLease, releaseRunLease } from '../recovery/operation_ledger.mjs';
@@ -122,7 +123,7 @@ async function body(req) {
     return value;
   } catch { throw new Error('BODY_INVALID'); }
 }
-export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CONTROL_CENTER_HOST, port = CONTROL_CENTER_PORT, services, env = process.env, argv = [], context, sourceFetchImpl = globalThis.fetch, updateFetchImpl = globalThis.fetch, allowShutdown = true, embedParents = [] } = {}) {
+export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CONTROL_CENTER_HOST, port = CONTROL_CENTER_PORT, services, env = process.env, argv = [], context, sourceFetchImpl = globalThis.fetch, updateFetchImpl = globalThis.fetch, allowShutdown = true, embedParents = [], pairOrigin } = {}) {
   if (!['127.0.0.1', '::1'].includes(host)) throw new Error('LOOPBACK_BIND_REQUIRED');
   if (!services) {
     context ||= (await resolveControlCenterStartup({ root, env, argv })).context;
@@ -143,7 +144,8 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
   const startupIdentity = await fs.lstat(dataRoot).then(restoreIdentity, error => { if (error.code === 'ENOENT') return null; throw error; });
   const session = randomBytes(32).toString('hex');
   const readSession = randomBytes(32).toString('hex');
-  const embed = createEmbedOwner(embedParents);
+  const embed = createEmbedOwner(pairOrigin ? [...embedParents,pairOrigin] : embedParents);
+  const pairing = pairOrigin && createWorkbenchPairing({ origin:pairOrigin,generation:identity.generation,embed });
   const token = randomBytes(32).toString('hex');
   const requests = new Set();
   let draining = false;
@@ -174,6 +176,20 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       const actualPort = server.address().port;
       const allowedHosts = new Set([`127.0.0.1:${actualPort}`, `localhost:${actualPort}`, `[::1]:${actualPort}`]);
       if (!allowedHosts.has(req.headers.host)) return send(403, { error: 'HOST_REJECTED' });
+      if (req.url === WORKBENCH_PAIR_ROUTE) {
+        if (!pairing || !ready || draining || host !== CONTROL_CENTER_HOST
+          || req.method !== 'POST' || req.headers.origin !== undefined
+          || req.headers['x-paperecho-owner-bridge'] !== '1'
+          || inspectRestoreTransaction(dataRoot).blocking) return send(403,{error:'WORKBENCH_PAIR_REJECTED'});
+        const request = await body(req);
+        if (context) await assertActiveCore(context, env, CONTROL_CENTER_ROOT, snapshot.loadedBuild);
+        if (draining || inspectRestoreTransaction(dataRoot).blocking
+          || (startupIdentity && restoreIdentity(await fs.lstat(dataRoot)) !== startupIdentity)) {
+          return send(403,{error:'WORKBENCH_PAIR_REJECTED'});
+        }
+        const result = pairing.request(request);
+        return send(result ? 200 : 403,result || {error:'WORKBENCH_PAIR_REJECTED'});
+      }
       const scope = req.headers['x-paperecho-embed-session'];
       const frame = embed.session(scope);
       const embedding = req.url.startsWith('/__dsh-workbench/');
@@ -394,6 +410,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
     while (services.zoteroSync?.active) await wait(25);
   };
   server.once('close', () => {
+    pairing?.close();
     if (!lease?.acquired) return;
     const sync = stopBackgroundSync();
     release = Promise.allSettled([sync, ...requests, services.manualRun?.job]).then(() => releaseRunLease(lease))
@@ -436,7 +453,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
     throw error;
   }
   const url = `http://${address}:${activePort}`;
-  return { server, identity, close, finish, url, ...(embedParents.length && {
+  return { server, identity, close, finish, url, ...(pairing && { invitePairing: () => pairing.invite() }), ...(embedParents.length && {
     issueEmbed(origin) {
       if (draining || !server.listening || inspectRestoreTransaction(dataRoot).blocking || host !== CONTROL_CENTER_HOST) {
         throw new Error('WORKBENCH_EMBED_UNAVAILABLE');

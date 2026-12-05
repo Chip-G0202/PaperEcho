@@ -8,6 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isolatedFixture } from './isolated_runtime_fixture.mjs';
 import { startBrowserWorkbench } from '../../desktop/browser-workbench/start.mjs';
+import { connectPairedWorkbench, WORKBENCH_PAIR_ROUTE } from '../../workflow/tools/web/workbench_pairing.mjs';
 import { controlCenterOwner, startControlCenter } from '../../workflow/tools/web/server.mjs';
 
 test('a reused HTTP owner survives disposal and a dead owner can be replaced', async t => {
@@ -15,10 +16,11 @@ test('a reused HTTP owner survives disposal and a dead owner can be replaced', a
   const data = path.join(fixture.root, 'workspace');
   const env = { ...fixture.env, PAPERECHO_LAYOUT:'installed', PAPERECHO_DATA_ROOT:data, PAPERECHO_APPLICATION_ROOT:path.join(fixture.root,'program') };
   const module = pathToFileURL(path.resolve('desktop/browser-workbench/start.mjs')).href;
+  const origin = 'http://127.0.0.1:51879';
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
     import { startBrowserWorkbench } from ${JSON.stringify(module)};
-    const app = await startBrowserWorkbench({ port:0 });
-    console.log(JSON.stringify(app.identity));
+    const app = await startBrowserWorkbench({ port:0,pairOrigin:${JSON.stringify(origin)} });
+    console.log(JSON.stringify({ ...app.identity,code:app.invitePairing() }));
   `], { env });
   let diagnostic = '';
   child.stderr.setEncoding('utf8').on('data', chunk => { diagnostic += chunk; });
@@ -34,6 +36,25 @@ test('a reused HTTP owner survives disposal and a dead owner can be replaced', a
   assert.equal(actual.pid, child.pid);
   assert.equal(actual.generation, first.generation);
   assert.equal(actual.workspace, first.workspace);
+  const pairing = { url:reused.url,generation:actual.generation,origin,code:first.code };
+  const anonymous = await fetch(reused.url+WORKBENCH_PAIR_ROUTE,{method:'POST',
+    headers:{'Content-Type':'application/json','X-PaperEcho-Owner-Bridge':'1',Origin:origin},body:'{}'});
+  assert.equal(anonymous.status,403);
+  await assert.rejects(connectPairedWorkbench({...pairing,code:'f'.repeat(64)}),/WORKBENCH_PAIR_REJECTED/);
+  await assert.rejects(connectPairedWorkbench({...pairing,origin:'http://127.0.0.1:51880'}),/WORKBENCH_PAIR_REJECTED/);
+  const paired=await connectPairedWorkbench(pairing);
+  await assert.rejects(connectPairedWorkbench(pairing),/WORKBENCH_PAIR_REJECTED/);
+  const ticket=await paired.issueEmbed(origin);
+  const frame=await fetch(ticket.url,{headers:{'Sec-Fetch-Dest':'iframe',Referer:origin+'/' }});
+  assert.equal(frame.status,200);
+  assert.match(frame.headers.get('content-security-policy'), /frame-ancestors http:\/\/127\.0\.0\.1:51879/);
+  const scope=(await frame.text()).match(/name="paperecho-embed-session" content="([a-f0-9]{64})"/)?.[1];
+  assert.ok(scope);
+  const query=()=>fetch(reused.url+'/api/session',{headers:{'X-PaperEcho-Embed-Session':scope}});
+  assert.equal((await query()).status,200);
+  await paired.closePair();
+  assert.equal((await query()).status,403);
+  await assert.rejects(paired.issueEmbed(origin),/WORKBENCH_PAIR_REJECTED/);
   await reused.close();
   assert.equal((await fetch(reused.url + '/api/ready').then(r => r.json())).generation, first.generation);
   child.kill('SIGKILL');

@@ -31,7 +31,7 @@ export async function browserEnvironment({ applicationRoot, env = process.env } 
   if (!next.PAPERECHO_DATA_ROOT && !next.PAPERECHO_WORKSPACE_ID) next.PAPERECHO_WORKSPACE_ID = 'default';
   return next;
 }
-export async function startBrowserWorkbench({ applicationRoot, env = process.env, port = 8765, openBrowser = false, openBrowserImpl, statusOnly = false, embedParents = [] } = {}) {
+export async function startBrowserWorkbench({ applicationRoot, env = process.env, port = 8765, openBrowser = false, openBrowserImpl, statusOnly = false, embedParents = [], pairOrigin } = {}) {
   const { root, modules } = locations(applicationRoot, env);
   const { isSupportedNodeVersion } = await load(modules, 'workflow/tools/lib/node_runtime_support.mjs');
   if (!isSupportedNodeVersion()) throw new Error('RUNTIME_REQUIRED');
@@ -72,14 +72,20 @@ export async function startBrowserWorkbench({ applicationRoot, env = process.env
     const selected = await discover() || (port === 0 ? { port: 0, status: 'vacant' } : null);
     if (!selected) throw new Error('PORT_OCCUPIED');
     if (selected.status === 'changed') throw new Error('WORKBENCH_RESTART_REQUIRED');
-    if (selected.status === 'same') { running = { url: selected.url, owned: false, close: async () => {} }; break; }
+    if (selected.status === 'same') {
+      if (pairOrigin) throw new Error('WORKBENCH_PAIRING_NEEDS_OWNER');
+      const owner = await web.controlCenterOwner(application,startup.context);
+      if (owner?.url !== selected.url) throw new Error('WORKBENCH_ALREADY_RUNNING');
+      running = { url:selected.url, owned:false, owner, close:async () => {} };
+      break;
+    }
     const services = owners.createControlServices(startup);
     const automation = services.automation;
     // Browser startup/credential refresh only reads registration. Explicit user
     // automation saves retain ConfigService's existing afterSave owner and guards.
     services.automation = { status: () => automation.status(), reconcile: () => automation.status() };
     try {
-      const server = await web.startControlCenter({ ...startup, services, host: '127.0.0.1', port: selected.port, allowShutdown: false, embedParents });
+      const server = await web.startControlCenter({ ...startup, services, host: '127.0.0.1', port: selected.port, allowShutdown: false, embedParents, pairOrigin });
       const finish = server.finish ?? (async () => {
         // An already bound older Core may not expose the graceful owner API.
         await services.manualRun.job?.catch(() => {});
@@ -100,10 +106,11 @@ export async function startBrowserWorkbench({ applicationRoot, env = process.env
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const env = { ...process.env }, args = process.argv.slice(2);
-  let statusOnly = false, openBrowser = true;
+  let statusOnly = false, openBrowser = true, pairOrigin;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--status') statusOnly = true;
     else if (args[i] === '--no-open') openBrowser = false;
+    else if (args[i] === '--pair-dsh' && !pairOrigin && args[i+1] && !args[i+1].startsWith('--')) pairOrigin = args[++i];
     else if (args[i] === '--user-data-root' && path.isAbsolute(args[i + 1] || '')) {
       env.PAPERECHO_DATA_ROOT = args[++i]; env.PAPERECHO_LAYOUT = 'installed';
     } else {
@@ -111,13 +118,22 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
       process.exitCode = 1; break;
     }
   }
-  if (!process.exitCode) startBrowserWorkbench({ env, openBrowser: openBrowser && !statusOnly, statusOnly }).then(result => {
+  if (!process.exitCode) startBrowserWorkbench({ env, openBrowser: openBrowser && !statusOnly, statusOnly, pairOrigin }).then(result => {
     if (statusOnly) { console.log(JSON.stringify(result)); return; }
-    const { url, owned, close, browserOpened } = result;
+    const { url, owned, close, browserOpened, invitePairing } = result;
     console.log(`PaperEcho 浏览器工作台：${url}/#home`);
     if (openBrowser && !browserOpened) console.error('无法自动打开浏览器，请复制上方地址到浏览器。');
     console.log(owned ? '停止：返回此终端按 Ctrl+C。关闭浏览器不会停止本地服务。' : '已复用现有工作空间服务；停止服务请返回原启动窗口。');
-    if (owned) { const stop = () => { void close(); }; process.once('SIGINT', stop); process.once('SIGTERM', stop); }
+    if (pairOrigin && invitePairing) {
+      const invite = () => console.log(`PaperEcho DSH 一次性配对码：${invitePairing()}`);
+      invite();
+      if (process.stdin.isTTY) {
+        console.log('配对码五分钟内有效。按回车生成新码。');
+        process.stdin.setEncoding('utf8');
+        process.stdin.on('data', invite);
+      }
+    }
+    if (owned) { const stop = () => { process.stdin.pause(); void (pairOrigin ? result.finish() : close()); }; process.once('SIGINT', stop); process.once('SIGTERM', stop); }
   }).catch(error => {
     const diagnostic = error.code || error.message;
     if (statusOnly) console.log(JSON.stringify({ status: 'unavailable', error: /^[A-Z][A-Z0-9_]{1,80}$/.test(diagnostic || '') ? diagnostic : 'START_FAILED' }));
