@@ -35,6 +35,20 @@ test('explicit source association dispatches CLI and workbench, and fails closed
     PAPERECHO_APPLICATION_ROOT:source, PAPERECHO_RESOURCE_ROOT:source };
   const launcherEnv = { ...env, PAPERECHO_APPLICATION_ROOT:installed, PAPERECHO_RESOURCE_ROOT:installed };
   const config = resolveRuntimePaths({ env });
+  const gate = path.join(fixture.root, 'old-runner-before-admission');
+  const maintenance = path.join(source, 'workflow/tools/lib/core_maintenance.mjs');
+  const maintenanceSource = await fs.readFile(maintenance,'utf8');
+  await fs.writeFile(maintenance, maintenanceSource.replace(
+    'export function acquireCoreAdmission(paths, profile) {',
+    `export async function acquireCoreAdmission(paths, profile) {
+      if (profile === 'runner' && process.env.PAPERECHO_TEST_STALE_RUNNER === '1') {
+        const fs = await import('node:fs/promises');
+        const gate = ${JSON.stringify(gate)};
+        await fs.writeFile(gate, 'waiting');
+        while (!(await fs.stat(gate + '.release').catch(() => null))) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+      }`));
   const proof = await inspectCoreFiles(source);
   const run = async (core, args, variables = env) => promisify(execFile)(process.execPath,
     [path.join(core,'workflow/tools/runner/cli.mjs'), ...args], { env:variables, cwd:workspace });
@@ -96,7 +110,10 @@ test('explicit source association dispatches CLI and workbench, and fails closed
   const incompatible = await inspectCoreFiles(installed);
   await assert.rejects(switchTo(installed,launcherEnv,incompatible.build,1), error => error.stderr.includes('CORE_DATA_MIGRATION_REQUIRED'));
   await fs.writeFile(contractPath,protocolBefore);
-  await fs.appendFile(targetFile,'\nawait new Promise(resolve => setTimeout(resolve, 1000));\n');
+  const probeRelease = path.join(installed, 'test-release-candidate-probe');
+  await fs.appendFile(targetFile,`\nwhile (!(await fs.stat(${JSON.stringify(probeRelease)}).catch(() => null))) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }\n`);
   candidate = await inspectCoreFiles(installed);
   const admission = await acquireCoreAdmission(config,'runner');
   try {
@@ -111,6 +128,13 @@ test('explicit source association dispatches CLI and workbench, and fails closed
     finally { await viewer.close(); }
   } finally { await releaseRunLease(admission); }
 
+  const stale = run(source,['run','--mode','local'],{...env,PAPERECHO_TEST_STALE_RUNNER:'1'})
+    .then(result => result, error => error);
+  t.after(() => fs.writeFile(gate + '.release','continue').catch(() => {}));
+  for (let poll = 0; poll < 200 && !await fs.stat(gate).catch(() => null); poll++) {
+    await new Promise(resolve => setTimeout(resolve,20));
+  }
+  assert.equal(await fs.readFile(gate,'utf8'),'waiting');
   const overlapping = [1,1].map(revision => switchTo(installed,launcherEnv,candidate.build,revision));
   const completion = Promise.allSettled(overlapping);
   const admissionFile = path.join(workspace,'.cache/core-admission/.workflow.lease.json');
@@ -122,14 +146,24 @@ test('explicit source association dispatches CLI and workbench, and fails closed
     } catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error; }
     await new Promise(resolve=>setTimeout(resolve,10));
   }
-  assert.ok(observed, 'handoff must acquire the workspace gate before its probe');
-  await assert.rejects(run(source,['run','--mode','local']),
-    error => error.stdout.includes('CORE_WORKSPACE_BUSY') && !error.stdout.includes('RUNNER_ADMITTED'));
+  let runnerResult;
+  try {
+    assert.ok(observed, 'handoff must acquire the workspace gate before its probe');
+    runnerResult = await run(source,['run','--mode','local']).catch(error => error);
+  } finally { await fs.writeFile(probeRelease, 'continue'); }
   const attempted = await completion;
+  assert.match(runnerResult.stdout, /CORE_WORKSPACE_BUSY/,
+    JSON.stringify({ stdout:runnerResult.stdout, candidate:attempted.map(x => x.reason?.stderr || 'activated') }));
+  assert.doesNotMatch(runnerResult.stdout, /RUNNER_ADMITTED/);
+  assert.notEqual(runnerResult.code,undefined);
   assert.equal(attempted.filter(result=>result.status==='fulfilled').length,1,attempted.map(row=>row.reason?.stderr).join('\n'));
   assert.match(attempted.find(result=>result.status==='rejected').reason.stderr,/CORE_REVISION_CONFLICT/);
   assert.equal((await readActiveCore(workspace,env)).resourceRoot,installed);
 
+  await fs.writeFile(gate + '.release','continue');
+  const staleResult = await stale;
+  assert.match(staleResult.stderr, /CORE_ENTRY_MISMATCH/);
+  assert.doesNotMatch(staleResult.stdout, /"ok":true/);
   // An old entry that bypasses routing still reaches the Runner's authority gate.
   const oldRunner = promisify(execFile)(process.execPath,[path.join(source,'workflow/tools/runner/main.mjs'),'--check','--mode','local'],{env,cwd:workspace});
   await assert.rejects(oldRunner,error=>error.stderr.includes('CORE_ENTRY_MISMATCH'));

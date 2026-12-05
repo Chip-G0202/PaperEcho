@@ -194,6 +194,15 @@ async function executeMain(argv, dependencies) {
   }
   let retainLease = false;
   try {
+    // A switch can finish between resolving the launch and acquiring admission.
+    if (admission) {
+      try { await assertActiveCore(paths, resolved.env, loadedCore); }
+      catch (error) {
+        const code = /^CORE_[A-Z_]+$/.test(error.code) ? error.code : 'CORE_BINDING_UNAVAILABLE';
+        stderr.write(`${JSON.stringify({ schemaVersion:1, status:'invalid_configuration', code })}\n`);
+        return EXIT_CODES.configuration;
+      }
+    }
     const preflight = await (dependencies.runPreflightImpl || runPreflight)(options, runtimeDependencies);
     await dependencies.runtimeLog.write(preflight.canRun ? 'RUNNER_PREFLIGHT_READY' : 'RUNNER_PREFLIGHT_BLOCKED', { runId: options.resume });
     stdout.write(`${formatPreflightSummary(preflight)}\n${JSON.stringify({ type: "preflight", ...preflight })}\n`);
