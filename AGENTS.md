@@ -178,54 +178,10 @@ The v3 normal path uses revisioned ABCD events. Workbook feedback and relative Z
 1. Runtime gate:
    - `pwsh` version >= `7.0.0`
    - console encoding == `utf-8`
-2. Read previous-cycle feedback:
-   - `feedback` non-empty
-   - `处理状态 != 已学习`
-   - use `标题翻译` as primary article context when interpreting row-level `feedback`; fallback to English title if translation missing
-   - `每日反馈` only requires a `feedback` column; `comment` / `备注` is optional legacy context and must not block learning when absent
-   - use `review_results/文献评价/screening_standards.md` as the only long-lived preference source
-   - rows without explicit feedback are excluded from preference learning
-  - previous feedback lookup order: `<YOUR_PROJECT_ROOT>/review_results/文献评价/<week>/<day>/周报.xlsx` first
-  - legacy fallback order only when primary not found: desktop root then project legacy root
-   - accepted feedback column aliases: `feedback`, `Feedback`, `反馈`, `用户反馈`
-   - accepted optional comment column aliases: `comment`, `Comment`, `备注`, `评价备注`
-   - accepted English title aliases: `英文标题`, `title`, `Title`, `English Title`
-   - accepted translation aliases: `标题翻译`, `中文标题`, `translated_title`, `title_translation`
-   - `周报.xlsx` exports the mutually exclusive user-facing worksheets `每日反馈` and `需人工复核`; machine audit stays in JSON artifacts
-   - every med-query-learning run must execute the long-lived refinement chain:
-     - row-level `feedback/title` -> article direction evidence, with optional `comment` as auxiliary context only
-     - markdown rationale from `screening_standards.md` -> primary rationale and boundary context
-     - evidence -> preference clusters
-     - clusters -> screening preference rules
-   - evidence, cluster, and rule are separate layers and must remain separately auditable
-   - a single feedback row is evidence only; it must not be written directly as a stable screening preference
-   - Stage1 must not load any xlsx preference store; long-lived preference context comes from `screening_standards.md` and previous feedback workbooks only
-   - every run must preserve evidence traceability (`source_file`, `source_row`, feedback/title context, optional comment, and standards-file source path) and must not discard historical evidence
-   - every run must recompute cluster counts/status/confidence:
-     - `evidence_count`
-     - `positive_evidence_count`
-     - `negative_evidence_count`
-     - `confidence`
-     - `status`
-   - allowed cluster/rule status values are:
-     - `stable`
-     - `tentative`
-     - `ambiguous`
-     - `needs_more_feedback`
-   - a single evidence row may become `tentative` or `needs_more_feedback`, but never `stable`
-   - conflicting positive/negative evidence on the same topic family must be represented as `ambiguous`, not silently generalized
-   - negative preferences must remain bounded by caveats such as study type, evidence level, or disease context; do not broadly exclude an entire topic without repeated scoped evidence
-   - output machine-readable audit file: `review_results/pipeline/<yy.M.d>/preference_learning_audit.json`
-   - previous-cycle workbook must be read via unified Node/JS reader (`workflow/tools/lib/review_workbook_reader.mjs`) shared by formal flow and dry-run/diagnostic flow
-   - Python is not the primary path for feedback workbook reading; `python_failed` must not block preference learning
-   - `feedback_column_missing` can be reported only after workbook read succeeded and headers were detected
-   - when learning is skipped/degraded, record concrete blockers (file missing / workbook unreadable / columns missing / fallback failure / preference write failure), not only a generic degrade word
-3. LLM preference refinement (weak evidence only):
-   - Formal workflow is LLM-only: `runLlmPreferenceLearning` is the only supported preference-refinement path
-   - default runtime remains script-first and in-process
-   - compatibility-only report fields may remain for older artifacts, but they must stay false/null and carry `removed_llm_workflow`; they do not define a fallback path
-   - semantic results must not expand today's candidate pool
-   - feedback neighbors or similar titles are not pseudo-labeled feedback samples
+2. Read current learning evidence through the [feedback owner](workflow/tools/lib/control_feedback_service.mjs).
+   Use revisioned ABCD decisions and the approved research standards. Keep revision, withdrawal and uncertainty evidence intact.
+3. Follow the [Stage1 contract](docs/architecture/stage-contracts.md) and the [learning owner](workflow/tools/stage1/rating_feedback_learning.mjs).
+   Candidate suggestions require human approval. Similar papers are never feedback samples.
 4. Build PubMed/PMC query pack:
    - read `config/pubmed_pmc_search.json`
    - default `days_back` is `10` when missing or invalid
@@ -294,17 +250,7 @@ The v3 normal path uses revisioned ABCD events. Workbook feedback and relative Z
      - if duplicate in any of those collections: skip create and skip all add-to-collection operations for current-day routing
      - if not duplicate: create the item and add it to daily source/grade collections only; do not force-add new items to root pool
      - record `skipped_duplicate_in_pool`, `skipped_duplicate_in_trash`, `skipped_duplicate_in_worthy`, and created/add counters in writeback summary
-11. Historical collection modification:
-   - ordinary Stage 1 reads previous feedback and applies item actions by default when CLI backend and collection guard are ready
-   - set `APPLY_FEEDBACK_ITEM_ACTIONS=false` only for plan-only feedback item actions
-   - explicit correction command: `node workflow/tools/maintenance/zotero_feedback_collection_corrections.mjs`
-   - feedback correction must use Zotero backend only; never access `zotero.sqlite`, move PDFs, delete attachments, or fetch RSS/PubMed/PMC
-   - feedback correction must stay inside the allowed collection scope: `文献池` subtree, `文献池/待删除`, and top-level `值得精读`
-   - match priority for correction: stable itemKey/ID from local pipeline JSON, then translated title, then English title, then Zotero backend `search_library` exact English-title fallback
-   - if local pipeline records contain duplicate title matches, resolve only when Zotero backend exact title search returns a single item; otherwise keep conflict/manual review
-   - `drop` correction target is `文献池/待删除`: add the item there, then remove it from the original day grade collection; do not delete the Zotero item automatically unless a separate explicit delete mode is requested and verified
-   - `keep` is no-op; `upgrade`/`downgrade` add to target grade collection and remove from original grade collection
-   - all correction runs must emit `review_results/run_manifests` JSON/CSV audit files with status counts and safety flags
+11. Historical collection modification is an explicit maintenance operation. Use the existing [correction entry](workflow/tools/maintenance/zotero_feedback_collection_corrections.mjs) only for an authorized historical operation. Keep actions within the collection guard above, preserve source evidence and inspect the dry-run manifest before any write.
 12. Star migration (rated items → `值得精读`):
    - enabled by default; controlled by `ZOTERO_STAR_MIGRATION_MODE` (`expand` / `legacy` / `disabled`)
    - window: `ZOTERO_STAR_MIGRATION_WINDOW_DAYS` (default `10`); threshold: `ZOTERO_STAR_MIGRATION_MIN_STARS` (default `4`)
@@ -357,91 +303,9 @@ The v3 normal path uses revisioned ABCD events. Workbook feedback and relative Z
 - The Codex spreadsheet capability is responsible for workbook generation only; it does not perform triage, Zotero writeback, metadata backfill, semantic learning/search, preference updates, 7-day migration, or candidate ranking.
 - XLSX export root remains: `<YOUR_PROJECT_ROOT>/review_results/文献评价`.
 
-## Feedback Learning Audit Baseline
+## Historical Feedback Evidence
 
-Workbook and DOCX behavior below describes the legacy workflow. Current learning consumes revisioned ABCD evidence through the canonical feedback owner.
-
-- `med-query-learning` must emit explicit audit fields for previous-day feedback lookup, column detection, sample counts, and preference execution outcome.
-- The long-lived preference source is `screening_standards.md`, not xlsx stores or secondary markdown files.
-- Every run must read `<YOUR_PROJECT_ROOT>/review_results/文献评价/screening_standards.md` as the only long-lived screening-standard source.
-- If `screening_standards.md` is missing, initialize it with the Chinese baseline standard and continue.
-- Before using the standards file, normalize previous display markup: red additions become plain text; blue strikethrough deletions are removed.
-- Daily standard changes are written back to clean `screening_standards.md`; `screening_standards.docx` is regenerated as the human revision display, with current additions in red and current deletions in blue strikethrough.
-- `screening_standards.docx` workspace conventions:
-  - The evaluation area ("评价") and "Pending Rule Suggestions" table are consumable workspaces; Stage 1 reads and processes them by default.
-  - The evaluation area may be cleared only after AI rule rewrite succeeds; if the AI key is missing or LLM processing fails, user input must remain in docx and the blocker must be audited.
-  - `PREFERENCE_LEARNING_API_KEY` is the direct key for AI rule rewrite; `TITLE_TRANSLATION_API_KEY` is the fallback key. Reports must record whether a key is configured and whether the source is direct or fallback, but never record the key value.
-  - After processing, only unresolved pending suggestions may remain.
-  - Suggestions with status `accepted`/`rejected`/`revise` or with `processed_at` must not be written back into the next docx round.
-  - "Preserved User Content" is reserved for genuinely unclassifiable user-authored content only; it must not contain Format Notes, Status options, Pending Rule Suggestions, old evaluation text, old Preserved User Content blocks, or other system template content, to prevent recursive pollution.
-  - Auto-maintained docx must not generate unbounded timestamp backups by default; at most one fixed backup file (`screening_standards.backup.docx`) is kept, overwriting on each run. Historical timestamp backups are not currently maintained; if future audit needs arise, a separate opt-in mechanism may be implemented.
-- Every `周报.xlsx` export must include the mutually exclusive user-facing sheets `每日反馈` and `需人工复核`; detailed audit remains in JSON.
-- Detailed audit fields must stay in `preference_learning_audit.json` and `run_report.json`, not in `周报.xlsx`.
-- Missing `当前筛选标准摘要` is expected for new exports and must not block preference learning.
-- Users can train the system through two feedback channels:
-  - article-level `feedback` as direction plus strength (`keep` = no-op/weak positive, `upgrade` = positive, `downgrade` = weaker negative, `drop` = stronger negative); `comment` is optional auxiliary context
-  - standards-file text in `screening_standards.md` as the primary rationale source for preference boundaries
-- Feedback item actions are enabled by default: `drop` items move to `文献池/待删除`, and `upgrade` / `downgrade` items update the corresponding grade collections. `keep` is a no-op. Set `APPLY_FEEDBACK_ITEM_ACTIONS=false` only when you want a plan-only run.
-- Standards-file feedback must remain conservative: row feedback updates evidence/clusters, while standards-file changes document and constrain the evolving rules.
-- Legacy `当前筛选标准摘要` / `我的评价` and English summary feedback columns may be read only as backward-compatible fallback when old workbooks contain them.
-- Allowed cluster corrections from standards feedback include reinforce, weaken, split-suggested, mark ambiguous, retire, narrow scope, broaden scope, add caveat, and needs-more-feedback.
-- Preference audit JSON must preserve cluster-level rules, evidence details, and ambiguous clusters that should not strongly affect triage.
-- Every med-query-learning run must use `screening_standards.md` rationale plus current feedback evidence; it must not depend on xlsx preference stores.
-- Every med-query-learning run must emit cluster-level audit signals in addition to row-level evidence signals.
-- Minimum required fields include:
-  - `previous_feedback_lookup_paths`
-  - `selected_previous_feedback_file`
-  - `previous_feedback_file_found`
-  - `previous_feedback_headers`
-  - `feedback_column_detected`
-  - `comment_column_detected`
-  - `title_columns_detected`
-  - `rows_with_feedback`
-  - `rows_with_comment`
-  - `feedback_samples_used`
-  - `feedback_samples_ignored`
-  - `positive_feedback_samples`
-  - `negative_feedback_samples`
-  - `ambiguous_feedback_samples`
-  - `evidence_total`
-  - `evidence_positive`
-  - `evidence_negative`
-  - `evidence_ambiguous`
-  - `evidence_ignored`
-  - `new_evidence_count`
-  - `historical_evidence_count`
-  - `clusters_total`
-  - `clusters_existing_matched`
-  - `clusters_created`
-  - `clusters_updated`
-  - `clusters_stable`
-  - `clusters_tentative`
-  - `clusters_ambiguous`
-  - `clusters_needing_more_feedback`
-  - `clustering_executed`
-  - `clustering_warning`
-  - `evidence_to_cluster_map_available`
-  - `preference_learning_executed`
-  - `preferences_added`
-  - `preferences_updated`
-  - `preferences_reinforced`
-  - `preferences_marked_ambiguous`
-  - `preferences_needing_more_feedback`
-  - `screening_standards_path`
-  - `screening_standards_loaded`
-  - `screening_standards_cleaned`
-  - `screening_standards_primary_rationale_source`
-  - `screening_standards_change_markup_applied`
-  - `screening_standards_additions_count`
-  - `screening_standards_deletions_count`
-  - `signals.previous_feedback_missing`
-  - `signals.feedback_columns_missing`
-  - `signals.no_feedback_rows`
-  - `signals.preference_not_updated`
-  - `signals.score_delta_unavailable`
-  - `preference_learning_audit_path`
-  - `preference_learning_summary_exported`
-  - `preference_learning_sheets_exported`
+For legacy workbook/DOCX input, relative feedback and older audits, use the [upgrade acceptance guide](docs/upgrade-acceptance.md) and the historical contract snapshot in `git show 74ed129:AGENTS.md`. Current admissions and feedback consumption follow the canonical contracts below. Keep old input and audit artifacts intact for recovery.
 
 ## Pwsh Gate Audit Rule
 
@@ -582,7 +446,7 @@ node workflow/tools/stage0/check_zotero_backend_ready.mjs
 ## 模块归属与 CLI Wrapper 约定
 
 - **Local Control Center**：`workflow/tools/web/server.mjs` 只承接 loopback HTTP/static；业务走 `workflow/tools/lib/control_application_services.mjs` 组合的 services。禁止 Web handler 直接写 Zotero、规则正文或任意 config JSON。
-- **统一反馈与配置入口**：`control_feedback_service.mjs` 持有 canonical paper feedback history/current；`control_config_service.mjs` 持有固定字段 registry。schema v3 通过 `application_config.mjs` 读取 canonical application config，迁移后不再写回 legacy 领域文件。旧相对反馈、XLSX/DOCX 旧契约仅用于历史迁移和归档，正常运行使用带预期修订的 ABCD 事件。
+- **统一反馈与配置入口**：`control_feedback_service.mjs` 持有 canonical paper feedback history/current；`control_config_service.mjs` 持有固定字段 registry。通过 `application_config.mjs` 读取下文规定的 canonical Schema 6 application config，迁移后不再写回 legacy 领域文件。旧相对反馈、XLSX/DOCX 旧契约仅用于历史迁移和归档，正常运行使用带预期修订的 ABCD 事件。
 - **人工建议与安全**：pending schema/dedup 仍归 `unified_pending_rule_suggestions.mjs`；DOCX/Web formal apply 均经 `control_rule_suggestion_service.mjs`。未验证的 target/change type 必须保持 pending，不能报告成功应用。Credentials 不回显；没有安全写入 owner 时只返回 configured 状态。
 - **验证与状态保护**：定向执行 `node --test workflow/tests/control_services.test.mjs workflow/tests/control_http.test.mjs`。新增 state `paper_feedback.json` 与 `research_evaluations/` 属于长期用户反馈，不能作为普通 run artifact 清理；验证只使用工作区 fixtures。
 
