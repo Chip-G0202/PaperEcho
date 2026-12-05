@@ -18,7 +18,7 @@ test('Software update shows application metadata without starting diagnostic or 
   const source = app.slice(app.indexOf('function applicationVersionLabel('), app.indexOf('async function feedback()'));
   for (const [build, label] of [
     [{ version: '2.6.0' }, 'v2.6.0'],
-    [{ version: 'v3.0.0-rc.1+internal', development: true, commit: '529d77da' }, 'v3.0.0-rc.1'],
+    [{ version: 'v3.0.0-rc.1+internal', development: true, commit: '529d77da', license: 'AGPL-3.0-or-later', sourceUrl: 'https://example.com/immutable' }, 'v3.0.0-rc.1'],
     [{ version: 'v2.6' }, 'v2.6.0'],
     [{ version: null }, '版本未标定'],
   ]) {
@@ -29,8 +29,7 @@ test('Software update shows application metadata without starting diagnostic or 
     await vm.runInContext(source + ';system()', scope);
     assert.ok(nodes.some(node => node.tag === 'dt' && node.text === '应用版本'));
     assert.ok(nodes.some(node => node.tag === 'dd' && node.text === label));
-    assert.equal(nodes.some(node => node.text === '开发构建'), Boolean(build.development));
-    assert.ok(nodes.every(node => !/529d77da|internal/.test(node.text || '')));
+    assert.ok(nodes.every(node => !/529d77da|internal|构建渠道|开发构建|许可证|对应源码/.test(node.text || '')));
     assert.ok(nodes.some(node => node.tag === 'button' && node.text === '检查更新'));
   }
   assert.match(app, /PaperEcho 的 Web 路径使用个人文库/);
@@ -57,7 +56,7 @@ test('update panel keeps a short result, prevents duplicate clicks and offers of
     },
   });
   const panel = vm.runInContext(source + ';updateCheckPanel()', scope);
-  const [, check, status, actions] = panel.children;
+  const [check, status, actions] = panel.children;
   assert.equal(requests, 0);
   assert.equal(status.textContent, '');
   const pending = check.click();
@@ -67,7 +66,7 @@ test('update panel keeps a short result, prevents duplicate clicks and offers of
   respond({ status: 'available', checkedAt: latest.publishedAt, latest });
   await pending;
   assert.equal(status.textContent, '发现新版本 v2.10.0。');
-  assert.equal(panel.children.length, 4);
+  assert.equal(panel.children.length, 3);
   assert.equal(actions.children.length, 1);
   const download = actions.children[0];
   assert.equal(download.textContent, '下载更新');
