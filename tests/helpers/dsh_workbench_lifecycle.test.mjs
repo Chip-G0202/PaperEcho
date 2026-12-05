@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
@@ -8,7 +9,8 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isolatedFixture } from './isolated_runtime_fixture.mjs';
 import { startBrowserWorkbench } from '../../desktop/browser-workbench/start.mjs';
-import { connectPairedWorkbench, WORKBENCH_PAIR_ROUTE } from '../../workflow/tools/web/workbench_pairing.mjs';
+import { createEmbedOwner } from '../../workflow/tools/web/workbench_embed.mjs';
+import { connectPairedWorkbench, createWorkbenchPairing, WORKBENCH_PAIR_ROUTE } from '../../workflow/tools/web/workbench_pairing.mjs';
 import { controlCenterOwner, startControlCenter } from '../../workflow/tools/web/server.mjs';
 
 test('a reused HTTP owner survives disposal and a dead owner can be replaced', async t => {
@@ -100,4 +102,28 @@ test('closing owned HTTP drains an admitted Runner and background writes before 
   writer.resolve();
   await finished;
   assert.equal(await controlCenterOwner(data),null);
+});
+
+
+test('an abruptly disconnected host loses frame access when its heartbeat expires', () => {
+  let now=0;
+  const origin='http://127.0.0.1:51879', generation='a'.repeat(32), nonce='b'.repeat(64);
+  const embed=createEmbedOwner([origin],()=>now);
+  const pairing=createWorkbenchPairing({origin,generation,embed,clock:()=>now});
+  const code=pairing.invite();
+  const proof=createHmac('sha256', Buffer.from(code,'hex'))
+    .update(JSON.stringify(['connect',generation,origin,nonce])).digest('hex');
+  const {token}=pairing.request({action:'connect',origin,generation,nonce,proof});
+  const {path:ticket}=pairing.request({action:'issue',origin,generation,token});
+  const frame=embed.redeem(ticket.split('/').at(-1),{'sec-fetch-dest':'iframe',referer:origin+'/'});
+  assert.ok(embed.session(frame.session));
+  now+=40_000;
+  assert.ok(pairing.request({action:'renew',origin,generation,token}));
+  now+=44_000;
+  pairing.prune();
+  assert.ok(embed.session(frame.session));
+  now+=1_001;
+  pairing.prune();
+  assert.equal(embed.session(frame.session),null);
+  assert.equal(pairing.request({action:'issue',origin,generation,token}),null);
 });

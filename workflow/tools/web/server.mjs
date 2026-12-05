@@ -191,6 +191,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
         return send(result ? 200 : 403,result || {error:'WORKBENCH_PAIR_REJECTED'});
       }
       const scope = req.headers['x-paperecho-embed-session'];
+      if (scope !== undefined || req.url.startsWith('/__dsh-workbench/')) pairing?.prune();
       const frame = embed.session(scope);
       const embedding = req.url.startsWith('/__dsh-workbench/');
       if (embedding) {
