@@ -284,7 +284,9 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
         const cancel = () => { if (!res.writableFinished) controller.abort(); };
         res.once('close', cancel); req.once('aborted', cancel);
         try {
-          const zip = await services.supportBundle.export({ signal: controller.signal });
+          const { coreBuild, apiBuild, assetBuild, bridgeProtocol } = snapshot.identity;
+          const zip = await services.supportBundle.export({ signal: controller.signal,
+            build: { version, commit, development, coreBuild, apiBuild, assetBuild, bridgeProtocol } });
           if (controller.signal.aborted || res.destroyed) return;
           res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="paperecho-support.zip"', 'Content-Length': zip.length });
           return res.end(zip);

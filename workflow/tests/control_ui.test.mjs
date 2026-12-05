@@ -17,9 +17,10 @@ test('System Health uses explicit refresh, fixed state labels and accessible rea
 test('Software update shows application metadata without starting diagnostic or release requests', async () => {
   const source = app.slice(app.indexOf('function applicationVersionLabel('), app.indexOf('async function feedback()'));
   for (const [build, label] of [
-    [{ version: '2.6.0' }, 'PaperEcho v2.6.0'],
-    [{ version: '2.7.1-test', development: true, commit: '529d77da' }, 'PaperEcho v2.7.1-test · 开发 / 源码构建 · 529d77da'],
-    [{ version: null }, 'PaperEcho（版本未标定）'],
+    [{ version: '2.6.0' }, 'v2.6.0'],
+    [{ version: 'v3.0.0-rc.1+internal', development: true, commit: '529d77da' }, 'v3.0.0-rc.1'],
+    [{ version: 'v2.6' }, 'v2.6.0'],
+    [{ version: null }, '版本未标定'],
   ]) {
     const nodes = [];
     const el = (tag, text) => { const node = { tag, text, dataset: {}, append() {}, setAttribute() {} }; nodes.push(node); return node; };
@@ -28,19 +29,21 @@ test('Software update shows application metadata without starting diagnostic or 
     await vm.runInContext(source + ';system()', scope);
     assert.ok(nodes.some(node => node.tag === 'dt' && node.text === '应用版本'));
     assert.ok(nodes.some(node => node.tag === 'dd' && node.text === label));
+    assert.equal(nodes.some(node => node.text === '开发构建'), Boolean(build.development));
+    assert.ok(nodes.every(node => !/529d77da|internal/.test(node.text || '')));
     assert.ok(nodes.some(node => node.tag === 'button' && node.text === '检查更新'));
   }
   assert.match(app, /PaperEcho 的 Web 路径使用个人文库/);
 });
 
 test('update panel keeps a short result, prevents duplicate clicks and offers official download or fallback', async () => {
-  const source = app.slice(app.indexOf('function updateCheckPanel('), app.indexOf('async function system()'));
+  const source = app.slice(app.indexOf('function applicationVersionLabel('), app.indexOf('async function system()'));
   const el = (tag, textContent, className) => ({
     tag, textContent, className, children: [], append(...nodes) { this.children.push(...nodes); },
     replaceChildren() { this.children = []; }, setAttribute() {},
   });
   const latest = {
-    version: '2.10.0', publishedAt: '2026-10-01T12:00:00Z', notes: '# README <img src=x onerror=alert(1)>',
+    version: 'v2.10.0+internal', publishedAt: '2026-10-01T12:00:00Z', notes: '# README <img src=x onerror=alert(1)>',
     downloadUrl: 'https://github.com/Chip-G0202/PaperEcho/releases/download/v2.10.0/PaperEcho-2.10.0-darwin-arm64-529d77da.dmg',
     pageUrl: 'https://github.com/Chip-G0202/PaperEcho/releases/tag/v2.10.0',
   };
@@ -71,7 +74,7 @@ test('update panel keeps a short result, prevents duplicate clicks and offers of
   assert.equal(download.href, latest.downloadUrl);
   assert.equal(download.target, '_blank');
   assert.equal(download.rel, 'noopener noreferrer');
-  assert.doesNotMatch(JSON.stringify(panel), /README|onerror|2026-10-01|最近检查|发布于/);
+  assert.doesNotMatch(JSON.stringify(panel), /README|onerror|2026-10-01|最近检查|发布于|internal|529d77da(?=[^/]*。)/);
 
   for (const [report, expectedText] of [
     [{ status: 'available', latest: { ...latest, downloadUrl: null } }, '发现新版本 v2.10.0。'],

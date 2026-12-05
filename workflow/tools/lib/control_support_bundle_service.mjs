@@ -30,7 +30,7 @@ export class SupportBundleService {
     // Injection may tighten limits for isolated failure tests, never enlarge them.
     this.limits = Object.fromEntries(Object.entries(SUPPORT_LIMITS).map(([key, max]) => [key, Math.min(max, Math.max(1, limits[key] ?? max))]));
   }
-  async export({ signal } = {}) {
+  async export({ signal, build } = {}) {
     if (this.active) throw fail('SUPPORT_BUSY');
     if (signal?.aborted) throw fail('SUPPORT_CANCELLED');
     this.active = true;
@@ -42,11 +42,11 @@ export class SupportBundleService {
     });
     // Do not release the admission slot until in-flight read-only diagnostics settle,
     // even when the HTTP client cancels or the response deadline expires.
-    const work = this.build(controller.signal).finally(() => { this.active = false; });
+    const work = this.build(controller.signal, build).finally(() => { this.active = false; });
     try { return await Promise.race([work, cancel]); }
     finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
   }
-  async build(signal) {
+  async build(signal, build) {
     try {
       signal.throwIfAborted();
       const paths = resolveRuntimePaths({ applicationRoot: this.context.applicationRoot, env: this.env });
@@ -66,7 +66,16 @@ export class SupportBundleService {
       const logEvents = events.status === 'available' ? { status: 'available', sampled: events.sampled, truncated: events.truncated, omitted: events.omitted,
         events: events.events.map(event => ({ code: event.code, severity: event.severity, subsystem: event.subsystem, count: event.count })) } : { status: 'omitted', code: 'RUNTIME_LOG_SNAPSHOT_UNAVAILABLE' };
       if (logEvents.status === 'available' && (!Number.isSafeInteger(logEvents.sampled) || logEvents.sampled > this.limits.events || logEvents.events.some(event => !RUNTIME_LOG_EVENT_CODES.includes(event.code) || !['info', 'warn', 'error'].includes(event.severity) || !['runner', 'gui', 'headless'].includes(event.subsystem) || !Number.isSafeInteger(event.count) || event.count < 1 || event.count > this.limits.events))) throw fail('SUPPORT_SAFETY_FAILED');
-      const runtime = { schemaVersion: 1, product: { name: 'PaperEcho', releaseLine: '2.6', buildIdentity: 'not-attested' },
+      const { version, commit, development, coreBuild, apiBuild, assetBuild, bridgeProtocol } = build || {};
+      const fingerprints = { coreBuild, apiBuild, assetBuild };
+      const identity = build ? {
+        ...(/^[0-9a-f]{8,40}$/.test(commit || '') ? { commit } : {}),
+        ...Object.fromEntries(Object.entries(fingerprints).filter(([, value]) => /^[0-9a-f]{64}$/.test(value || ''))),
+        ...(Number.isSafeInteger(bridgeProtocol) ? { bridgeProtocol } : {}),
+      } : 'not-attested';
+      const runtime = { schemaVersion: 1, product: { name: 'PaperEcho',
+        ...(typeof version === 'string' && /^[v0-9][0-9A-Za-z.+-]{0,99}$/.test(version) ? { version, development: development === true } : {}),
+        buildIdentity: identity },
         platform: enumValue(process.platform, ['win32', 'darwin', 'linux']), arch: enumValue(process.arch, ['x64', 'arm64', 'ia32']),
         mode: enumValue(this.context.mode, ['desktop', 'web', 'local']), layout: enumValue(paths.layout, ['dev', 'portable', 'installed']),
         node: process.versions.node, ...(process.versions.electron ? { electron: process.versions.electron } : {}),

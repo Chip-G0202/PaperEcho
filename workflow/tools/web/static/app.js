@@ -729,9 +729,10 @@ async function downloadSupportBundle() {
     return '诊断包下载已发起，请在浏览器或桌面保存对话框确认；取消保存不会上传文件。';
   } finally { clearTimeout(timer); }
 }
-function applicationVersionLabel({ version, commit, development }) {
-  const label = version ? `PaperEcho v${version}` : 'PaperEcho（版本未标定）';
-  return [label, development ? '开发 / 源码构建' : '', commit].filter(Boolean).join(' · ');
+function applicationVersionLabel({ version }) {
+  if (!version) return '版本未标定';
+  const name = version.replace(/^v/, '').split('+', 1)[0].replace(/^(\d+\.\d+)(?=-|$)/, '$1.0');
+  return `v${name}`;
 }
 let applicationBuildRequest;
 function loadApplicationBuild() {
@@ -755,7 +756,7 @@ function updateCheckPanel(facts) {
     try {
       const { status: outcome, latest } = await api('/api/update-check', {});
       if (outcome === 'available' && latest?.version) {
-        status.textContent = `发现新版本 v${latest.version}。`;
+        status.textContent = `发现新版本 ${applicationVersionLabel(latest)}。`;
         if (latest.requiresMigrationReview === true) status.textContent += '升级前请备份工作区，并确认旧数据可迁移。';
         const link = el('a', latest.downloadUrl ? '下载更新' : '查看下载页面', 'update-download');
         link.href = latest.downloadUrl || latest.pageUrl;
@@ -807,6 +808,7 @@ async function system() {
   const build = await loadApplicationBuild();
   facts.append(el('dt', '应用版本'), el('dd', applicationVersionLabel(build)));
   if (view === 'update') {
+    if (build.development) facts.append(el('dt', '构建渠道'), el('dd', '开发构建'));
     if (build.license === 'AGPL-3.0-or-later') {
       const terms = el('dd');
       const link = el('a', 'AGPL-3.0-or-later');

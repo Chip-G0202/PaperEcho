@@ -22,7 +22,7 @@ async function fixture(t, layout = 'installed') {
   const env = { PAPERECHO_LAYOUT: layout, PAPERECHO_APPLICATION_ROOT: app, ...(layout === 'installed' ? { PAPERECHO_DATA_ROOT: path.join(root, 'data') } : {}), PAPERECHO_SKIP_DOTENV: '1', ...tokens };
   const paths = resolveRuntimePaths({ env }); await fs.mkdir(path.join(paths.userDataRoot, 'config'), { recursive: true });
   await fs.writeFile(path.join(paths.userDataRoot, 'input.json'), '[]');
-  await fs.writeFile(paths.configPath, JSON.stringify({ schemaVersion: 2, mode: 'local', common: { llm: { enabled: false, mode: 'disabled' }, email: { enabled: false } }, local: { input: '../input.json', outputRoot: '../local' } }));
+  await fs.writeFile(paths.configPath, JSON.stringify({ schemaVersion: 6, mode: 'local', common: { llm: { enabled: false, mode: 'disabled' }, email: { enabled: false } }, local: { input: '../input.json', outputRoot: '../local' } }));
   const context = await resolveApplicationRuntimeContext({ cwd: app, env, readOnly: true });
   const services = createControlServices({ root: app, env, context });
   const log = new RuntimeLog({ env }); assert.equal((await log.write('RUNNER_STARTED')).ok, true);
@@ -187,7 +187,13 @@ test('only explicit authenticated POST exports; Doctor GET and rejected requests
   assert.equal((await f.post('/api/%2e%2e/support-bundle')).status, 404);
   assert.equal((await f.post('/api/support-bundle', {}, JSON.stringify({ data: 'x'.repeat(65536) }))).status, 413);
   assert.equal(f.exports(), 0);
-  const response = await f.post('/api/support-bundle'); assert.equal(response.status, 200); await unpack(response.bytes);
+  const response = await f.post('/api/support-bundle'); assert.equal(response.status, 200);
+  const ready = JSON.parse((await f.request('/api/ready')).bytes);
+  const { runtime } = await unpack(response.bytes);
+  assert.match(runtime.product.version, /\d+\.\d+\.\d+/);
+  for (const key of ['coreBuild', 'apiBuild', 'assetBuild', 'bridgeProtocol']) {
+    assert.equal(runtime.product.buildIdentity[key], ready[key]);
+  }
   assert.equal(response.headers['content-type'], 'application/zip'); assert.equal(response.headers['cache-control'], 'no-store'); assert.equal(response.headers['x-content-type-options'], 'nosniff');
   assert.equal(response.headers['content-disposition'], 'attachment; filename="paperecho-support.zip"');
   assert.equal(f.exports(), 1); assert.deepEqual(await snapshot(f.paths.userDataRoot), before);

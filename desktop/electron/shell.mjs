@@ -59,10 +59,12 @@ export function startupDiagnostic(error, stage) {
 export function allowedDocument(value, origin) {
   try { const u = new URL(value); return u.origin === origin && u.pathname === '/' && !u.search && !u.username && !u.password; } catch { return false; }
 }
-// Only the official repository, stable release pages and distribution asset paths open in the browser.
+// Open official release, license and immutable source links from the workbench.
 export function allowedExternalLink(value, documentURL, origin) {
   if (!allowedDocument(documentURL, origin)) return false;
   if (value === 'https://github.com/Chip-G0202/PaperEcho') return true;
+  if (value === 'https://www.gnu.org/licenses/agpl-3.0.html') return true;
+  if (/^https:\/\/github\.com\/Chip-G0202\/PaperEcho\/tree\/[0-9a-f]{40}$/.exec(value)?.[0] === value) return true;
   const release = /^https:\/\/github\.com\/Chip-G0202\/PaperEcho\/releases\/(tag|download)\/(v?\d+\.\d+(?:\.\d+)?(?:(?:\+|%2[Bb])[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?:\/([^/]+))?$/.exec(value);
   if (!release || release[0] !== value) return false;
   if (release[1] === 'tag') return !release[3];

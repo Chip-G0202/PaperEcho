@@ -57,9 +57,15 @@ test('real HTTP session/Host/Origin/CSRF and credentials remain guarded', async 
   assert.equal(JSON.stringify(credentials.json).includes('process.env'), false);
 });
 
-test('desktop external links allow only the exact public repository from the trusted workbench', () => {
+test('desktop opens exact official links only from the trusted workbench', () => {
  const origin='http://127.0.0.1:8765', url='https://github.com/Chip-G0202/PaperEcho';
  assert.equal(allowedExternalLink(url, origin+'/#home', origin),true);
+ const source = url + '/tree/' + 'a'.repeat(40);
+ assert.equal(allowedExternalLink(source, origin+'/#system/update', origin), true);
+ assert.equal(allowedExternalLink('https://www.gnu.org/licenses/agpl-3.0.html', origin+'/#system/update', origin), true);
+ assert.equal(allowedExternalLink(source+'?token=private', origin+'/#system/update', origin), false);
+ assert.equal(allowedExternalLink(source+'\n', origin+'/#system/update', origin), false);
+ assert.equal(allowedExternalLink(source, 'https://evil.invalid/', origin), false);
  for (const value of [url+'?token=private',url+'#fragment',url+'/',url+'/issues','http://github.com/Chip-G0202/PaperEcho','https://github.com.evil.invalid/Chip-G0202/PaperEcho','file:///tmp/test','javascript:alert(1)']) assert.equal(allowedExternalLink(value, origin+'/#home', origin),false);
  for (const page of ['https://evil.invalid/',origin+'/api/session',origin+'/?x', 'data:text/html,test']) assert.equal(allowedExternalLink(url,page,origin),false);
 });
