@@ -16,7 +16,7 @@ async function fixture(t) {
   t.after(() => fs.rm(owned, { recursive: true, force: true }));
   const sources = ['desktop/electron/headless.mjs', 'workflow/tools/lib/runtime_config.mjs', 'workflow/tools/runner/main.mjs', 'config/paperecho.config.example.json'];
   const contents = { 'PaperEcho.exe': 'dummy executable', 'PaperEcho-headless.cmd': 'dummy launcher', 'resources/app.asar': 'dummy ASAR',
-    version: '44.7.2', 'resources/core/package.json': JSON.stringify({ name: 'paperecho-core', version: '2.6.0', type: 'module', dependencies: {} }) };
+    version: '44.7.2', 'resources/core/package.json': JSON.stringify({ name: 'paperecho-core', version: '3.0.0', type: 'module', dependencies: {} }) };
   for (const source of sources) contents['resources/core/' + source] = 'export const dummy = true;';
   for (const [file, value] of Object.entries(contents)) { await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true }); await fs.writeFile(path.join(root, file), value); }
   const input = { root, parent: owned, sources, modules: [], gitCommit: commit, dirty: false, builtAt: '2026-10-20T00:00:00.000Z', inspect };
@@ -44,7 +44,7 @@ test('AGPL runtime manifests require and inventory the actual license and source
 
 test('manifest records actual file SHA256, version, commit, entries, tool versions and Runtime Root contract', async t => {
   const f = await fixture(t), result = await f.verify();
-  assert.equal(result.appVersion, '2.6.0'); assert.equal(result.gitCommit, commit); assert.equal(result.evidence, 'MOCK');
+  assert.equal(result.appVersion, '3.0.0'); assert.equal(result.gitCommit, commit); assert.equal(result.evidence, 'MOCK');
   assert.equal(f.manifest.electronVersion, '44.7.2'); assert.equal(f.manifest.packagerVersion, '20.3.0'); assert.equal(f.manifest.fusesVersion, '2.1.3');
   assert.deepEqual(f.manifest.runtime.layouts, ['installed', 'portable']);
   assert.equal(f.manifest.runtime.owner, 'resources/core/workflow/tools/lib/runtime_config.mjs');
@@ -58,7 +58,7 @@ test('manifest records actual file SHA256, version, commit, entries, tool versio
 test('missing resource and missing dependency fail closed', async t => {
   const f = await fixture(t); await fs.unlink(path.join(f.root, 'PaperEcho-headless.cmd'));
   await assert.rejects(f.verify(), /RELEASE_RESOURCE_MISSING/);
-  const g = await fixture(t); await fs.writeFile(path.join(g.root, 'resources/core/package.json'), JSON.stringify({ name: 'paperecho-core', version: '2.6.0', type: 'module', dependencies: { dummy: '1.0.0' } }));
+  const g = await fixture(t); await fs.writeFile(path.join(g.root, 'resources/core/package.json'), JSON.stringify({ name: 'paperecho-core', version: '3.0.0', type: 'module', dependencies: { dummy: '1.0.0' } }));
   await assert.rejects(g.verify(), /RELEASE_DEPENDENCY_MISSING/);
 });
 test('modified payload, forged hash and additional manifest fields are rejected', async t => {

@@ -1,3 +1,4 @@
+import { projectVersion } from '../lib/project_version.mjs';
 import { semanticScholarController, semanticScholarLimit, semanticScholarFailure, semanticScholarMessage } from '../lib/semantic_scholar_request_policy.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { workflowCancellationSignal } from '../lib/workflow_cancellation.mjs';
@@ -345,7 +346,7 @@ export async function fetchCrossrefRescue(intent, config = {}, { profile = "week
         if (intent.dateRange?.from) filters.push(`from-pub-date:${intent.dateRange.from}`);
         if (intent.dateRange?.to) filters.push(`until-pub-date:${intent.dateRange.to}`);
         if (filters.length) url.searchParams.set('filter',filters.join(','));
-        const headers={'User-Agent':'PaperEcho/2.7'};
+        const headers={'User-Agent':`PaperEcho/${projectVersion}`};
         if (config.mailto) headers['User-Agent'] += ` (mailto:${config.mailto})`;
         const response=await fetchResponseWithRetry(url,{
           fetchImpl:async (target,options) => {
@@ -429,7 +430,7 @@ export async function fetchEuropePmcRescue(intent, config = {}, {profile='weekly
           if(signal?.aborted)throw new Error('EUROPE_PMC_CANCELED');
           nextEuropePmcRequestAt=Date.now()+1000; // Conservative client pacing, not an official service quota.
           return fetchImpl(target,options);
-        },signal,redirect:'error',headers:{'User-Agent':'PaperEcho/2.7'},timeoutMs:europePmcLimit(config.timeout_ms,15000,30000),concurrencyController:controller || europePmcController,retrySleep:wait,retryDelayMs:600,
+        },signal,redirect:'error',headers:{'User-Agent':`PaperEcho/${projectVersion}`},timeoutMs:europePmcLimit(config.timeout_ms,15000,30000),concurrencyController:controller || europePmcController,retrySleep:wait,retryDelayMs:600,
         beforeAttempt:()=>{if(signal?.aborted)throw new Error('EUROPE_PMC_CANCELED');if(metrics.requestCount>=requestBudget)throw new Error('EUROPE_PMC_REQUEST_BUDGET_EXCEEDED');metrics.requestCount++;},
         shouldRetry:error=>!signal?.aborted && metrics.requestCount<requestBudget && Number(error.retryAfterMs || 0)<=10000 && ([429,503].includes(error.status) || error.status>=500 || !error.status && !/^EUROPE_PMC_/.test(error.message)),
         onAttemptFailure:failureObserver(metrics),errorFromResponse:response=>new Error(response.status===429?'EUROPE_PMC_RATE_LIMITED':response.status===503?'EUROPE_PMC_UNAVAILABLE':response.status===403?'EUROPE_PMC_FORBIDDEN':'EUROPE_PMC_HTTP'),

@@ -102,7 +102,7 @@ test('reports network failure, timeout and quota separately and allows a failed 
 
 test('identifies source build from code metadata without promoting it to a published version', async () => {
   const build = await readUpdateBuild();
-  assert.equal(build.version, '2.6.0');
+  assert.equal(build.version, '3.0.0');
   assert.equal(build.development, true);
   assert.match(build.commit, /^[a-f0-9]{8,40}$/);
 });

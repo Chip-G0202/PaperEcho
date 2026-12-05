@@ -17,14 +17,14 @@ export async function upgradeFileHashes(root) {
     if (entry.isDirectory()) await walk(file); else map[path.relative(root, file)] = sha256(await fs.readFile(file));
   } } await walk(root); return map;
 }
-export async function upgradeFixture(t, { legacy = false, schema = 6, layout = legacy ? 'dev' : 'installed', targetLayout = 'installed', applicationRoot, secret = true, externalSecretName = '', fixtureRoot, makeBackup = true } = {}) {
+export async function upgradeFixture(t, { legacy = false, schema = 6, layout = legacy ? 'dev' : 'installed', targetLayout = 'installed', targetVersion = '3.0.0', applicationRoot, secret = true, externalSecretName = '', fixtureRoot, makeBackup = true } = {}) {
   const base = path.join(repo, 'tests/runs/upgrade'); await fs.mkdir(base, { recursive: true });
   if (fixtureRoot && (path.dirname(fixtureRoot) !== path.join(repo, 'tests/runs/phase6b') || !/^[a-f0-9-]{36}$/.test(path.basename(fixtureRoot)))) throw new Error('FIXTURE_SCOPE_INVALID');
   const root = fixtureRoot || await fs.mkdtemp(path.join(base, '兼容 & 只读-')); t?.after(() => fs.rm(root, { recursive: true, force: true }));
   const app = path.join(root, 'old-program'); const targetApp = applicationRoot || path.join(root, 'new-program');
   const data = layout === 'dev' ? app : layout === 'portable' ? path.join(app, 'data') : path.join(root, 'old-data');
   const target = targetLayout === 'portable' ? path.join(targetApp, 'future-data-' + path.basename(root)) : path.join(root, 'new-data');
-  if (!applicationRoot) await writeUpgradeFixture(path.join(targetApp, 'resources/core/package.json'), { name: 'paperecho-core', version: '2.6.0', type: 'module' });
+  if (!applicationRoot) await writeUpgradeFixture(path.join(targetApp, 'resources/core/package.json'), { name: 'paperecho-core', version: targetVersion, type: 'module' });
   if (legacy) {
     await writeUpgradeFixture(path.join(app, 'package.json'), { name: 'paperecho' });
     await writeUpgradeFixture(path.join(app, 'workflow/tools/lib/runtime_config.mjs'), await fs.readFile(path.join(repo, 'tests/helpers/upgrade-v2.5-runtime-contract.txt'), 'utf8'));

@@ -39,7 +39,7 @@ test('native installer inspection reads an uninstalled test database without cha
 });
 
 async function fixture(t) {
-  const f = await upgradeFixture(t, { layout: 'installed', legacy: false });
+  const f = await upgradeFixture(t, { layout: 'installed', legacy: false, targetVersion: '2.6.0' });
   await writeUpgradeFixture(path.join(f.app, 'PaperEcho-headless.cmd'), 'dummy-unexecuted-headless');
   await writeUpgradeFixture(path.join(f.app, 'resources/core/workflow/tools/lib/restore_service.mjs'), 'dummy-unexecuted-recovery-contract');
   const installers = {};

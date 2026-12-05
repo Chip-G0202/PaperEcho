@@ -224,3 +224,27 @@ Windows packaged Gate 复用 `node tests/helpers/packaged_startup.mjs`：逐字�
 - 将每个包的 Git commit、版本及 SHA256 与公开的不可变源码归档核对。归档包含原始前端与后端源码、锁文件、必要构建和安装脚本、接口定义及适用第三方源码。检查软件更新页的对应源码链接可达，或由下游设置适用于自身修改的源码入口。
 - 实际检查 npm 随包许可证、Electron/Chromium/Node 声明、Windows PowerShell notices 和真实 DSH 宿主条款。依赖、资源或贡献授权尚未核实的事项须在公开分发前处理。合规验收使用包内的实际文件，不能只检查 package.json。
 - 版本冻结与正式产物另按 Stage 8B/8C 执行。实机升级覆盖 v2.6、源码、DMG 原位替换、NSIS 原位升级、DSH 单装与升级、多入口共用 Core。使用隔离历史副本验证数据与凭据引用保全、中断恢复和回滚。
+
+## v3.0.0 发行清单
+
+本表是 v3.0.0 的产物清单及 Stage 8C 构建入口。已提交的根 `package.json` 是产品版本权威。Stage 8B 只冻结源码，正式产物的完整提交号、文件名、字节数、SHA256 和构建清单由 Stage 8C 实际回填。
+
+| 产物 | 构建入口 | 资源、目标与安装 |
+| --- | --- | --- |
+| macOS DMG | 以 Mac 为构建管理端，在冻结提交安装两清单的锁定依赖后执行 `npm run package:dmg --prefix desktop/electron` | Apple Silicon arm64，Electron 及内置 Node，`com.electron.paperecho`，Core 与许可证置于 Resources。沿用 ad hoc 签名。核对 SHA256 后拖入 Applications。升级及回滚使用独立备份。 |
+| Windows 安装型 EXE | 从 Mac 管理现有 `.github/workflows/windows-setup-manual.yml`。该任务在 Windows x64 runner 上使用 PowerShell 7，运行 `npm run package:setup:win --prefix desktop/electron`。 | 用户级 NSIS、Windows x64、`com.electron.paperecho`，含 Electron/Node 与 PowerShell 7。安装路径可选，工作区独立于程序目录。由用户 Windows PC 做实际安装、原位升级、卸载与数据保全验收。 |
+| DSH 完整应用插件 | 在 Stage 8C 获授权后，为同一已核验提交建立本地匹配版本标签，再运行 `node integrations/dsh-cordis/pack.mjs <新输出目录> --application --release`。 | 版本从 Core 自动生成。归档包括完整 Core、工作台、Cordis 组件、第三方依赖和许可。官方 DSH `0.2.2-rc.5` 的 macOS Web Client 已有证据，原生及 Windows 待验。通过宿主管理器离线单次安装，通过正常活动 Core 门禁升级，卸载保留数据。 |
+| 对应源码及公开 Skills | 使用下列源码归档命令。四项公开 Skills、CLI、Schema 6 模板、锁文件及构建安装脚本随源码提供。 | 核验归档与实际构建同提交，附第三方声明及适用第三方源码。轻量双击入口按 [ICON-ENTRY](../desktop/browser-workbench/ICON-ENTRY.md) 从冻结源码生成；它使用已有 Core，单独交付时需保留启动与停止文件。 |
+
+先核对工作树干净、准备构建依赖及冻结提交。正式 GitHub Release 的附件要公开提供对应源码，附已生成的校验和。归档的 Git commit 不从可变分支名推断。
+
+```sh
+commit=$(git rev-parse HEAD)
+git archive --format=tar.gz --prefix=PaperEcho-3.0.0/ \
+  --output=PaperEcho-3.0.0-source.tar.gz "$commit"
+shasum -a 256 PaperEcho-3.0.0-source.tar.gz
+```
+
+源码归档前检查跟踪路径与敏感内容边界。发布时核对对应源码覆盖 Electron、Node、PowerShell 等再分发组件适用的许可与源码义务，保留原 notices。官方 DSH 源码和已核验宿主元数据标明 MIT，PaperEcho 的安装包独立分发。目标宿主二进制附带条款、第三方资源和最终包内声明须另验。将 [CHANGELOG 的 v3.0.0 条目](../CHANGELOG.md#300) 用于 GitHub Release，发布时将其中升级指南链接指向实际发行提交。
+
+Stage 8D 沿用[升级与实机验收](upgrade-acceptance.md)。至少验证 macOS/Windows 实际安装、v2.6 备份及原工作区迁移、原生 DSH 评级和重启读回、多入口同一 Core。Zotero、付费 AI、Semantic Scholar 及通知按授权和测试账户安排。Semantic Scholar 匿名 429 的既有记录继续有效。

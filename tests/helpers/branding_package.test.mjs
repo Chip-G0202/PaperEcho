@@ -34,7 +34,7 @@ test('native icons derive from the canonical SVG, preserve alpha and provide com
 
 test('Mac, EXE, window and NSIS icon paths preserve the existing application identity and installer scope',async()=>{
  const mac=macOptions('/fixture',{},'44.7.2'),win=setupConfiguration('/fixture','Setup.exe');
- assert.equal(mac.icon,path.join(icons,'paperecho.icns'));assert.equal(mac.appVersion,'2.6.0');assert.equal(appVersion,'2.6.0');assert.equal(macBundleId,'com.electron.paperecho');
+ assert.equal(mac.icon,path.join(icons,'paperecho.icns'));assert.equal(mac.appVersion,'3.0.0');assert.equal(appVersion,'3.0.0');assert.equal(macBundleId,'com.electron.paperecho');
  assert.equal(win.appId,macBundleId);assert.equal(win.win.icon,path.join(icons,'paperecho.ico'));
  assert.equal(win.nsis.installerIcon,win.win.icon);assert.equal(win.nsis.uninstallerIcon,win.win.icon);assert.equal(win.nsis.oneClick,false);assert.equal(win.nsis.perMachine,false);assert.equal(win.nsis.allowElevation,false);assert.equal(win.nsis.allowToChangeInstallationDirectory,true);
  const main=await fs.readFile(path.join(repo,'desktop/electron/main.mjs'),'utf8');assert.match(main,/icon: app.isPackaged \? path.join\(process.resourcesPath, 'core\/desktop\/electron\/icons\/paperecho.png'\)/);

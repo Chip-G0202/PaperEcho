@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
+import { projectVersion } from './project_version.mjs';
 import path from 'node:path';
 import { resolveRuntimePaths, prepareRuntimePaths, resolveApplicationRuntimeContext } from './runtime_config.mjs';
 import { BackupService, BACKUP_DATA_OWNERS, backupSafePath, backupSourceSelection, inspectBackupSources, readBackupFile } from './backup_service.mjs';
@@ -18,7 +19,9 @@ import { inspectWindowsInstaller } from './windows_installer_metadata.mjs';
 import { manageOsSchedule } from './os_scheduler_management.mjs';
 import { WindowsTaskScheduler } from './windows_task_scheduler.mjs';
 
-export const UPGRADE_COMPATIBILITY = Object.freeze({ targetRelease: '2.6', targetSchema: 6, readableSchemas: [1, 2, 3, 4, 5, 6],
+const projectReleaseLine = projectVersion.split('.').slice(0, 2).join('.');
+
+export const UPGRADE_COMPATIBILITY = Object.freeze({ targetRelease: projectReleaseLine, targetSchema: 6, readableSchemas: [1, 2, 3, 4, 5, 6],
   previewSchemas: [3, 4, 5, 6], legacyTag: '2b5e65e0df376f67c2bee26fbc527264ddb8dd69', taggedSchema: 6,
   legacyRuntimeSha256: 'e26f18695b5c907a669d9e4190ff4476c7dc70514a0fce42beda34015be753de',
   backupSchema: 1, backupReleaseLine: '2.6', restoreContract: 1, ledgerSchema: 1, receiptSchema: 2 });
@@ -41,15 +44,20 @@ async function inspectReinstallSchedule(sourceEnv, paths) {
 
 // Metadata identifies a contract family, not a signed executable. The old tag
 // has no package version: only its exact public Runtime Root fingerprint is used.
-async function releaseEvidence(app, layout) {
-  const metadata = await readBoundedJson(app, path.join(app, 'resources/core/package.json'));
+async function releaseEvidence(app, layout, { target = false, resourceRoot = path.join(app, 'resources/core') } = {}) {
+  const metadata = await readBoundedJson(resourceRoot, path.join(resourceRoot, 'package.json'));
   const old = path.join(app, 'workflow/tools/lib/runtime_config.mjs'); let legacy = false;
   await backupSafePath(old);
   if (await exists(old)) { const bytes = await readBackupFile(old, 65536); try { legacy = sha256(bytes.toString('utf8').replace(/\r\n/g, '\n')) === UPGRADE_COMPATIBILITY.legacyRuntimeSha256; } finally { bytes.fill(0); } }
   if (metadata?.version !== undefined) {
-    if (metadata.name !== 'paperecho-core' || typeof metadata.version !== 'string' || !/^2\.6\.\d+$/.test(metadata.version)) throw error('UPGRADE_VERSION_UNSUPPORTED');
+    const packaged = metadata.name === 'paperecho-core';
+    const current = target && metadata.version === projectVersion
+      && (packaged || metadata.name === 'paperecho' && resourceRoot === app);
+    const previous = packaged && typeof metadata.version === 'string' && /^2\.6\.\d+$/.test(metadata.version);
+    if (!current && !previous) throw error('UPGRADE_VERSION_UNSUPPORTED');
     if (legacy) throw error('UPGRADE_VERSION_CONFLICT');
-    return { releaseLine: '2.6', evidence: 'packaged-core-metadata', resourceRoot: path.join(app, 'resources/core') };
+    return { releaseLine: current ? projectReleaseLine : '2.6', version: metadata.version,
+      evidence: packaged ? 'packaged-core-metadata' : 'source-core-metadata', resourceRoot };
   }
   const rootMetadata = await readBoundedJson(app, path.join(app, 'package.json'));
   if (rootMetadata?.version !== undefined) throw error('UPGRADE_VERSION_UNSUPPORTED');
@@ -75,7 +83,7 @@ export class UpgradePreflightService {
         || inside(options.sourceApplicationRoot, options.sourceDataRoot) || inside(options.sourceDataRoot, options.sourceApplicationRoot)
         || inside(options.sourceApplicationRoot, options.backup) || inside(options.sourceDataRoot, options.backup)) throw error('UPGRADE_REINSTALL_ROOT_UNSAFE');
       const preview = await this.inspect(options);
-      if (preview.status !== 'PASS' || preview.source.schema !== 6 || preview.source.releaseLine !== '2.6') return { ...blocked('UPGRADE_REINSTALL_PREFLIGHT_BLOCKED'), checks: preview.checks };
+      if (preview.status !== 'PASS' || preview.source.schema !== 6 || preview.source.releaseLine !== '2.6' || preview.target.releaseLine !== '2.6') return { ...blocked('UPGRADE_REINSTALL_PREFLIGHT_BLOCKED'), checks: preview.checks };
       const pkg = await readBoundedJson(options.sourceApplicationRoot, path.join(options.sourceApplicationRoot, 'resources/core/package.json'));
       const metadata = []; let testOnly = this.installerInspector !== inspectWindowsInstaller || this.volume !== inspectRestoreVolume || this.scheduleInspector !== inspectReinstallSchedule;
       for (const role of ['old', 'new']) {
@@ -135,7 +143,7 @@ export class UpgradePreflightService {
   async inspect({ sourceApplicationRoot, sourceDataRoot, sourceLayout, targetDataRoot, targetLayout, backup, password } = {}) {
     const checks = []; const add = (checkId, status) => checks.push({ checkId, status });
     let source = { releaseLine: null, schema: null, layout: ['dev', 'portable', 'installed'].includes(sourceLayout) ? sourceLayout : null };
-    const target = { releaseLine: '2.6', schema: 6, layout: ['portable', 'installed'].includes(targetLayout) ? targetLayout : null };
+    const target = { releaseLine: null, schema: 6, layout: ['portable', 'installed'].includes(targetLayout) ? targetLayout : null };
     const result = extra => ({ schemaVersion: 1, scope: 'offline-upgrade-plan', status: checks.some(c => c.status === 'BLOCKED') ? 'BLOCKED' : checks.some(c => c.status === 'UNKNOWN') ? 'UNKNOWN' : checks.some(c => c.status === 'WARN') ? 'WARN' : 'PASS',
       source, target, checks, executionAllowed: false, osMutation: false, ...extra });
     try {
@@ -154,8 +162,12 @@ export class UpgradePreflightService {
       const evidence = await releaseEvidence(sourceApplicationRoot, sourceLayout);
       source = { ...source, releaseLine: evidence.releaseLine, evidence: evidence.evidence, ...(evidence.revision ? { revision: evidence.revision } : {}) };
       add('source.version', evidence.releaseLine ? 'PASS' : 'UNKNOWN');
-      const targetEvidence = await releaseEvidence(host.applicationRoot, targetLayout);
-      add('target.version', targetEvidence.releaseLine === '2.6' ? 'PASS' : 'UNKNOWN');
+      const packagedCore = path.join(host.applicationRoot, 'resources/core');
+      const resourceRoot = host.resourceRoot === host.applicationRoot
+        && (await exists(path.join(packagedCore, 'package.json'))) ? packagedCore : host.resourceRoot;
+      const targetEvidence = await releaseEvidence(host.applicationRoot, targetLayout, { target: true, resourceRoot });
+      target.releaseLine = targetEvidence.version ? targetEvidence.releaseLine : null;
+      add('target.version', target.releaseLine ? 'PASS' : 'UNKNOWN');
       const env = controls(sourceApplicationRoot, sourceDataRoot, sourceLayout, evidence.resourceRoot);
       const paths = prepareRuntimePaths(resolveRuntimePaths({ env }), { readOnly: true });
       const targetPaths = prepareRuntimePaths(resolveRuntimePaths({ applicationRoot: host.applicationRoot, env: controls(host.applicationRoot, targetDataRoot, targetLayout, host.resourceRoot) }), { readOnly: true });
@@ -247,7 +259,7 @@ export class UpgradePreflightService {
           customExternalReferenceCount: external.filter(name => !CONTROL_SECRET_NAMES.includes(name)).length, copyEnvironmentValues: false },
         rollback: { backupVerified: verified, backupSchema: 1, restoreContract: 1, originalProgramAndDataRequired: true, historyActivation: false, actualCrossVersionRestoreTested: false },
         releaseGates: ['PHASE6B_ISOLATED_EXECUTION_AND_ROLLBACK', 'PHASE3A_INSTALLER_BLOCKED', 'PHASE5B_OS_REGISTRATION_UNVERIFIED', 'SIGNING_AND_MACOS_UNVERIFIED'] };
-      plan.id = sha256(JSON.stringify({ ...plan, sourceDataRoot, targetDataRoot }));
+      plan.id = sha256(JSON.stringify({ ...plan, sourceDataRoot, targetDataRoot, targetVersion: targetEvidence.version || null }));
       return result({ compatibility: UPGRADE_COMPATIBILITY, plan, ownerCoverage: owners, manualActions: external.length ? ['REPROVISION_EXTERNAL_CREDENTIALS', 'COMPLETE_PHASE6B_AND_RELEASE_GATES'] : ['COMPLETE_PHASE6B_AND_RELEASE_GATES'] });
     } catch (e) { add(safeCode(e), 'BLOCKED'); return result(); }
   }

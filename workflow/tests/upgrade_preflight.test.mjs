@@ -31,7 +31,7 @@ test('current schema 6 and source layouts have stable offline plans, and target 
   for (const layout of ['dev', 'portable', 'installed']) for (const targetLayout of ['portable', 'installed']) {
     const f = await upgradeFixture(t, { layout, targetLayout, secret: false });
     const report = await unchanged(f, () => f.inspect()); assert.equal(report.status, 'PASS', JSON.stringify(report.checks));
-    assert.equal(report.source.releaseLine, '2.6'); assert.equal(report.plan.sourceLayout, layout); assert.equal(report.plan.targetLayout, targetLayout);
+    assert.equal(report.source.releaseLine, '2.6'); assert.equal(report.target.releaseLine, '3.0'); assert.equal(report.plan.sourceLayout, layout); assert.equal(report.plan.targetLayout, targetLayout);
     assert.equal(report.plan.secrets.localFile, false); assert.equal(report.plan.owners.find(o => o.id === 'secrets').status, 'not-present');
   }
 });

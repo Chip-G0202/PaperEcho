@@ -153,7 +153,7 @@ test('System application version reads packaged code metadata, never workspace o
   assert.equal((await readUpdateBuild({ root })).sourceUrl, 'https://github.com/Chip-G0202/PaperEcho/tree/' + commit);
   const { version, development, license } = (await app.get('/api/version')).json;
   assert.equal(license, 'AGPL-3.0-or-later');
-  assert.equal(version, '2.6.0');
+  assert.equal(version, '3.0.0');
   assert.equal(development, true);
   assert.equal((await app.request('/api/version')).status, 403);
   for (const value of [{ name: 'paperecho-compat', version: '2.5.0' }, { name: 'paperecho-core', version: 'invalid' }, {}, '{']) {

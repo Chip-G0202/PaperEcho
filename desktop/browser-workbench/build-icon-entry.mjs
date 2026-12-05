@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { projectVersion } from '../../workflow/tools/lib/project_version.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const icons = path.resolve(here, '../electron/icons');
 export async function buildMacIconEntry(destination) {
@@ -22,7 +23,8 @@ export async function buildMacIconEntry(destination) {
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleExecutable</key><string>open-workbench</string>
 <key>CFBundleIconFile</key><string>paperecho.icns</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>${projectVersion}</string>
+<key>CFBundleVersion</key><string>${projectVersion}</string>
 <key>LSUIElement</key><true/>
 </dict></plist>
 `, { flag: 'wx' });

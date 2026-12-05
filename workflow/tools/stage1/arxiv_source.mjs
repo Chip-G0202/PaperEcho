@@ -1,3 +1,4 @@
+import { projectVersion } from '../lib/project_version.mjs';
 import path from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {XMLParser,XMLValidator} from 'fast-xml-parser';
@@ -87,7 +88,7 @@ export async function fetchArxiv(intent,config={}, {root='',profile='weekly',sta
     const request=async(params,phase)=>{
       if(pages>=maxPages)throw new Error('ARXIV_PAGE_LIMIT');
       const url=new URL('https://export.arxiv.org/api/query');for(const [key,value] of Object.entries(params))url.searchParams.set(key,String(value));
-      const response=await fetchResponseWithRetry(url,{fetchImpl,signal,redirect:'error',headers:{'User-Agent':'PaperEcho/2.7'},timeoutMs:arxivLimit(config.timeout_ms,15000,30000),concurrencyController:controller,retrySleep:wait,retryDelayMs:3000,
+      const response=await fetchResponseWithRetry(url,{fetchImpl,signal,redirect:'error',headers:{'User-Agent':`PaperEcho/${projectVersion}`},timeoutMs:arxivLimit(config.timeout_ms,15000,30000),concurrencyController:controller,retrySleep:wait,retryDelayMs:3000,
         beforeAttempt:()=>{if(signal?.aborted)throw new Error('ARXIV_CANCELED');if(metrics.requestCount>=budget)throw new Error('ARXIV_REQUEST_BUDGET_EXHAUSTED');metrics.requestCount++;},
         shouldRetry:error=>!signal?.aborted&&metrics.requestCount<budget&&Number(error.retryAfterMs || 0)<=10000&&(error.status===429||error.status>=500||!error.status&&!/^ARXIV_/.test(error.message)),
         onAttemptFailure:({error})=>{metrics.errorCount++;if(error.status===429)metrics['429Count']++;},errorFromResponse:async response=>{try{await response.body?.cancel?.();}catch{}return new Error(response.status===429?'ARXIV_RATE_LIMITED':response.status===503?'ARXIV_UNAVAILABLE':response.status>=500?'ARXIV_SERVER':'ARXIV_HTTP');},
