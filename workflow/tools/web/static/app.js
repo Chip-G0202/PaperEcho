@@ -1801,7 +1801,9 @@ const runtimePathFields = {
   web: [{ id: 'web.userId', required: true }],
 };
 function runtimePathOptions(selected, onChange) {
-  const fieldset = el('fieldset', undefined, 'runtime-path-options'); fieldset.append(el('legend', '选择运行路径')); const name = `runtime-path-${crypto.randomUUID()}`;
+  const fieldset = el('fieldset', undefined, 'runtime-path-options');
+  fieldset.setAttribute('aria-labelledby', 'runtime-path-heading');
+  const name = `runtime-path-${crypto.randomUUID()}`;
   for (const [key, path] of Object.entries(runtimePaths)) {
     const input = el('input'); input.type = 'radio'; input.name = name; input.value = key; input.checked = selected === key; input.id = `runtime-${key}-${crypto.randomUUID()}`; input.setAttribute('aria-label', path.title); input.addEventListener('change', () => onChange(key));
     const copy = el('span', undefined, 'runtime-path-copy'); copy.append(el('strong', path.title), el('span', path.summary));
@@ -2280,7 +2282,10 @@ async function settings(group = settingsGroup, view = settingsView) {
     await appendAiService(body, data, refreshModel, credentials); return;
   }
   if (settingsGroup === 'runtime') {
-    const section = el('section', undefined, 'settings-section runtime-settings'); section.append(el('h3', '选择运行路径', 'section-header'), el('p', '三种路径互斥；只显示当前路径需要的设置。固定启动入口仍会校验路径一致性。', 'meta'));
+    const section = el('section', undefined, 'settings-section runtime-settings');
+    const heading = el('h3', '选择运行路径', 'section-header');
+    heading.id = 'runtime-path-heading';
+    section.append(heading, el('p', '三种路径互斥；只显示当前路径需要的设置。固定启动入口仍会校验路径一致性。', 'meta'));
     const mode = data.find((entry) => entry.id === 'runtime.mode');
     if (!mode?.available) { section.append(el('p', '当前配置尚未提供运行路径字段。', 'empty-state')); body.append(section); return; }
     let selectedMode = mode.value || mode.effectiveValue;
