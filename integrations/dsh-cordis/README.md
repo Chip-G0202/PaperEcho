@@ -14,7 +14,7 @@
 
 1. 退出要安装插件的 DSH 实例。使用官方 CLI 安装已核验的本地 npm 候选包，将 `desktop` 替换成实际 profile 名称。
    ```sh
-   "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "/absolute/path/to/paperecho-dsh-cordis-0.1.0.tgz" --offline --ignore-scripts
+   "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "/absolute/path/to/paperecho-dsh-cordis-<version>.tgz" --offline --ignore-scripts
    ```
 2. 启动要授权的 PaperEcho 工作区。在同一 PaperEcho 入口所使用的 CLI 环境中运行 `paperecho status --dsh-identity`。源码环境可用 `node workflow/tools/runner/cli.mjs status --dsh-identity`。如工作台使用显式数据根，追加 `--user-data-root /absolute/workspace`。从就绪结果的 `dsh` 对象复制 `endpoint`、`workspace` 和 `publicKey`，并通过 DSH 的配置编辑器设置 `paperecho-readonly`。只有确需开放的 profile 才将 `allowReadAccess` 改为 `true`。
 3. 重新加载或启动该 profile。调用 `paperecho_inspect` 的 `availability`，再按需查询任务状态或报告计数。撤销授权时将 `allowReadAccess` 改为 `false` 并重新加载。也可以直接停用组件 `paperecho-readonly`。
@@ -29,3 +29,7 @@ DSH 管理端支持按 bundle 或组件停启。终端卸载使用 `dsh plugin -
 - 工作台未启动时先启动相应工作区。若 CLI 就绪结果缺少 `dsh`，请确认 Core 支持本功能及缓存权限正常。恢复模式保持原有安全门禁，插件不绕过该门禁。
 
 插件仅使用 DSH Host 工具注册服务，包中随附中英文资源和图标。
+
+## 构建
+
+从源码仓库执行 `node integrations/dsh-cordis/pack.mjs <输出目录>`。候选包从 PaperEcho 主版本生成 npm 版本，附带 Git 提交及包内容指纹。构建结果包含包路径、文件清单和 SHA256。正式构建追加 `--release`，并从与主版本标签一致的干净源码构建。安装生成的 tarball；构建脚本用于开发和发行环境。

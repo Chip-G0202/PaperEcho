@@ -1,6 +1,5 @@
 {
   "name": "@paperecho/dsh-cordis",
-  "version": "0.1.0",
   "private": true,
   "description": "Optional read-only PaperEcho integration for DeepSeek Harness",
   "license": "MIT",

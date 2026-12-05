@@ -69,14 +69,24 @@ test('the actual npm tarball installs offline in an isolated consumer and import
   const root=await fixture(t),cache=path.join(root,'npm-cache'),consumer=path.join(root,'consumer');await fs.mkdir(consumer);
   await fs.writeFile(path.join(root,'user.npmrc'),'');await fs.writeFile(path.join(root,'global.npmrc'),'');
   const options={encoding:'utf8',timeout:30000,maxBuffer:1024*1024,env:{...process.env,npm_config_cache:cache,npm_config_userconfig:path.join(root,'user.npmrc'),npm_config_globalconfig:path.join(root,'global.npmrc')}};
-  const packed=JSON.parse(execFileSync('npm',['pack',packageRoot,'--ignore-scripts','--offline','--json','--pack-destination',root],options))[0];
-  const names=packed.files.map(row=>row.path);
+  const packed=JSON.parse(execFileSync(process.execPath,[path.join(packageRoot,'pack.mjs'),root],options));
+  const rootVersion=JSON.parse(await fs.readFile('package.json','utf8')).version;
+  assert.equal(packed.coreVersion,rootVersion);
+  assert.ok(packed.pluginVersion.startsWith(rootVersion+'-dev.'));
+  assert.match(packed.sourceCommit,/^[a-f0-9]{40}$/);
+  assert.match(packed.sha256,/^[a-f0-9]{64}$/);
+  const names=packed.files;
   for(const name of ['package.json','index.js','control-client.js','cordis.patch.yml','locale/en.json','locale/zh.json','icon.svg','README.md'])assert.ok(names.includes(name),name);
   assert.ok(names.every(name=>!name.includes('..')&&!name.startsWith('/')&&!/\.env|node_modules|tests\/|review_results/.test(name)));
-  const archive=path.join(root,packed.filename);
+  const archive=packed.archive;
   await fs.writeFile(path.join(consumer,'package.json'),'{"private":true,"type":"module"}');
   execFileSync('npm',['install',archive,'--prefix',consumer,'--offline','--ignore-scripts','--no-audit','--no-fund','--package-lock=false'],options);
   const installed=await import(pathToFileURL(path.join(consumer,'node_modules/@paperecho/dsh-cordis/index.js')));assert.equal(typeof installed.apply,'function');
+  const installedRoot=path.join(consumer,'node_modules/@paperecho/dsh-cordis');
+  const version=JSON.parse(await fs.readFile(path.join(installedRoot,'package.json'),'utf8')).version;
+  const identity=JSON.parse(await fs.readFile(path.join(installedRoot,'build-identity.json'),'utf8'));
+  assert.equal(version,packed.pluginVersion);
+  assert.equal(identity.sourceFingerprint,packed.sourceFingerprint);
 });
 
 test('loading and default activation make no network calls; read access requires explicit operator configuration',async t=>{

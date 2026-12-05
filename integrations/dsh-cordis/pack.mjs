@@ -1,0 +1,60 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const source = path.dirname(fileURLToPath(import.meta.url));
+const repository = path.resolve(source, '../..');
+const git = (...args) => execFileSync('git', args, { cwd:repository, encoding:'utf8' }).trim();
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+const [destination, flag, ...other] = process.argv.slice(2);
+if (!destination || destination.startsWith('-') || (flag && flag !== '--release') || other.length) {
+  throw new Error('Usage: node integrations/dsh-cordis/pack.mjs <output-directory> [--release]');
+}
+const output = path.resolve(destination);
+const { version: coreVersion } = JSON.parse(await fs.readFile(path.join(repository,'package.json')));
+if (typeof coreVersion !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(coreVersion)) {
+  throw new Error('PAPERECHO_VERSION_INVALID');
+}
+const commit = git('rev-parse','HEAD');
+const release = flag === '--release';
+if (release && (git('status','--porcelain') || !git('tag','--points-at','HEAD').split('\n').includes('v'+coreVersion))) {
+  throw new Error('RELEASE_REQUIRES_CLEAN_MATCHING_TAG');
+}
+const manifest = JSON.parse(await fs.readFile(path.join(source,'package.json')));
+const files = new Set();
+for await (const file of fs.glob(manifest.files, {cwd:source})) files.add(file);
+const payload = new Map();
+for (const file of [...files].sort()) {
+  if (path.isAbsolute(file) || file.split(path.sep).includes('..')) throw new Error('PLUGIN_PATH_INVALID');
+  const original = path.join(source,file);
+  if (!(await fs.lstat(original)).isFile() || await fs.realpath(original) !== original) throw new Error('PLUGIN_PATH_INVALID');
+  payload.set(file,await fs.readFile(original));
+}
+const fingerprint = digest(JSON.stringify([manifest, [...payload].map(([file,bytes])=>[file,digest(bytes)])]));
+const version = release ? coreVersion : `${coreVersion}-dev.${git('rev-list','--count','HEAD')}.g${commit.slice(0,12)}.p${fingerprint.slice(0,12)}`;
+await fs.mkdir(output,{recursive:true});
+const staging = await fs.mkdtemp(path.join(output,'.dsh-pack-'));
+try {
+  for (const [file,bytes] of payload) {
+    const target = path.join(staging,file);
+    await fs.mkdir(path.dirname(target),{recursive:true});
+    await fs.writeFile(target,bytes);
+  }
+  const receipt = { schemaVersion:1, coreVersion, pluginVersion:version, sourceCommit:commit, sourceFingerprint:fingerprint };
+  const buildFile = 'build-identity.json';
+  await fs.writeFile(path.join(staging,buildFile),JSON.stringify(receipt,null,2)+'\n');
+  await fs.writeFile(path.join(staging,'package.json'),JSON.stringify({...manifest,version,files:[...manifest.files,buildFile]},null,2)+'\n');
+  const npmEntry = process.env.npm_execpath;
+  const args = ['pack',staging,'--offline','--ignore-scripts','--json','--pack-destination',output];
+  const [packed] = JSON.parse(execFileSync(npmEntry ? process.execPath : 'npm', npmEntry ? [npmEntry,...args] : args, {encoding:'utf8',cwd:repository}));
+  const expected = [...payload.keys(), 'package.json', buildFile].map(file=>file.split(path.sep).join('/')).sort();
+  if (JSON.stringify(packed.files.map(row=>row.path).sort()) !== JSON.stringify(expected)) throw new Error('PLUGIN_PACKAGE_CONTENT_MISMATCH');
+  const archive = path.join(output,packed.filename);
+  const bytes = await fs.readFile(archive);
+  console.log(JSON.stringify({...receipt,archive,bytes:bytes.length,sha256:digest(bytes),files:expected}));
+} finally {
+  await fs.rm(staging,{recursive:true,force:true});
+}
