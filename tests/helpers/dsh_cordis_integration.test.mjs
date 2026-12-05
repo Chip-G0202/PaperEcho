@@ -256,3 +256,51 @@ test('a previously signed readiness response cannot be replayed on a new challen
   assert.equal((await call(host,'availability')).code,'IDENTITY_UNVERIFIED');
   assert.deepEqual(service.seen.map(row=>row.path),['/api/ready','/api/session','/api/ready']);
 });
+
+test('opt-in workbench embedding has an isolated session and preserves standalone frame protections',async t=>{
+  const root=await fixture(t);
+  const dshOrigin='http://127.0.0.1:51873';
+  let starts=0;
+  const app=await startControlCenter({root,port:0,embedParents:[dshOrigin],services:{
+    secrets:{redact:value=>value},manualRun:{status:async()=>({status:'idle'}),start:async()=>{starts++;return {status:'running'};}},
+  }});
+  t.after(()=>app.close());
+  const headers={'Sec-Fetch-Dest':'iframe',Referer:dshOrigin+'/'};
+  assert.throws(()=>app.issueEmbed('http://127.0.0.1:51874'),/WORKBENCH_EMBED_ORIGIN_INVALID/);
+  const normal=await fetch(app.url);
+  assert.match(normal.headers.get('content-security-policy'),/frame-ancestors 'none'/);
+  assert.equal((await fetch(app.url,{headers:{...headers,'Sec-Fetch-Site':'same-site'}})).status,403);
+  const {url:link,revoke}=app.issueEmbed(dshOrigin);
+  assert.equal((await fetch(link,{headers:{...headers,Referer:'http://127.0.0.1:51874/'}})).status,403);
+  assert.equal((await fetch(link,{headers:{...headers,'Sec-Fetch-Dest':'document'}})).status,403);
+  const page=await fetch(link,{headers:{...headers,'Sec-Fetch-Site':'same-site'}});
+  assert.equal(page.status,200);
+  assert.ok(page.headers.get('content-security-policy').includes('frame-ancestors '+dshOrigin+';'));
+  const embedded=(await page.text()).match(/name="paperecho-embed-session" content="([a-f0-9]{64})"/)[1];
+  assert.equal((await fetch(link,{headers})).status,403);
+  const frameHeaders={'X-PaperEcho-Embed-Session':embedded};
+  const frame=await fetch(app.url+'/api/session',{headers:frameHeaders});
+  assert.equal(frame.headers.has('set-cookie'),false);
+  const {token}=await frame.json();
+  const normalSession=await (await fetch(app.url+'/api/session')).json();
+  assert.notEqual(token,normalSession.token);
+  const post=(route,origin,csrf,access=frameHeaders)=>fetch(app.url+route,{method:'POST',
+    headers:{...access,Origin:origin,'X-CSRF-Token':csrf,'Content-Type':'application/json'},
+    body:'{}',
+  });
+  assert.equal((await post('/api/run',dshOrigin,token)).status,403);
+  assert.equal((await post('/api/run',app.url,normalSession.token)).status,403);
+  assert.equal((await post('/api/run',app.url,token,{})).status,403);
+  assert.equal((await post('/api/run',app.url,token)).status,202);
+  assert.equal(starts,1);
+  assert.equal((await post('/api/shutdown',app.url,token)).status,403);
+  assert.equal((await fetch(app.url+'/api/session',{headers:{
+    ...frameHeaders,'X-PaperEcho-Read-Challenge':'1'.repeat(64),
+  }})).status,403);
+  revoke();
+  assert.equal((await post('/api/run',app.url,token)).status,403);
+  assert.equal(starts,1);
+  const unused=app.issueEmbed(dshOrigin);
+  unused.revoke();
+  assert.equal((await fetch(unused.url,{headers})).status,403);
+});

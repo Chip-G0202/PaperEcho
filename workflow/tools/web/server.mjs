@@ -15,6 +15,7 @@ import { loadDotEnv } from '../lib/env_file_bootstrap.mjs';
 import { copyEnvironment } from '../lib/credential_registry.mjs';
 import { resolveApplicationRuntimeContext, assertRuntimeDataPath, workbenchLeaseRoot } from '../lib/runtime_config.mjs';
 import { assertActiveCore, inspectCoreFiles } from '../lib/active_core.mjs';
+import { createEmbedOwner } from './workbench_embed.mjs';
 import { workbenchReadIdentity } from './read_identity.mjs';
 import { readBoundedJson } from '../lib/atomic_json.mjs';
 import { acquireWorkflowLease, inspectWorkflowLease, releaseRunLease } from '../recovery/operation_ledger.mjs';
@@ -120,7 +121,7 @@ async function body(req) {
     return value;
   } catch { throw new Error('BODY_INVALID'); }
 }
-export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CONTROL_CENTER_HOST, port = CONTROL_CENTER_PORT, services, env = process.env, argv = [], context, sourceFetchImpl = globalThis.fetch, updateFetchImpl = globalThis.fetch, allowShutdown = true } = {}) {
+export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CONTROL_CENTER_HOST, port = CONTROL_CENTER_PORT, services, env = process.env, argv = [], context, sourceFetchImpl = globalThis.fetch, updateFetchImpl = globalThis.fetch, allowShutdown = true, embedParents = [] } = {}) {
   if (!['127.0.0.1', '::1'].includes(host)) throw new Error('LOOPBACK_BIND_REQUIRED');
   if (!services) {
     context ||= (await resolveControlCenterStartup({ root, env, argv })).context;
@@ -141,12 +142,14 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
   const startupIdentity = await fs.lstat(dataRoot).then(restoreIdentity, error => { if (error.code === 'ENOENT') return null; throw error; });
   const session = randomBytes(32).toString('hex');
   const readSession = randomBytes(32).toString('hex');
+  const embed = createEmbedOwner(embedParents);
   const token = randomBytes(32).toString('hex');
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    const csp = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+    res.setHeader('Content-Security-Policy', csp);
     let proofRoute;
     const challenge = req.headers['x-paperecho-read-challenge'];
     const send = (status, value, credentialReceipt = false) => {
@@ -168,6 +171,18 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       const actualPort = server.address().port;
       const allowedHosts = new Set([`127.0.0.1:${actualPort}`, `localhost:${actualPort}`, `[::1]:${actualPort}`]);
       if (!allowedHosts.has(req.headers.host)) return send(403, { error: 'HOST_REJECTED' });
+      const scope = req.headers['x-paperecho-embed-session'];
+      const frame = embed.session(scope);
+      const embedding = req.url.startsWith('/__dsh-workbench/');
+      if (embedding) {
+        const grant = ready && challenge === undefined && scope === undefined && req.method === 'GET' && embed.redeem(req.url.slice('/__dsh-workbench/'.length),req.headers);
+        if (!grant) return send(403,{error:'WORKBENCH_EMBED_REJECTED'});
+        res.setHeader('Content-Security-Policy',csp.replace("frame-ancestors 'none'",'frame-ancestors '+grant.origin));
+        const [html,type]=snapshot.files.get('/');
+        res.writeHead(200,{'Content-Type':type});
+        return res.end(html.toString('utf8').replace('<head>','<head><meta name="paperecho-embed-session" content="'+grant.session+'">'));
+      }
+      if (scope !== undefined && (!frame || challenge !== undefined || !req.url.startsWith('/api/'))) return send(403,{error:'WORKBENCH_EMBED_REJECTED'});
       if (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) return send(403, { error: 'CROSS_SITE_REJECTED' });
       const rawPath = req.url.split('?')[0];
       const decoded = decodeURIComponent(rawPath);
@@ -188,6 +203,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
         return send(409, { error: 'WORKBENCH_RESOURCE_CHANGED' });
       }
       if (req.method === 'GET' && decoded === '/api/session') {
+        if (frame) return send(200,{token:frame.csrf});
         res.setHeader('Set-Cookie', `${cookieName}=${proofRoute ? readSession : session}; HttpOnly; SameSite=Strict; Path=/`);
         return send(200, proofRoute ? { scope: 'read' } : { token });
       }
@@ -198,7 +214,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       }
       if (!decoded.startsWith('/api/')) return send(404, { error: 'NOT_FOUND' });
       const cookie = String(req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
-      if (!equal(cookie, proofRoute ? readSession : session)) return send(403, { error: 'SESSION_REQUIRED' });
+      if (!frame && !equal(cookie, proofRoute ? readSession : session)) return send(403, { error: 'SESSION_REQUIRED' });
       if (req.method === 'GET') {
         if (decoded === '/api/run') return send(200, await services.manualRun.status());
         if (decoded === '/api/version') return send(200, { version, commit, development });
@@ -233,7 +249,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       }
       if (req.method !== 'POST') return send(405, { error: 'METHOD_NOT_ALLOWED' });
       if (req.headers.origin !== `http://${req.headers.host}`) return send(403, { error: 'ORIGIN_REJECTED' });
-      if (!equal(req.headers['x-csrf-token'], token)) return send(403, { error: 'CSRF_REQUIRED' });
+      if (!equal(req.headers['x-csrf-token'], frame?.csrf || token)) return send(403, { error: 'CSRF_REQUIRED' });
         assertRestoreWritable(dataRoot);
         if (startupIdentity ? restoreIdentity(await fs.lstat(dataRoot)) !== startupIdentity : inspectRestoreTransaction(dataRoot).state !== 'ABSENT') return send(409, { error: 'WORKSPACE_CHANGED' });
       const input = await body(req);
@@ -276,6 +292,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       if (decoded === '/api/ai/test') return send(200, await testModelConnection(input, { secrets: services.secrets }));
       if (decoded === '/api/notifications/test') return send(200, await services.notifications.test(input));
       if (decoded === '/api/shutdown') {
+        if (frame) return send(403,{error:'WORKBENCH_NOT_OWNED'});
         if (!allowShutdown) return send(403, { error: 'WORKBENCH_NOT_OWNED' });
         res.once('finish', () => {
           const timer = setTimeout(() => server.closeAllConnections(), 2000); timer.unref();
@@ -396,7 +413,16 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
     await close();
     throw error;
   }
-  return { server, identity, close, url: `http://${address}:${activePort}` };
+  const url = `http://${address}:${activePort}`;
+  return { server, identity, close, url, ...(embedParents.length && {
+    issueEmbed(origin) {
+      if (!server.listening || inspectRestoreTransaction(dataRoot).blocking || host !== CONTROL_CENTER_HOST) {
+        throw new Error('WORKBENCH_EMBED_UNAVAILABLE');
+      }
+      const grant = embed.issue(origin);
+      return { url: url + grant.path, revoke: grant.revoke };
+    },
+  }) };
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {

@@ -2,6 +2,8 @@
 const main = document.querySelector('#content');
 const notice = document.querySelector('#notice');
 let csrf = '';
+const embeddedSession = document.querySelector('meta[name="paperecho-embed-session"]')?.content;
+const embeddedHeaders = embeddedSession ? { 'X-PaperEcho-Embed-Session': embeddedSession } : {};
 let supportExportBusy = false;
 let page = 'home';
 let feedbackView = 'rating';
@@ -218,6 +220,7 @@ async function api(url, value, { announce = true, settings } = {}) {
     if (!confirm('保存这些设置会改变后续任务的运行方式或目标。确认保存？')) throw new Error('已取消保存。');
     value = { ...value, confirmed:true };
   }
+  Object.assign(headers,embeddedHeaders);
   const response = await fetch(url, value === undefined ? { headers } : { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(value) }).catch(() => { throw new Error('无法连接本地服务，请检查服务是否仍在运行。'); });
   const result = await response.json().catch(() => { throw new Error('服务响应暂不可用，请刷新页面后重试。'); });
   if (!response.ok) {
@@ -686,7 +689,7 @@ async function downloadSupportBundle() {
   if (!navigator.userAgent.includes('Electron/') && typeof window.showSaveFilePicker === 'function') handle = await window.showSaveFilePicker({ suggestedName: name, types: [{ description: 'PaperEcho 诊断包', accept: { 'application/zip': ['.zip'] } }] });
   const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 12000);
   try {
-    const response = await fetch('/api/support-bundle', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: '{}', signal: controller.signal });
+    const response = await fetch('/api/support-bundle', { method: 'POST', headers: { ...embeddedHeaders, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: '{}', signal: controller.signal });
     const length = Number(response.headers.get('content-length'));
     if (!response.ok || response.headers.get('content-type') !== 'application/zip' || !Number.isSafeInteger(length) || length < 1 || length > 65536) throw new Error('SUPPORT_EXPORT_FAILED');
     const blob = await response.blob();

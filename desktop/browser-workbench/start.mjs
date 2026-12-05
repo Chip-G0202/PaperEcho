@@ -31,7 +31,7 @@ export async function browserEnvironment({ applicationRoot, env = process.env } 
   if (!next.PAPERECHO_DATA_ROOT && !next.PAPERECHO_WORKSPACE_ID) next.PAPERECHO_WORKSPACE_ID = 'default';
   return next;
 }
-export async function startBrowserWorkbench({ applicationRoot, env = process.env, port = 8765, openBrowser = false, openBrowserImpl, statusOnly = false } = {}) {
+export async function startBrowserWorkbench({ applicationRoot, env = process.env, port = 8765, openBrowser = false, openBrowserImpl, statusOnly = false, embedParents = [] } = {}) {
   const { root, modules } = locations(applicationRoot, env);
   const { isSupportedNodeVersion } = await load(modules, 'workflow/tools/lib/node_runtime_support.mjs');
   if (!isSupportedNodeVersion()) throw new Error('RUNTIME_REQUIRED');
@@ -79,7 +79,7 @@ export async function startBrowserWorkbench({ applicationRoot, env = process.env
     // automation saves retain ConfigService's existing afterSave owner and guards.
     services.automation = { status: () => automation.status(), reconcile: () => automation.status() };
     try {
-      const server = await web.startControlCenter({ ...startup, services, host: '127.0.0.1', port: selected.port, allowShutdown: false });
+      const server = await web.startControlCenter({ ...startup, services, host: '127.0.0.1', port: selected.port, allowShutdown: false, embedParents });
       running = { ...server, owned: true }; break;
     } catch (error) { if (error.code !== 'EADDRINUSE' && error.message !== 'WORKBENCH_ALREADY_RUNNING') throw error; }
   }
