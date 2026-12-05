@@ -11,8 +11,10 @@ const git = (...args) => execFileSync('git', args, { cwd:repository, encoding:'u
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 const [destination,...flags] = process.argv.slice(2);
-if (!destination || destination.startsWith('-') || flags.some(flag=>!['--release','--application'].includes(flag)) || new Set(flags).size!==flags.length) {
-  throw new Error('Usage: node integrations/dsh-cordis/pack.mjs <output-directory> [--release] [--application]');
+const candidateFlag = flags.find(flag => /^--candidate=[0-9a-f]{40}$/.test(flag));
+if (!destination || destination.startsWith('-') || flags.some(flag=>!['--release','--application',candidateFlag].includes(flag))
+    || new Set(flags).size!==flags.length || candidateFlag && (flags.includes('--release') || !flags.includes('--application'))) {
+  throw new Error('Usage: node integrations/dsh-cordis/pack.mjs <output-directory> [--application] [--release | --candidate=<full-commit>]');
 }
 const output = path.resolve(destination);
 const { version: coreVersion, license } = JSON.parse(await fs.readFile(path.join(repository,'package.json')));
@@ -21,11 +23,17 @@ if (typeof coreVersion !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d
 }
 const commit = git('rev-parse','HEAD');
 const release = flags.includes('--release');
+const candidateCommit = candidateFlag?.slice('--candidate='.length);
+const candidate = candidateCommit ? { candidate:true } : {};
+const dirty = Boolean(git('status','--porcelain'));
 const application = flags.includes('--application');
-if (release && (git('status','--porcelain') || !git('tag','--points-at','HEAD').split('\n').includes('v'+coreVersion))) {
+if (release && (dirty || !git('tag','--points-at','HEAD').split('\n').includes('v'+coreVersion))) {
   throw new Error('RELEASE_REQUIRES_CLEAN_MATCHING_TAG');
 }
-const dirty = Boolean(git('status','--porcelain'));
+if (candidateCommit && (dirty || candidateCommit !== commit)) {
+  throw new Error('CANDIDATE_REQUIRES_CLEAN_MATCHING_COMMIT');
+}
+const distribution = release || Boolean(candidateCommit);
 const manifest = JSON.parse(await fs.readFile(path.join(source,'package.json')));
 if (manifest.license !== license || !license) throw new Error('PLUGIN_LICENSE_MISMATCH');
 const files = new Set();
@@ -45,7 +53,7 @@ for (const file of releaseLicenseFiles) {
 }
 if (application) {
   const { collectCore } = await import('./collect-core.mjs');
-  const core = await collectCore(repository,git,npm,{gitCommit:commit,dirty,development:!release});
+  const core = await collectCore(repository,git,npm,{gitCommit:commit,dirty,development:!distribution,...candidate});
   payload.set('core.payload.gz',core);
   manifest.files.push('core.payload.gz','core-payload.mjs');
   payload.set('core-payload.mjs',await fs.readFile(path.join(source,'core-payload.mjs')));
@@ -63,7 +71,7 @@ if (application) {
   manifest.paperecho = { coreSha256:digest(core) };
 }
 const fingerprint = digest(JSON.stringify([manifest, [...payload].map(([file,bytes])=>[file,digest(bytes)])]));
-const version = release ? coreVersion : `${coreVersion}-dev.${git('rev-list','--count','HEAD')}.g${commit.slice(0,12)}.p${fingerprint.slice(0,12)}`;
+const version = distribution ? coreVersion : `${coreVersion}-dev.${git('rev-list','--count','HEAD')}.g${commit.slice(0,12)}.p${fingerprint.slice(0,12)}`;
 await fs.mkdir(output,{recursive:true});
 const staging = await fs.mkdtemp(path.join(output,'.dsh-pack-'));
 try {
@@ -72,7 +80,7 @@ try {
     await fs.mkdir(path.dirname(target),{recursive:true});
     await fs.writeFile(target,bytes);
   }
-  const receipt = { schemaVersion:1, coreVersion, pluginVersion:version, license, sourceCommit:commit, sourceFingerprint:fingerprint };
+  const receipt = { schemaVersion:1, coreVersion, pluginVersion:version, license, sourceCommit:commit, sourceFingerprint:fingerprint, ...candidate };
   const buildFile = 'build-identity.json';
   await fs.writeFile(path.join(staging,buildFile),JSON.stringify(receipt,null,2)+'\n');
   await fs.writeFile(path.join(staging,'package.json'),JSON.stringify({...manifest,version,files:[...manifest.files,buildFile]},null,2)+'\n');
