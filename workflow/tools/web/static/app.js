@@ -213,11 +213,35 @@ function keyboardHelp(title, rows, note = '在输入框中输入文字时，快�
   card.append(list, el('p', note, 'keyboard-note'));
   return card;
 }
+function confirmWorkbench(message) {
+  if (!embeddedSession) return Promise.resolve(confirm(message));
+  return new Promise(resolve => {
+    const previous = document.activeElement;
+    const dialog = el('dialog', undefined, 'completion-dialog');
+    const text = el('p', message);
+    text.id = 'workbench-confirmation';
+    dialog.setAttribute('aria-labelledby', text.id);
+    const actions = el('div', undefined, 'completion-actions');
+    const cancel = button('取消', () => dialog.close());
+    const accept = button('确认', () => dialog.close('confirm'));
+    accept.classList.add('primary');
+    actions.append(cancel, accept);
+    dialog.append(text, actions);
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      if (previous?.isConnected) previous.focus();
+      resolve(dialog.returnValue === 'confirm');
+    }, { once:true });
+    document.body.append(dialog);
+    dialog.showModal();
+    cancel.focus();
+  });
+}
 async function api(url, value, { announce = true, settings } = {}) {
   const headers = typeof paperechoAssetBuild === 'string' ? { 'X-PaperEcho-Resource-Build': paperechoAssetBuild } : {};
   if (url === '/api/settings' && settings?.revision) headers['If-Match'] = JSON.stringify(settings.revision);
   if (url === '/api/settings' && value && (value.updates || [value]).some(update => settings?.find(row => row.id === update.id)?.requiresConfirmation)) {
-    if (!confirm('保存这些设置会改变后续任务的运行方式或目标。确认保存？')) throw new Error('已取消保存。');
+    if (!await confirmWorkbench('保存这些设置会改变后续任务的运行方式或目标。确认保存？')) throw new Error('已取消保存。');
     value = { ...value, confirmed:true };
   }
   Object.assign(headers,embeddedHeaders);
@@ -1598,8 +1622,8 @@ function rssEditor(setting, container, changed = () => {}) {
       alignedField(feed, 'Feed 名称（订阅源显示名称）', name);
       alignedField(venue, '期刊名称 / Publication Title（可选）', publicationTitle);
       alignedField(address, 'RSS URL', url);
-      const remove = button('删除该订阅', () => {
-        if (!confirm('删除这条 RSS 订阅？保存本组后生效。')) return;
+      const remove = button('删除该订阅', async () => {
+        if (!await confirmWorkbench('删除这条 RSS 订阅？保存本组后生效。')) return;
         entries.splice(index, 1);
         const names = draw();
         changed();
@@ -1729,7 +1753,7 @@ function appendCredentialEditor(section, item, onStatusChange = () => {}, { comp
   const update = async action => {
     if (busy || !writable() || action === 'replace' && !input.value.length) return;
     if (!canUpdate()) throw new Error('请先保存当前服务配置，再修改密钥。');
-    if (action === 'clear' && !confirm(`清除 ${item.id}？依赖该凭据的功能可能暂不可用。`)) return;
+    if (action === 'clear' && !await confirmWorkbench(`清除 ${item.id}？依赖该凭据的功能可能暂不可用。`)) return;
     busy = true; onBusyChange(true); sync(); let persisted = false;
     try {
       const result = await api('/api/credentials', { id: item.id, action, ...(action === 'replace' ? { value: input.value } : {}) });

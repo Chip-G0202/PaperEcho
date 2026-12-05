@@ -9,9 +9,9 @@ const repository = path.resolve(source, '../..');
 const git = (...args) => execFileSync('git', args, { cwd:repository, encoding:'utf8' }).trim();
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-const [destination, flag, ...other] = process.argv.slice(2);
-if (!destination || destination.startsWith('-') || (flag && flag !== '--release') || other.length) {
-  throw new Error('Usage: node integrations/dsh-cordis/pack.mjs <output-directory> [--release]');
+const [destination,...flags] = process.argv.slice(2);
+if (!destination || destination.startsWith('-') || flags.some(flag=>!['--release','--application'].includes(flag)) || new Set(flags).size!==flags.length) {
+  throw new Error('Usage: node integrations/dsh-cordis/pack.mjs <output-directory> [--release] [--application]');
 }
 const output = path.resolve(destination);
 const { version: coreVersion } = JSON.parse(await fs.readFile(path.join(repository,'package.json')));
@@ -19,7 +19,8 @@ if (typeof coreVersion !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d
   throw new Error('PAPERECHO_VERSION_INVALID');
 }
 const commit = git('rev-parse','HEAD');
-const release = flag === '--release';
+const release = flags.includes('--release');
+const application = flags.includes('--application');
 if (release && (git('status','--porcelain') || !git('tag','--points-at','HEAD').split('\n').includes('v'+coreVersion))) {
   throw new Error('RELEASE_REQUIRES_CLEAN_MATCHING_TAG');
 }
@@ -32,6 +33,27 @@ for (const file of [...files].sort()) {
   const original = path.join(source,file);
   if (!(await fs.lstat(original)).isFile() || await fs.realpath(original) !== original) throw new Error('PLUGIN_PATH_INVALID');
   payload.set(file,await fs.readFile(original));
+}
+const npmEntry = process.env.npm_execpath;
+const npm = args => execFileSync(npmEntry ? process.execPath : 'npm', npmEntry ? [npmEntry,...args] : args, {encoding:'utf8',cwd:repository});
+if (application) {
+  const { collectCore } = await import('./collect-core.mjs');
+  const core = await collectCore(repository,git,npm);
+  payload.set('core.payload.gz',core);
+  manifest.files.push('core.payload.gz','core-payload.mjs');
+  payload.set('core-payload.mjs',await fs.readFile(path.join(source,'core-payload.mjs')));
+  for (const file of ['dsh_core_location.mjs','restore_filesystem.mjs']) {
+    manifest.files.push(file);
+    payload.set(file,await fs.readFile(path.join(repository,'workflow/tools/lib',file)));
+  }
+  for (const file of ['application.js','client.js']) {
+    manifest.files.push(file);
+    payload.set(file,await fs.readFile(path.join(source,file)));
+  }
+  manifest.exports['.']='./application.js';
+  manifest.exports['./client']='./client.js';
+  manifest.dsh.client={platform:'web',immediately:true,inject:['@deepseek-ai/dsh-client-ui-layout','@deepseek-ai/dsh-client-ui-sidebar']};
+  manifest.paperecho = { coreSha256:digest(core) };
 }
 const fingerprint = digest(JSON.stringify([manifest, [...payload].map(([file,bytes])=>[file,digest(bytes)])]));
 const version = release ? coreVersion : `${coreVersion}-dev.${git('rev-list','--count','HEAD')}.g${commit.slice(0,12)}.p${fingerprint.slice(0,12)}`;
@@ -47,9 +69,8 @@ try {
   const buildFile = 'build-identity.json';
   await fs.writeFile(path.join(staging,buildFile),JSON.stringify(receipt,null,2)+'\n');
   await fs.writeFile(path.join(staging,'package.json'),JSON.stringify({...manifest,version,files:[...manifest.files,buildFile]},null,2)+'\n');
-  const npmEntry = process.env.npm_execpath;
   const args = ['pack',staging,'--offline','--ignore-scripts','--json','--pack-destination',output];
-  const [packed] = JSON.parse(execFileSync(npmEntry ? process.execPath : 'npm', npmEntry ? [npmEntry,...args] : args, {encoding:'utf8',cwd:repository}));
+  const [packed] = JSON.parse(npm(args));
   const expected = [...payload.keys(), 'package.json', buildFile].map(file=>file.split(path.sep).join('/')).sort();
   if (JSON.stringify(packed.files.map(row=>row.path).sort()) !== JSON.stringify(expected)) throw new Error('PLUGIN_PACKAGE_CONTENT_MISMATCH');
   const archive = path.join(output,packed.filename);

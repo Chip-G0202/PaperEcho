@@ -55,7 +55,7 @@ export async function runFixedModeLauncher(options = {}, dependencies = {}) {
     const active = await activeCoreEnvironment(resolveRuntimePaths({ applicationRoot:localRoot, env }), env);
     if (active.binding) {
       runnerPath = path.join(active.binding.resourceRoot, 'workflow/tools/runner/main.mjs');
-      if (active.binding.kind === 'installed' && !process.versions.electron) nativeBinding = active.binding;
+      if (active.binding.kind === 'installed' && !active.binding.dshDistribution && !process.versions.electron) nativeBinding = active.binding;
       env = active.env;
     }
   }

@@ -9,6 +9,9 @@ import { startupLocationFile } from './startup_location.mjs';
 const error = code => Object.assign(new Error(code), { code });
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const hex = /^[0-9a-f]{64}$/;
+import { assertWindowsDshCorePath } from './dsh_core_location.mjs';
+import { assertWindowsProgramDirectory } from './restore_filesystem.mjs';
+
 const protocol = 1;
 const schema = 6;
 const coreEntries = [
@@ -121,9 +124,15 @@ export async function readActiveCore(workspace, env, { verifyFiles = true, allow
     const actual = await inspectCoreFiles(record.resourceRoot);
     if (record.build !== actual.build || record.kind !== actual.kind || record.dataContract !== actual.dataContract) throw error('CORE_BUILD_CHANGED');
     if (process.platform === 'win32' && record.kind === 'installed') {
-      if (!hex.test(record.artifactId || '')) throw error('CORE_WINDOWS_RELEASE_UNVERIFIED');
-      const { verifyWindowsArtifactReceipt } = await import('./windows_core_candidate.mjs');
-      await verifyWindowsArtifactReceipt(record.applicationRoot,record.resourceRoot,record.artifactId);
+      if (record.dshDistribution !== undefined) {
+        if (record.artifactId) throw error('CORE_BINDING_INVALID');
+        const base = assertWindowsDshCorePath(record.applicationRoot,record.resourceRoot,record.dshDistribution,env);
+        await assertWindowsProgramDirectory(record.resourceRoot,{ancestor:base});
+      } else {
+        if (!hex.test(record.artifactId || '')) throw error('CORE_WINDOWS_RELEASE_UNVERIFIED');
+        const { verifyWindowsArtifactReceipt } = await import('./windows_core_candidate.mjs');
+        await verifyWindowsArtifactReceipt(record.applicationRoot,record.resourceRoot,record.artifactId);
+      }
     }
   }
   return Object.freeze(record);

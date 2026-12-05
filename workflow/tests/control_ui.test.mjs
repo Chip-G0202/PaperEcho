@@ -114,8 +114,8 @@ test('support download selects a destination before POST and handles cancellatio
   const writable = { write: async value => { assert.equal(value.size, 3); flow.push('write'); }, close: async () => flow.push('close'), abort: async () => { aborts++; } };
   const window = { showSaveFilePicker: async () => { flow.push('choose'); return { createWritable: async () => { flow.push('open'); return writable; } }; } };
   let response = { ok: true, headers: new Map([['content-type', 'application/zip'], ['content-length', '3']]), blob: async () => { blobReads++; return new Blob(['zip']); } };
-  const scope = vm.createContext({ window, navigator: { userAgent: 'test-browser' }, csrf: 'dummy-csrf', AbortController, setTimeout, clearTimeout,
-    fetch: async (url, options) => { posts++; flow.push('post'); assert.equal(url, '/api/support-bundle'); assert.equal(options.method, 'POST'); assert.equal(options.headers['X-CSRF-Token'], 'dummy-csrf'); assert.equal(options.body, '{}'); return response; } });
+  const scope = vm.createContext({ window, navigator: { userAgent: 'test-browser' }, csrf: 'dummy-csrf', embeddedHeaders: { 'X-PaperEcho-Embed-Session':'fixture-session' }, AbortController, setTimeout, clearTimeout,
+    fetch: async (url, options) => { posts++; flow.push('post'); assert.equal(url, '/api/support-bundle'); assert.equal(options.method, 'POST'); assert.equal(options.headers['X-CSRF-Token'], 'dummy-csrf'); assert.equal(options.headers['X-PaperEcho-Embed-Session'], 'fixture-session'); assert.equal(options.body, '{}'); return response; } });
   const download = vm.runInContext(source + ';downloadSupportBundle', scope);
   assert.equal(await download(), '诊断包已保存。'); assert.deepEqual(flow, ['choose', 'post', 'open', 'write', 'close']);
   window.showSaveFilePicker = async () => { throw Object.assign(new Error('dummy-cancel'), { name: 'AbortError' }); };

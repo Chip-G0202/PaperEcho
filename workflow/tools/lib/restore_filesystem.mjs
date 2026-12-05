@@ -131,3 +131,38 @@ export async function holdRestoreParent(stage, { existing = false, exclusive = f
   };
   Object.freeze(guard); liveGuards.add(guard); return guard;
 }
+
+// Managed program directories are inherited only from a private, protected
+// NTFS root. This does not authorize an arbitrary executable as an installer.
+export async function assertWindowsProgramDirectory(directory, {
+  execute = promisify(execFile), env = process.env, ancestor,
+} = {}) {
+  const script = String.raw`$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSVersion.Major -lt 7 -or $PSVersionTable.PSEdition -ne 'Core') { exit 2 }
+$root = Get-Item -LiteralPath $env:PAPERECHO_PROGRAM_DIRECTORY -Force
+if (-not $root.PSIsContainer -or ([IO.DriveInfo]::new($root.PSDrive.Root)).DriveFormat -ne 'NTFS') { exit 3 }
+for ($item = $root; $item; $item = $item.Parent) {
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 3 }
+}
+$trusted = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value,'S-1-5-18','S-1-5-32-544')
+$targets = @($root.FullName)
+if ($env:PAPERECHO_PROGRAM_ANCESTOR) { $targets += $env:PAPERECHO_PROGRAM_ANCESTOR }
+foreach ($target in $targets) {
+  $acl = Get-Acl -LiteralPath $target
+  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { exit 3 }
+  foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+    if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted) { exit 3 }
+  }
+}
+[Console]::Out.Write('protected')`;
+  const options = Object.fromEntries(['SystemRoot','PATH','TEMP','TMP','USERPROFILE']
+    .filter(key => env[key]).map(key => [key,env[key]]));
+  options.PAPERECHO_PROGRAM_DIRECTORY = directory;
+  if (ancestor) options.PAPERECHO_PROGRAM_ANCESTOR = ancestor;
+  try {
+    const { stdout } = await execute(env.PWSH_PATH || 'pwsh.exe',
+      ['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
+      { env:options,windowsHide:true,timeout:15000,maxBuffer:1024 });
+    if (stdout !== 'protected') throw new Error();
+  } catch { throw restoreError('CORE_WINDOWS_DSH_DIRECTORY_UNVERIFIED'); }
+}

@@ -90,6 +90,8 @@ input[role=switch]{appearance:none;width:48px;height:28px;border-radius:20px;bac
 .wizard-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
 
 /* Dialog feedback does not animate lists or delay keyboard interaction. */
+dialog.completion-dialog{margin:auto;color:var(--text)}
+dialog.completion-dialog::backdrop{background:rgba(15,38,29,.46)}
 .completion-dialog{max-height:calc(100dvh - 40px);overflow:auto}
 @media(prefers-reduced-motion:no-preference){
   .completion-dialog{animation:workbench-reveal var(--workbench-motion) var(--workbench-ease)}

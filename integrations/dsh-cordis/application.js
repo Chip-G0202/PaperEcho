@@ -1,0 +1,172 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { deployCore } from './core-payload.mjs';
+import { dshCoreDirectory } from './dsh_core_location.mjs';
+import { assertWindowsProgramDirectory, holdRestoreParent } from './restore_filesystem.mjs';
+import { apply as installTool } from './index.js';
+
+export const inject = ['tools','webServer','connection'];
+const dir = path.dirname(fileURLToPath(import.meta.url));
+const pathFor = (root,name) => pathToFileURL(path.join(root,name)).href;
+
+export async function openWorkbench(origins, operation = 'open', pair) {
+  const windows = process.platform === 'win32';
+  const bootstrapEnv = { HOME:os.homedir(), PATH:process.env.PATH, PAPERECHO_LAYOUT:'installed', PAPERECHO_SKIP_DOTENV:'1' };
+  if (windows) for (const name of ['LOCALAPPDATA','SystemRoot','TEMP','TMP','USERPROFILE','PWSH_PATH']) {
+    if (process.env[name]) bootstrapEnv[name] = process.env[name];
+  }
+  const distributions = dshCoreDirectory(bootstrapEnv);
+  const authority = path.dirname(distributions);
+  const manifest = JSON.parse(await fs.readFile(path.join(dir,'package.json'),'utf8'));
+  const archive = manifest.paperecho.coreSha256;
+  const protectDirectory = windows ? async base => {
+    await fs.mkdir(path.dirname(base),{recursive:true});
+    const present = await fs.lstat(base).then(() => true, error => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    });
+    const guard = await holdRestoreParent(base,{existing:present});
+    try { await assertWindowsProgramDirectory(base); return guard; }
+    catch (error) { await guard.release(); throw error; }
+  } : undefined;
+  const program = await deployCore(await fs.readFile(path.join(dir,'core.payload.gz')),archive,distributions,protectDirectory);
+  const managed = windows ? { dshDistribution:archive } : {};
+  if (process.versions.electron) bootstrapEnv.ELECTRON_RUN_AS_NODE = '1';
+  const { resolveFormalStartupEnvironment } = await import(pathFor(program,'workflow/tools/lib/startup_location.mjs'));
+  const { resolveRuntimePaths, assertRuntimeDataPath } = await import(pathFor(program,'workflow/tools/lib/runtime_config.mjs'));
+  const { activeCoreEnvironment, activeCoreRecordPath, inspectCoreFiles } = await import(pathFor(program,'workflow/tools/lib/active_core.mjs'));
+  const { bindInitialCore, switchActiveCore } = await import(pathFor(program,'workflow/tools/lib/core_binding_service.mjs'));
+  const initial = await resolveFormalStartupEnvironment({applicationRoot:program,env:bootstrapEnv});
+  const paths = resolveRuntimePaths({applicationRoot:program,env:initial});
+  const selectedEnv = {...initial,PAPERECHO_DATA_ROOT:paths.userDataRoot};
+  if (!initial.PAPERECHO_DATA_ROOT) {
+    const own = activeCoreRecordPath(paths.userDataRoot, selectedEnv);
+    assertRuntimeDataPath({ layout:'installed', userDataRoot:authority }, own);
+    const registrations = await fs.readdir(path.dirname(own)).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    if (registrations.some(name => /^[a-f0-9]{64}\.json$/.test(name) && name !== path.basename(own))) {
+      throw new Error('PAPERECHO_WORKSPACE_BINDING_REQUIRED');
+    }
+  }
+  let {binding} = await activeCoreEnvironment(paths,selectedEnv);
+  if (!binding) {
+    if (operation === 'switch') throw new Error('PAPERECHO_CORE_SWITCH_UNAVAILABLE');
+    if (initial.PAPERECHO_DATA_ROOT) throw new Error('PAPERECHO_WORKSPACE_BINDING_REQUIRED');
+    const present = await fs.lstat(paths.userDataRoot).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
+    if (present && (!present.isDirectory() || (await fs.readdir(paths.userDataRoot)).length)) throw new Error('PAPERECHO_WORKSPACE_BINDING_REQUIRED');
+    assertRuntimeDataPath(paths,paths.userDataRoot);
+    await fs.mkdir(paths.userDataRoot,{recursive:true,mode:0o700});
+    const targetPaths = resolveRuntimePaths({ applicationRoot:program,env:selectedEnv });
+    const {build} = await inspectCoreFiles(program);
+    try {
+      await bindInitialCore({ paths:targetPaths,env:selectedEnv,loadedRoot:program,expectedBuild:build,confirmQuiescent:true,firstRun:true,...managed });
+    } catch (error) {
+      if (!['CORE_BINDING_EXISTS','CORE_REVISION_CONFLICT'].includes(error.code)) throw error;
+    }
+    ({binding} = await activeCoreEnvironment(targetPaths,selectedEnv));
+  }
+  if (!binding) throw new Error('PAPERECHO_WORKSPACE_BINDING_REQUIRED');
+  const currentBundled = binding.kind === 'installed' && binding.applicationRoot === binding.resourceRoot
+    && path.dirname(binding.resourceRoot) === distributions
+    && /^[a-f0-9]{64}$/.test(path.basename(binding.resourceRoot));
+  const differentBundledCore = currentBundled && binding.resourceRoot !== program;
+  if (operation === 'open' && differentBundledCore) throw new Error('PAPERECHO_CORE_CANDIDATE_AVAILABLE');
+  if (operation === 'switch') {
+    if (!differentBundledCore) throw new Error('PAPERECHO_CORE_SWITCH_UNAVAILABLE');
+    const { build } = await inspectCoreFiles(program);
+    await switchActiveCore({ paths:resolveRuntimePaths({ applicationRoot:program,env:selectedEnv }),
+      env:selectedEnv, loadedRoot:program, expectedBuild:build, revision:binding.revision, confirmQuiescent:true,...managed });
+  }
+  const { startBrowserWorkbench } = await import(pathFor(program,'desktop/browser-workbench/start.mjs'));
+  const runtimeEnv = {...selectedEnv};
+  // Only the selected workspace's formal dotenv is available to the workbench.
+  if (process.env.PAPERECHO_SKIP_DOTENV !== '1') delete runtimeEnv.PAPERECHO_SKIP_DOTENV;
+  const app = await startBrowserWorkbench({applicationRoot:program,env:runtimeEnv,port:0,embedParents:origins});
+  if (!app.issueEmbed) {
+    if (app.owned) {
+      await app.finish();
+      throw new Error('PAPERECHO_CORE_EMBED_UNAVAILABLE');
+    }
+    if (!pair || !app.owner) throw new Error('PAPERECHO_EXISTING_OWNER_NEEDS_EMBED');
+    const { connectPairedWorkbench } = await import(pathFor(program,'workflow/tools/web/workbench_pairing.mjs'));
+    const connection = await connectPairedWorkbench({url:app.url,generation:app.owner.generation,...pair})
+      .catch(() => { throw new Error('PAPERECHO_PAIR_REJECTED'); });
+    return {...app,...connection};
+  }
+  return app;
+}
+
+const postHeaders = {'Content-Type':'application/json','Cache-Control':'no-store'};
+const route='/paperecho-workbench/open';
+export function apply(ctx, config={}) {
+  installTool(ctx,config);
+  const {connection,webServer}=ctx;
+  const tickets=new Map();
+  let startup;
+  let closed=false;
+  const revoke = ticket => Promise.resolve().then(() => ticket?.revoke()).catch(() => {});
+  ctx.effect(()=>webServer.register({kind:'exact',path:route,
+    async handler(req,res) {
+      const send=(code,result)=>res.writeHead(code,postHeaders).end(JSON.stringify(result));
+      const admission=connection.admit(req);
+      const surface=req.headers['x-paperecho-surface'];
+      const operation=req.headers['x-paperecho-operation'] || 'open';
+      if (admission.peer!==connection.browserPeer || req.method!=='POST' || !['desktop','web','close'].includes(surface)
+        || !['open','current','switch'].includes(operation)) {
+        return send(admission.rejection || 403,{error:'PAPERECHO_BROWSER_ONLY'});
+      }
+      const tab=req.headers['x-paperecho-tab'];
+      if (typeof tab!=='string' || !/^[a-f0-9-]{36}$/.test(tab)) return send(400,{error:'PAPERECHO_TAB_INVALID'});
+      if (surface==='close') {
+        const ticket = tickets.get(tab);
+        tickets.delete(tab);
+        await revoke(ticket);
+        return send(200,{});
+      }
+      if (closed || tickets.size>=16 && !tickets.has(tab)) return send(503,{error:'PAPERECHO_BUSY'});
+      const code = req.headers['x-paperecho-pair-code'];
+      if (code !== undefined && (typeof code !== 'string' || !/^[a-f0-9]{64}$/.test(code) || operation !== 'open')) {
+        return send(400,{error:'PAPERECHO_PAIR_REJECTED'});
+      }
+      let origin;
+      let origins;
+      try {
+        const webOrigin=webServer.getOrigin();
+        origin=surface==='desktop'?'dsh-app://app':webOrigin;
+        origins=['dsh-app://app',webOrigin];
+        if (operation === 'switch' && startup) return send(409,{error:'CORE_WORKSPACE_BUSY'});
+        startup ||= openWorkbench(origins,operation,code && { origin,code }).catch(error=>{startup=null;throw error;});
+        const app=await startup;
+        if (closed || res.destroyed) return send(503,{error:'PAPERECHO_UNAVAILABLE'});
+        await revoke(tickets.get(tab));
+        const ticket=await app.issueEmbed(origin);
+        if (closed || res.destroyed) {
+          await revoke(ticket);
+          return send(503,{error:'PAPERECHO_UNAVAILABLE'});
+        }
+        tickets.set(tab,ticket);
+        return send(200,{url:ticket.url});
+      } catch(error) {
+        const coreCodes = ['CORE_WORKSPACE_BUSY','CORE_CANDIDATE_NOT_READY','CORE_DATA_MIGRATION_REQUIRED',
+          'CORE_REVISION_CONFLICT','CORE_SWITCH_ROLLED_BACK','CORE_RECOVERY_REQUIRED',
+          'CORE_WINDOWS_DSH_DIRECTORY_UNVERIFIED','CORE_DSH_PLATFORM_PATH_UNAVAILABLE','RESTORE_GUARD_UNAVAILABLE'];
+        const code = coreCodes.includes(error.code) ? error.code
+          : /^PAPERECHO_[A-Z_]+$/.test(error.message) ? error.message : 'PAPERECHO_OPEN_FAILED';
+        return send(503,{error:code});
+      }
+    },
+  }));
+  ctx.effect(()=>async()=>{
+    closed=true;
+    const activeTickets = [...tickets.values()];
+    tickets.clear();
+    const app=await startup?.catch(()=>null);
+    if (app?.closePair) await Promise.resolve().then(() => app.closePair()).catch(() => {});
+    else await Promise.all(activeTickets.map(revoke));
+    if (app?.owned) await app.finish();
+  });
+}

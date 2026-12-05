@@ -11,9 +11,12 @@ import { secureCredentialFile } from './credential_file_security.mjs';
 import { resolveApplicationRuntimeContext, workbenchLeaseRoot, assertRuntimeDataPath } from './runtime_config.mjs';
 import { acquireWorkflowLease, releaseRunLease } from '../recovery/operation_ledger.mjs';
 import { inspectRestoreTransaction } from '../recovery/restore_transaction_status.mjs';
-import { startupLocationFile } from './startup_location.mjs';
+import { startupLocationFile, assertFirstRunBlank } from './startup_location.mjs';
 import { activeCoreRecordPath, coreTransitionPath, inspectCoreFiles, readActiveCore, sameCorePath } from './active_core.mjs';
 import { assertWindowsProbeReference, inspectWindowsCandidate, windowsCandidatePath, windowsRuntimeFiles } from './windows_core_candidate.mjs';
+
+import { assertWindowsDshCorePath } from './dsh_core_location.mjs';
+import { assertWindowsProgramDirectory } from './restore_filesystem.mjs';
 
 const fail = code => Object.assign(new Error(code), { code });
 const execute = promisify(execFile);
@@ -138,7 +141,7 @@ async function withCandidateDirectory(options) {
   return receipt;
 }
 
-async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, confirmQuiescent = false, directoryGuard }) {
+async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, confirmQuiescent = false, directoryGuard, firstRun = false, dshDistribution }) {
   if (!Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER) throw fail('CORE_REVISION_INVALID');
   if (!confirmQuiescent) throw fail('CORE_QUIESCENCE_CONFIRMATION_REQUIRED');
   const windows = process.platform === 'win32';
@@ -147,18 +150,34 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
     throw fail('CORE_EXPLICIT_WORKSPACE_REQUIRED');
   }
   const { userDataRoot: workspace, resourceRoot, applicationRoot } = paths;
+  const dshManaged = windows && dshDistribution !== undefined;
+  const distributionRoot = dshManaged && assertWindowsDshCorePath(applicationRoot,resourceRoot,dshDistribution,env);
+  if (dshManaged && (!directoryGuard || !sameCorePath(resourceRoot,loadedRoot))) throw fail('CORE_WINDOWS_DSH_PATH_INVALID');
   const identity = async () => {
     const st = await fs.lstat(workspace);
     if (!st.isDirectory() || !sameCorePath(await fs.realpath(workspace),workspace)) throw fail('CORE_PATH_UNSAFE');
     return `${st.dev}:${st.ino}`;
   };
   const workspaceIdentity = await identity();
-  if ((await fs.lstat(paths.configPath)).isSymbolicLink()) throw fail('CORE_PATH_UNSAFE');
+  const unconfigured = async () => {
+    try {
+      if ((await fs.lstat(paths.configPath)).isSymbolicLink()) throw fail('CORE_PATH_UNSAFE');
+      return false;
+    } catch (error) {
+      if (error.code !== 'ENOENT' || !firstRun || revision !== 0) throw error;
+      return true;
+    }
+  };
+  const blank = await unconfigured();
+  if (blank) await assertFirstRunBlank({ ...paths, explicitDataRoot:false });
+
   const inspect = async () => {
-    if (!windows) {
+    if (!windows || dshManaged) {
+      if (dshManaged) await assertWindowsProgramDirectory(resourceRoot,{ancestor:distributionRoot});
       const core = await inspectCoreFiles(resourceRoot);
       if (core.build !== expectedBuild) throw fail('CORE_BUILD_CHANGED');
-      return core;
+      if (dshManaged && core.kind !== 'installed') throw fail('CORE_PRODUCT_UNRECOGNIZED');
+      return dshManaged ? {...core,dshDistribution} : core;
     }
     const candidate = await inspectWindowsCandidate(applicationRoot);
     if (!sameCorePath(candidate.resourceRoot, resourceRoot) || candidate.approvedBuild !== expectedBuild) throw fail('CORE_BUILD_CHANGED');
@@ -170,10 +189,13 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
   const core = await inspect();
   const context = await resolveApplicationRuntimeContext({ cwd: applicationRoot, env, readOnly:true });
   assertRuntimeDataPath(paths, context.runRoot);
-  if (!sameCorePath(context.configPath,paths.configPath)) throw fail('CORE_WORKSPACE_CONFIG_REQUIRED');
+  if (!(blank && !context.configPath) && !sameCorePath(context.configPath,paths.configPath)) {
+    throw fail('CORE_WORKSPACE_CONFIG_REQUIRED');
+  }
   const record = activeCoreRecordPath(workspace, env);
   assertRuntimeDataPath({ layout:'installed', userDataRoot:path.dirname(record) }, record);
   return withCoreProgramLock(resourceRoot, env, () => withAtomicJsonLock(record, async () => {
+    if (blank && !await unconfigured()) throw fail('CORE_WORKSPACE_CONFIG_CHANGED');
     if (inspectRestoreTransaction(workspace).blocking || await identity() !== workspaceIdentity) throw fail('CORE_WORKSPACE_UNAVAILABLE');
     const leases = [];
     try {
@@ -206,6 +228,7 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
           const previous = await readActiveCore(workspace, env, { verifyFiles:false });
           if (previous && revision === 0) throw fail('CORE_BINDING_EXISTS');
           if ((previous?.revision || 0) !== revision) throw fail('CORE_REVISION_CONFLICT');
+          if (dshManaged && previous && !previous.dshDistribution) throw fail('CORE_WINDOWS_DSH_PATH_INVALID');
           if (previous && previous.dataContract !== core.dataContract) throw fail('CORE_DATA_MIGRATION_REQUIRED');
           if (previous || windows) await probeCandidate(paths, env, windows ? loadedRoot : undefined);
           const next = { schemaVersion:1, revision:revision + 1, workspace, workspaceIdentity, applicationRoot, resourceRoot, ...core };
@@ -216,6 +239,7 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
             await writeAtomicJson(record, next, { validateTemporary: async temporary => {
               await secureCredentialFile(temporary);
               if (await identity() !== workspaceIdentity || inspectRestoreTransaction(workspace).blocking) throw fail('CORE_WORKSPACE_UNAVAILABLE');
+              if (blank && !await unconfigured()) throw fail('CORE_WORKSPACE_CONFIG_CHANGED');
               directoryGuard?.assertHeld();
               await inspect();
               directoryGuard?.assertHeld();
@@ -233,7 +257,7 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
               await writeAtomicJson(record, previous, { validateTemporary:secureCredentialFile });
               // A pre-verification Windows binding can be restored as evidence.
               // Its ordinary launch path remains blocked until it is verified.
-              const legacyWindows = windows && previous.kind === 'installed' && !previous.artifactId;
+              const legacyWindows = windows && previous.kind === 'installed' && !previous.artifactId && !previous.dshDistribution;
               const restored = await readActiveCore(workspace, env, { allowTransition:true, verifyFiles:!legacyWindows });
               if (!sameReceipt(receipt(restored),receipt(previous))) throw fail('CORE_RECOVERY_REQUIRED');
               await fs.unlink(marker);

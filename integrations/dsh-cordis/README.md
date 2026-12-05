@@ -8,7 +8,7 @@
 | `status` | 最新任务状态及是否存在任务 |
 | `summary` | 已有报告中的检索、创建、更新、去重、反馈、翻译及等级计数，缺失值为 `null` |
 
-工具参数示例为 `{"action":"summary"}`。插件启动时不发起请求。未经明确授权的调用也不发起请求。工具输出不包含论文内容、报告、路径、原始任务 ID、凭据或会话信息。论文数量本身可能敏感，请只对信任的 DSH profile 授权。插件不运行科研任务、启动或停止工作台、修改配置、写 Zotero 或发送通知。
+工具参数示例为 `{"action":"summary"}`。插件启动时不发起请求。未经明确授权的调用也不发起请求。工具输出不包含论文内容、报告、路径、原始任务 ID、凭据或会话信息。论文数量本身可能敏感，请只对信任的 DSH profile 授权。Agent 工具不运行科研任务、启动或停止工作台、修改配置、写 Zotero 或发送通知。
 
 ## 安装与授权
 
@@ -28,8 +28,24 @@ DSH 管理端支持按 bundle 或组件停启。终端卸载使用 `dsh plugin -
 - 同一工作区重启或切换至支持协议 1 的新 Core 后，工具重新握手。如果服务在查询中切换，重试即可。若更换工作区或丢失本机签名缓存，须再次从可信的 CLI 获取身份并授权。请勿从收到的随机 HTTP 响应复制公钥。
 - 工作台未启动时先启动相应工作区。若 CLI 就绪结果缺少 `dsh`，请确认 Core 支持本功能及缓存权限正常。恢复模式保持原有安全门禁，插件不绕过该门禁。
 
-插件仅使用 DSH Host 工具注册服务，包中随附中英文资源和图标。
+只读桥接包仅使用 DSH Host 工具注册服务，包中随附中英文资源和图标。
+
+## 应用型开发候选
+
+在 macOS 的隔离 DSH Web profile 中，使用上文的安装命令与 `web` profile 装入 `--application` 构建。然后打开 DSH 侧栏的 PaperEcho。首次打开会自动准备 Core，并进入 PaperEcho 的 Setup。通过 PaperEcho 保管工作区和配置。应用包卸载后，工作区及已部署的 Core 会保留。
+
+已有工作区继续使用 PaperEcho 正式选定的目录和活动 Core。若原工作台已经在运行，须由该 owner 显式允许配对。以实际 DSH Web 回环来源启动原工作台：
+
+```sh
+node desktop/browser-workbench/start.mjs --no-open --pair-dsh http://127.0.0.1:51882
+```
+
+将终端显示的五分钟一次性配对码输入 DSH 主面板。关闭 DSH 或撤销连接会释放嵌入会话，原工作台仍由其启动者管理。DSH 升级后若携带另一 Core，可以继续打开当前 Core，或在 DSH 主面板显式切换。活动任务及其他活动工作台会阻断切换；已有外部安装的 Core 继续由原 PaperEcho 维护入口管理。
+
+Windows 使用 DSH 内置 Node 运行工作台。独立 Core 部署到当前用户的 `%LOCALAPPDATA%\PaperEcho\startup\dsh-distributions`，使用 PowerShell 7 的 NTFS 路径与权限验证。PaperEcho 安装版仍通过原有 NSIS 回执核验。用户工作区及 Core 选定规则沿用正式 PaperEcho 启动契约。
+
+应用候选已在 macOS 的官方 DSH Web Client 上验证。Windows Core 路径及权限契约已做合成验证，Windows 实机和 macOS DSH 原生窗口仍待验收。
 
 ## 构建
 
-从源码仓库执行 `node integrations/dsh-cordis/pack.mjs <输出目录>`。候选包从 PaperEcho 主版本生成 npm 版本，附带 Git 提交及包内容指纹。构建结果包含包路径、文件清单和 SHA256。正式构建追加 `--release`，并从与主版本标签一致的干净源码构建。安装生成的 tarball；构建脚本用于开发和发行环境。
+从源码仓库执行 `node integrations/dsh-cordis/pack.mjs <输出目录>`。候选包从 PaperEcho 主版本生成 npm 版本，附带 Git 提交及包内容指纹。构建结果包含包路径、文件清单和 SHA256。追加 `--application` 会携带工作台、Core 及运行依赖。正式构建追加 `--release`，并从与主版本标签一致的干净源码构建。安装生成的 tarball；构建脚本用于开发和发行环境。
