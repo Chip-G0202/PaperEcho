@@ -80,7 +80,12 @@ export async function startBrowserWorkbench({ applicationRoot, env = process.env
     services.automation = { status: () => automation.status(), reconcile: () => automation.status() };
     try {
       const server = await web.startControlCenter({ ...startup, services, host: '127.0.0.1', port: selected.port, allowShutdown: false, embedParents });
-      running = { ...server, owned: true }; break;
+      const finish = server.finish ?? (async () => {
+        // An already bound older Core may not expose the graceful owner API.
+        await services.manualRun.job?.catch(() => {});
+        await server.close();
+      });
+      running = { ...server, owned: true, finish }; break;
     } catch (error) { if (error.code !== 'EADDRINUSE' && error.message !== 'WORKBENCH_ALREADY_RUNNING') throw error; }
   }
   if (!running) throw new Error('PORT_OCCUPIED');

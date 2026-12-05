@@ -5,6 +5,7 @@ import { testCrossrefConnection, testEuropePmcConnection, testSemanticScholarCon
 import { testOpenAlexConnection } from '../stage1/retrieval_step.mjs';
 import { testModelConnection } from '../lib/model_transport.mjs';
 import http from 'node:http';
+import { setTimeout as wait } from 'node:timers/promises';
 import { createUpdateChecker, readUpdateBuild } from './update_check.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -144,7 +145,9 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
   const readSession = randomBytes(32).toString('hex');
   const embed = createEmbedOwner(embedParents);
   const token = randomBytes(32).toString('hex');
-  const server = http.createServer(async (req, res) => {
+  const requests = new Set();
+  let draining = false;
+  const handle = async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -253,6 +256,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
         assertRestoreWritable(dataRoot);
         if (startupIdentity ? restoreIdentity(await fs.lstat(dataRoot)) !== startupIdentity : inspectRestoreTransaction(dataRoot).state !== 'ABSENT') return send(409, { error: 'WORKSPACE_CHANGED' });
       const input = await body(req);
+      if (draining) return send(503, { error: 'WORKBENCH_CLOSING' });
       if (decoded === '/api/update-check') {
         if (url.search || Object.keys(input).length) return send(400, { error: 'UPDATE_CHECK_INPUT_INVALID' });
         return send(200, await checkUpdates());
@@ -371,6 +375,11 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       }
       send(code === 'BODY_TOO_LARGE' ? 413 : 400, { error: code });
     }
+  };
+  const server = http.createServer((req, res) => {
+    const request = handle(req,res);
+    requests.add(request);
+    void request.finally(() => requests.delete(request)).catch(() => res.destroy());
   });
   server.requestTimeout = 15000;
   server.headersTimeout = 10000;
@@ -380,14 +389,27 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
   const activePort = server.address().port;
   let lease;
   let release = Promise.resolve();
+  const stopBackgroundSync = async () => {
+    services.zoteroSync?.stop?.();
+    while (services.zoteroSync?.active) await wait(25);
+  };
   server.once('close', () => {
-    if (lease?.acquired) services.zoteroSync?.stop?.();
-    if (lease?.acquired) release = releaseRunLease(lease).catch(() => { /* Stale leases are recovered by the next owner. */ });
+    if (!lease?.acquired) return;
+    const sync = stopBackgroundSync();
+    release = Promise.allSettled([sync, ...requests, services.manualRun?.job]).then(() => releaseRunLease(lease))
+      .catch(() => { /* Stale leases are recovered by the next owner. */ });
   });
   const close = async () => {
     await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
     await release;
   };
+  let finishing;
+  const finish = () => finishing ||= (async () => {
+    draining = true;
+    services.zoteroSync?.stop?.();
+    await new Promise(resolve => server.close(resolve));
+    await release;
+  })();
   // The separate workspace lease arbitrates launches even on different ports.
   try {
     const recovering = inspectRestoreTransaction(dataRoot).blocking;
@@ -414,9 +436,9 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
     throw error;
   }
   const url = `http://${address}:${activePort}`;
-  return { server, identity, close, url, ...(embedParents.length && {
+  return { server, identity, close, finish, url, ...(embedParents.length && {
     issueEmbed(origin) {
-      if (!server.listening || inspectRestoreTransaction(dataRoot).blocking || host !== CONTROL_CENTER_HOST) {
+      if (draining || !server.listening || inspectRestoreTransaction(dataRoot).blocking || host !== CONTROL_CENTER_HOST) {
         throw new Error('WORKBENCH_EMBED_UNAVAILABLE');
       }
       const grant = embed.issue(origin);
