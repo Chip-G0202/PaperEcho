@@ -164,7 +164,8 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
       if ((await fs.lstat(paths.configPath)).isSymbolicLink()) throw fail('CORE_PATH_UNSAFE');
       return false;
     } catch (error) {
-      if (error.code !== 'ENOENT' || !firstRun || revision !== 0) throw error;
+      if (error.code !== 'ENOENT') throw error;
+      if (!firstRun || revision !== 0) throw fail('CORE_WORKSPACE_CONFIG_REQUIRED');
       return true;
     }
   };

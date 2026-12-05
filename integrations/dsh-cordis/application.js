@@ -151,7 +151,7 @@ export function apply(ctx, config={}) {
         tickets.set(tab,ticket);
         return send(200,{url:ticket.url});
       } catch(error) {
-        const coreCodes = ['CORE_WORKSPACE_BUSY','CORE_CANDIDATE_NOT_READY','CORE_DATA_MIGRATION_REQUIRED',
+        const coreCodes = ['CORE_WORKSPACE_BUSY','CORE_CANDIDATE_NOT_READY','CORE_DATA_MIGRATION_REQUIRED','CORE_WORKSPACE_CONFIG_REQUIRED',
           'CORE_REVISION_CONFLICT','CORE_SWITCH_ROLLED_BACK','CORE_RECOVERY_REQUIRED',
           'CORE_WINDOWS_DSH_DIRECTORY_UNVERIFIED','CORE_DSH_PLATFORM_PATH_UNAVAILABLE','RESTORE_GUARD_UNAVAILABLE'];
         const code = coreCodes.includes(error.code) ? error.code

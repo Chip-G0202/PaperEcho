@@ -11,8 +11,21 @@ import { resolveApplicationRuntimeContext, resolveRuntimePaths, prepareRuntimePa
 import { acquireWorkflowLease, releaseRunLease } from '../tools/recovery/operation_ledger.mjs';
 import { saveFirstRunLocation } from '../tools/lib/startup_location.mjs';
 import { acquireCoreAdmission } from '../tools/lib/core_maintenance.mjs';
-import { bindInitialCore } from '../tools/lib/core_binding_service.mjs';
+import { bindInitialCore, switchActiveCore } from '../tools/lib/core_binding_service.mjs';
 import { startBrowserWorkbench } from '../../desktop/browser-workbench/start.mjs';
+
+test('switching an unconfigured workspace requires completing setup', { skip: process.platform !== 'darwin' }, async t => {
+  const fixture = isolatedFixture(t);
+  const workspace = fixture.check(path.join(fixture.root, 'workspace'));
+  const candidate = fixture.check(path.join(fixture.root, 'candidate'));
+  await fs.mkdir(workspace);
+  await fs.mkdir(candidate);
+  const env = { ...fixture.env, PAPERECHO_LAYOUT:'installed', PAPERECHO_DATA_ROOT:workspace,
+    PAPERECHO_APPLICATION_ROOT:candidate, PAPERECHO_RESOURCE_ROOT:candidate };
+  await assert.rejects(switchActiveCore({ paths:resolveRuntimePaths({ env }), env, loadedRoot:candidate,
+    expectedBuild:'0'.repeat(64), revision:1, confirmQuiescent:true }), { code:'CORE_WORKSPACE_CONFIG_REQUIRED' });
+  assert.equal(await readActiveCore(workspace,env), null);
+});
 
 test('explicit source association dispatches CLI and workbench, and fails closed on changed files', { skip: process.platform !== 'darwin' }, async t => {
   const fixture = isolatedFixture(t);

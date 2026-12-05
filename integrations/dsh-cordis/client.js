@@ -46,6 +46,7 @@ window.__ModuleLoader__.load({
       const messages={
         PAPERECHO_CORE_CANDIDATE_AVAILABLE:zh?'此插件随附另一版本的 PaperEcho 核心。':'This plugin includes a different PaperEcho Core build.',
         CORE_WORKSPACE_BUSY:zh?'PaperEcho 正在工作。请等待任务完成并退出原工作台，再重试切换。':'Finish running tasks and close the original workbench before switching.',
+        CORE_WORKSPACE_CONFIG_REQUIRED:zh?'请打开当前工作台，完成首次配置后再更新。':'Open the current workbench and finish setup before updating.',
         CORE_DATA_MIGRATION_REQUIRED:zh?'此核心需要先迁移工作区。':'This Core requires a workspace migration first.',
         CORE_RECOVERY_REQUIRED:zh?'核心切换需要恢复。请先在 PaperEcho 中检查工作区。':'Inspect the workspace in PaperEcho before continuing.',
 
@@ -58,6 +59,7 @@ window.__ModuleLoader__.load({
         RESTORE_GUARD_UNAVAILABLE:zh?'无法保护 Windows 核心目录。请检查 PowerShell 7 和 NTFS。':'Check PowerShell 7 and NTFS before deploying the Core.',
       };
       const chooseCore = state.kind==='error' && ['PAPERECHO_CORE_CANDIDATE_AVAILABLE','CORE_WORKSPACE_BUSY','CORE_CANDIDATE_NOT_READY','CORE_SWITCH_ROLLED_BACK'].includes(state.code);
+      const setupRequired = state.kind==='error' && state.code==='CORE_WORKSPACE_CONFIG_REQUIRED';
       const pair = state.kind==='error' && ['PAPERECHO_EXISTING_OWNER_NEEDS_EMBED','PAPERECHO_PAIR_REJECTED'].includes(state.code);
       return h('section',{style:{boxSizing:'border-box',height:'100%',paddingTop:'var(--dsh-frame-top-clearance, 0px)',display:'grid',placeItems:'center'}},
         state.kind==='ready'
@@ -65,7 +67,9 @@ window.__ModuleLoader__.load({
             referrerPolicy:'origin',style:{border:0,width:'100%',height:'100%',minHeight:0}})
           : h('div',null,
             state.kind==='error'&&h('p',{role:'alert'},messages[state.code] || (zh?'无法打开 PaperEcho，请重试。':'Could not open PaperEcho. Try again.')),
-            chooseCore
+            setupRequired
+              ? h('button',{type:'button',onClick:()=>open('current')},zh?'打开当前工作台':'Open current workbench')
+              : chooseCore
               ? h('div',null,
                 h('button',{type:'button',onClick:()=>open('current')},zh?'打开当前核心':'Open current Core'),
                 h('button',{type:'button',onClick:()=>open('switch')},zh?'切换至随附核心':'Switch to bundled Core'))
