@@ -111,6 +111,10 @@ export async function buildTestDmg() {
   const checksums = JSON.parse(await fs.readFile(new URL('./node_modules/electron/checksums.json', import.meta.url), 'utf8'));
   const outputs = await packager(macOptions(stage, checksums, electron.version)); assert.equal(outputs.length, 1);
   const bundle = path.join(outputs[0], name + '.app');
+  // Packager leaves these original runtime notices beside the app, outside the DMG payload.
+  for (const [source, target] of [['LICENSE', 'LICENSE.electron.txt'], ['LICENSES.chromium.html', 'LICENSES.chromium.html']]) {
+    await fs.copyFile(path.join(outputs[0], source), path.join(bundle, 'Contents/Resources', target), fs.constants.COPYFILE_EXCL);
+  }
   const smoke = await finalizeMacBundle(bundle, stage, electron.version, distribution ? { smoke: async bundle => {
     run('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle]);
     return { signature: 'AD_HOC_VERIFIED', runtime: 'NOT_RUN', headless: 'NOT_RUN', gui: 'NOT_TESTED' };
