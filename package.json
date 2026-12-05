@@ -1,7 +1,7 @@
 {
   "name": "paperecho",
   "version": "2.6.0",
-  "license": "AGPL-3.0-only",
+  "license": "AGPL-3.0-or-later",
   "engines": { "node": "^24.0.0 || ^26.0.0" },
   "scripts": {
     "workbench": "node desktop/browser-workbench/start.mjs",

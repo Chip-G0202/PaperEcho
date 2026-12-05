@@ -32,7 +32,7 @@ export async function readUpdateBuild({ root = codeRoot, platform = process.plat
   const known = packaged || metadata?.name === 'paperecho';
   const version = known && parseVersion(metadata.version) ? metadata.version : null;
   const current = { version, commit: null, development: !packaged || Boolean(parseVersion(version)?.prerelease), platform, arch };
-  if (known && metadata.license === 'AGPL-3.0-only') current.license = metadata.license;
+  if (known && metadata.license === 'AGPL-3.0-or-later') current.license = metadata.license;
   if (!known) return current;
   if (packaged) {
     const build = await json('build-identity.json') || (platform === 'win32' ? await json('../../release-manifest.json') : null);

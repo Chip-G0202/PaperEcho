@@ -1,6 +1,7 @@
 ---
 name: paperecho-zotero-web
 description: 检查配置、运行或恢复 PaperEcho 的 Zotero Web API 路径。固定使用 web 模式。
+license: AGPL-3.0-or-later
 ---
 
 # PaperEcho · Zotero Web API

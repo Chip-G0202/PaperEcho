@@ -52,4 +52,4 @@ Windows 使用 DSH 内置 Node 运行工作台。独立 Core 部署到当前用�
 
 ## 许可与对应源码
 
-PaperEcho 自有插件代码、内嵌 Core 和工作台资源自 v3.0 起采用 AGPL-3.0-only。候选及正式包附带 `LICENSE`、`SOURCE.md` 和第三方声明。使用 `build-identity.json` 的完整源码提交确认对应版本。宿主由 DeepSeek 另行提供，遵循其原有许可及发行条款。
+PaperEcho 自有插件代码、内嵌 Core 和工作台资源自 v3.0 起采用 GNU AGPL v3 或自由软件基金会发布的任何后续版本（AGPL-3.0-or-later）。候选及正式包附带 `LICENSE`、`SOURCE.md` 和第三方声明。使用 `build-identity.json` 的完整源码提交确认对应版本。宿主由 DeepSeek 另行提供，遵循其原有许可及发行条款。

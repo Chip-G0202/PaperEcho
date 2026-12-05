@@ -1,6 +1,7 @@
 ---
 name: paperecho-update
 description: 检查 PaperEcho 正式更新，预检已发布的源码或 CLI 部署，或为 Electron 安装版找到官方下载入口。
+license: AGPL-3.0-or-later
 ---
 
 # PaperEcho 更新

@@ -1,6 +1,7 @@
 ---
 name: paperecho-zotero-desktop
 description: 检查配置、运行或恢复 PaperEcho 的 Zotero Desktop 路径。固定使用 desktop 模式。
+license: AGPL-3.0-or-later
 ---
 
 # PaperEcho · Zotero Desktop

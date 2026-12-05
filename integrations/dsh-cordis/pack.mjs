@@ -15,7 +15,7 @@ if (!destination || destination.startsWith('-') || flags.some(flag=>!['--release
   throw new Error('Usage: node integrations/dsh-cordis/pack.mjs <output-directory> [--release] [--application]');
 }
 const output = path.resolve(destination);
-const { version: coreVersion } = JSON.parse(await fs.readFile(path.join(repository,'package.json')));
+const { version: coreVersion, license } = JSON.parse(await fs.readFile(path.join(repository,'package.json')));
 if (typeof coreVersion !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(coreVersion)) {
   throw new Error('PAPERECHO_VERSION_INVALID');
 }
@@ -27,6 +27,7 @@ if (release && (git('status','--porcelain') || !git('tag','--points-at','HEAD').
 }
 const dirty = Boolean(git('status','--porcelain'));
 const manifest = JSON.parse(await fs.readFile(path.join(source,'package.json')));
+if (manifest.license !== license || !license) throw new Error('PLUGIN_LICENSE_MISMATCH');
 const files = new Set();
 for await (const file of fs.glob(manifest.files, {cwd:source})) files.add(file);
 const payload = new Map();
@@ -71,7 +72,7 @@ try {
     await fs.mkdir(path.dirname(target),{recursive:true});
     await fs.writeFile(target,bytes);
   }
-  const receipt = { schemaVersion:1, coreVersion, pluginVersion:version, sourceCommit:commit, sourceFingerprint:fingerprint };
+  const receipt = { schemaVersion:1, coreVersion, pluginVersion:version, license, sourceCommit:commit, sourceFingerprint:fingerprint };
   const buildFile = 'build-identity.json';
   await fs.writeFile(path.join(staging,buildFile),JSON.stringify(receipt,null,2)+'\n');
   await fs.writeFile(path.join(staging,'package.json'),JSON.stringify({...manifest,version,files:[...manifest.files,buildFile]},null,2)+'\n');

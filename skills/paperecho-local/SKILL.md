@@ -1,6 +1,7 @@
 ---
 name: paperecho-local
 description: 检查配置、运行或恢复 PaperEcho 的 Standalone Local 路径。固定使用 local 模式。
+license: AGPL-3.0-or-later
 ---
 
 # PaperEcho · Standalone Local

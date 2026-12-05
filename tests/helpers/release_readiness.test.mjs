@@ -38,6 +38,7 @@ test('AGPL runtime manifests require and inventory the actual license and source
     await fs.copyFile(relative, target);
   }
   const manifest = await createReleaseManifest({ ...input, sources: [...input.sources, ...releaseLicenseFiles] });
+  assert.equal(manifest.license, 'AGPL-3.0-or-later');
   for (const relative of releaseLicenseFiles) assert.ok(manifest.files.some(file => file.path === 'resources/core/' + relative));
 });
 

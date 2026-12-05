@@ -807,9 +807,9 @@ async function system() {
   const build = await loadApplicationBuild();
   facts.append(el('dt', '应用版本'), el('dd', applicationVersionLabel(build)));
   if (view === 'update') {
-    if (build.license === 'AGPL-3.0-only') {
+    if (build.license === 'AGPL-3.0-or-later') {
       const terms = el('dd');
-      const link = el('a', 'AGPL-3.0-only');
+      const link = el('a', 'AGPL-3.0-or-later');
       link.href = 'https://www.gnu.org/licenses/agpl-3.0.html';
       link.target = '_blank';
       link.rel = 'noopener noreferrer';

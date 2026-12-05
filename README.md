@@ -326,7 +326,7 @@ Key 通过现有 SecretService 保存在受管本地凭据中，并使用 **Auth
 
 ## 付费安装配置与研究方向配置包
 
-PaperEcho v3.0 起采用 GNU AGPL v3，你可以免费下载、使用、修改和自部署。付费服务面向希望节省配置时间、快速落地三路径工作流，或希望为特定研究方向准备筛选配置的用户。
+PaperEcho v3.0 起采用 GNU AGPL v3 或更高版本，你可以免费下载、使用、修改和自部署。付费服务面向希望节省配置时间、快速落地三路径工作流，或希望为特定研究方向准备筛选配置的用户。
 
 联系信息：g2269204031@163.com
 
@@ -356,7 +356,7 @@ PaperEcho v3.0 起采用 GNU AGPL v3，你可以免费下载、使用、修改�
 
 ## License
 
-PaperEcho v3.0 起，项目自有代码、完整 DSH 插件和四项公开 Skills 采用 [GNU AGPL v3](LICENSE)（AGPL-3.0-only）。此前按 MIT 发布的版本保留[原许可](LICENSES/PaperEcho-historical-MIT.txt)。商业使用和付费配置及技术支持均可继续。分发或运行可远程交互的修改版时，请遵守适用的源码提供义务。对应源码获取方式见 [SOURCE.md](SOURCE.md)，第三方许可见 [NOTICE](THIRD_PARTY_NOTICES.md)。
+PaperEcho v3.0 起，项目自有代码、完整 DSH 插件和四项公开 Skills 采用 [GNU AGPL v3 或自由软件基金会发布的任何后续版本](LICENSE)（AGPL-3.0-or-later）。此前按 MIT 发布的版本保留[原许可](LICENSES/PaperEcho-historical-MIT.txt)。商业使用和付费配置及技术支持均可继续。分发或运行可远程交互的修改版时，请遵守适用的源码提供义务。对应源码获取方式见 [SOURCE.md](SOURCE.md)，第三方许可见 [NOTICE](THIRD_PARTY_NOTICES.md)。
 
 ---
 
@@ -429,7 +429,7 @@ If PaperEcho saves you time, you can buy me a coffee or send a small appreciatio
 
 ## Paid Setup & Research Direction Packs
 
-Starting with v3.0, PaperEcho is available under the GNU AGPL v3. Paid support is intended for users who want faster setup or a maintainable direction-specific configuration pack.
+Starting with v3.0, PaperEcho is available under GNU AGPL v3 or later. Paid support is intended for users who want faster setup or a maintainable direction-specific configuration pack.
 
 Contact: g2269204031@163.com
 
@@ -447,4 +447,4 @@ PaperEcho supports literature discovery, information organization, research scre
 
 ## License
 
-PaperEcho-owned code, the full DSH plugin and the four public Skills use the [GNU AGPL v3](LICENSE) (AGPL-3.0-only) starting with v3.0. Prior MIT releases retain [their original license](LICENSES/PaperEcho-historical-MIT.txt). Commercial use and paid setup and support remain available. See [SOURCE.md](SOURCE.md) for corresponding source and [NOTICE](THIRD_PARTY_NOTICES.md) for third-party terms.
+PaperEcho-owned code, the full DSH plugin and the four public Skills use the [GNU AGPL v3 or any later version published by the Free Software Foundation](LICENSE) (AGPL-3.0-or-later) starting with v3.0. Prior MIT releases retain [their original license](LICENSES/PaperEcho-historical-MIT.txt). Commercial use and paid setup and support remain available. See [SOURCE.md](SOURCE.md) for corresponding source and [NOTICE](THIRD_PARTY_NOTICES.md) for third-party terms.

@@ -1,6 +1,6 @@
 # PaperEcho corresponding source
 
-PaperEcho v3.0 and later project code uses [GNU AGPL v3 only](LICENSE). The [historical MIT notice](LICENSES/PaperEcho-historical-MIT.txt) remains available.
+PaperEcho v3.0 and later project code uses [GNU AGPL v3 or any later version published by the Free Software Foundation](LICENSE) (`AGPL-3.0-or-later`). The [historical MIT notice](LICENSES/PaperEcho-historical-MIT.txt) remains available.
 
 Use the full Git commit recorded in the artifact's build identity or release manifest to obtain the matching source from the [PaperEcho repository](https://github.com/Chip-G0202/PaperEcho). The desktop version and the DSH plugin build metadata identify the source revision. Software Update shows the license and links to the exact published revision for eligible clean builds. An unpacked source checkout already contains this source.
 

@@ -136,6 +136,7 @@ async function metadata(root, sources, modules, gitCommit, dirty, builtAt) {
   for (const dep of Object.keys(pkg.dependencies || {})) if (!modules.includes('node_modules/' + dep)) fail('RELEASE_DEPENDENCY_MISSING');
   const tool = async name => (await boundedJSON(fileURLToPath(new URL(`./node_modules/${name}/package.json`, import.meta.url)))).version;
   return { schemaVersion: 1, product: 'PaperEcho', appVersion, gitCommit, dirty, builtAt, platform: 'win32', arch: 'x64', buildMode: 'unpacked',
+    ...(pkg.license ? { license: pkg.license } : {}),
     electronVersion: await tool('electron'), packagerVersion: await tool('@electron/packager'), fusesVersion: await tool('@electron/fuses'),
     packageVersion: (await boundedJSON(fileURLToPath(new URL('./package.json', import.meta.url)))).version,
     entrypoints: { gui: 'resources/app.asar', headless: 'resources/core/desktop/electron/headless.mjs' },
