@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { getCurrentFuseWire, FuseState } from '@electron/fuses';
-import { appVersion, sourceAllowed, fuseConfig } from './package-policy.mjs';
+import { appVersion, appLicense, releaseLicenseFiles, sourceAllowed, fuseConfig } from './package-policy.mjs';
 import { powershell } from './powershell-runtime.mjs';
 import { peIdentity } from '../../workflow/tools/lib/windows_pe_identity.mjs';
 export { peIdentity };
@@ -131,6 +131,7 @@ async function metadata(root, sources, modules, gitCommit, dirty, builtAt) {
   if (!/^[a-f0-9]{40}$/.test(gitCommit) || typeof dirty !== 'boolean' || !/^\d{4}-\d\d-\d\dT.*Z$/.test(builtAt) || !Number.isFinite(Date.parse(builtAt))) fail('RELEASE_METADATA_INVALID');
   const pkg = await boundedJSON(path.join(root, 'resources/core/package.json'));
   if (pkg.version !== appVersion || pkg.name !== 'paperecho-core' || pkg.type !== 'module') fail('RELEASE_VERSION_MISMATCH');
+  if (pkg.license !== undefined && (pkg.license !== appLicense || releaseLicenseFiles.some(file => !sources.includes(file)))) fail('RELEASE_LICENSE_FILES_REQUIRED');
   if ((await fs.readFile(path.join(root, 'version'), 'utf8')).trim() !== '44.7.2') fail('RELEASE_ELECTRON_MISMATCH');
   for (const dep of Object.keys(pkg.dependencies || {})) if (!modules.includes('node_modules/' + dep)) fail('RELEASE_DEPENDENCY_MISSING');
   const tool = async name => (await boundedJSON(fileURLToPath(new URL(`./node_modules/${name}/package.json`, import.meta.url)))).version;

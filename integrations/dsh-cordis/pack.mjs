@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { releaseLicenseFiles } from '../../desktop/electron/package-policy.mjs';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
 const repository = path.resolve(source, '../..');
@@ -24,6 +25,7 @@ const application = flags.includes('--application');
 if (release && (git('status','--porcelain') || !git('tag','--points-at','HEAD').split('\n').includes('v'+coreVersion))) {
   throw new Error('RELEASE_REQUIRES_CLEAN_MATCHING_TAG');
 }
+const dirty = Boolean(git('status','--porcelain'));
 const manifest = JSON.parse(await fs.readFile(path.join(source,'package.json')));
 const files = new Set();
 for await (const file of fs.glob(manifest.files, {cwd:source})) files.add(file);
@@ -36,9 +38,13 @@ for (const file of [...files].sort()) {
 }
 const npmEntry = process.env.npm_execpath;
 const npm = args => execFileSync(npmEntry ? process.execPath : 'npm', npmEntry ? [npmEntry,...args] : args, {encoding:'utf8',cwd:repository});
+for (const file of releaseLicenseFiles) {
+  payload.set(file,await fs.readFile(path.join(repository,file)));
+  manifest.files.push(file);
+}
 if (application) {
   const { collectCore } = await import('./collect-core.mjs');
-  const core = await collectCore(repository,git,npm);
+  const core = await collectCore(repository,git,npm,{gitCommit:commit,dirty,development:!release});
   payload.set('core.payload.gz',core);
   manifest.files.push('core.payload.gz','core-payload.mjs');
   payload.set('core-payload.mjs',await fs.readFile(path.join(source,'core-payload.mjs')));

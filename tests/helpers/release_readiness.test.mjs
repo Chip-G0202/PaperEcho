@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createReleaseManifest, verifyReleaseArtifact, signingPreflight, notarizationPreflight, releaseGate,
   peIdentity, verifyFuseWire, limits } from '../../desktop/electron/release.mjs';
-import { fuseConfig, sourceAllowed } from '../../desktop/electron/package-policy.mjs';
+import { appLicense, fuseConfig, releaseLicenseFiles, sourceAllowed } from '../../desktop/electron/package-policy.mjs';
 import { FuseState } from '../../desktop/electron/node_modules/@electron/fuses/dist/index.js';
 
 const commit = 'a'.repeat(40), inspect = async () => ({ arch: 'x64', signature: 'NOT_SIGNED', fuses: 'MOCK', asar: 'MOCK' });
@@ -26,6 +26,21 @@ async function fixture(t) {
   const verify = extra => verifyReleaseArtifact({ root, parent: owned, expectedCommit: commit, inspect, ...extra });
   return { root, owned, input, manifest, manifestFile, verify };
 }
+test('AGPL runtime manifests require and inventory the actual license and source offer files', async t => {
+  const { root, input } = await fixture(t);
+  const core = path.join(root, 'resources/core');
+  const file = path.join(core, 'package.json');
+  await fs.writeFile(file, JSON.stringify({ ...JSON.parse(await fs.readFile(file, 'utf8')), license: appLicense }));
+  await assert.rejects(createReleaseManifest(input), /RELEASE_LICENSE_FILES_REQUIRED/);
+  for (const relative of releaseLicenseFiles) {
+    const target = path.join(core, relative);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.copyFile(relative, target);
+  }
+  const manifest = await createReleaseManifest({ ...input, sources: [...input.sources, ...releaseLicenseFiles] });
+  for (const relative of releaseLicenseFiles) assert.ok(manifest.files.some(file => file.path === 'resources/core/' + relative));
+});
+
 test('manifest records actual file SHA256, version, commit, entries, tool versions and Runtime Root contract', async t => {
   const f = await fixture(t), result = await f.verify();
   assert.equal(result.appVersion, '2.6.0'); assert.equal(result.gitCommit, commit); assert.equal(result.evidence, 'MOCK');

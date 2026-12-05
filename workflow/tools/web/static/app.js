@@ -807,6 +807,22 @@ async function system() {
   const build = await loadApplicationBuild();
   facts.append(el('dt', '应用版本'), el('dd', applicationVersionLabel(build)));
   if (view === 'update') {
+    if (build.license === 'AGPL-3.0-only') {
+      const terms = el('dd');
+      const link = el('a', 'AGPL-3.0-only');
+      link.href = 'https://www.gnu.org/licenses/agpl-3.0.html';
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      terms.append(link);
+      if (build.sourceUrl) {
+        const source = el('a', '对应源码');
+        source.href = build.sourceUrl;
+        source.target = '_blank';
+        source.rel = 'noopener noreferrer';
+        terms.append(el('span', ' · '), source);
+      }
+      facts.append(el('dt', '许可证'), terms);
+    }
     main.append(updateCheckPanel(facts));
     return;
   }

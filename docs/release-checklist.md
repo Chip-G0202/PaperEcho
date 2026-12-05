@@ -217,3 +217,10 @@ Windows packaged Gate 复用 `node tests/helpers/packaged_startup.mjs`：逐字�
 - SIGINT/SIGTERM propagate through launcher/Runner to production. Interrupted/timed-out runs must exit nonzero, retain last-phase evidence, and never report verified completion. Existing verified side effects remain ledger facts and are not automatically rolled back.
 - Run-group and ledger summaries must preserve terminal workflow failure priority. An empty ledger records zero operations and cannot establish workflow completion; reconciliation must not turn a timed-out workflow into success.
 - Release acceptance requires focused cancellation/cache fixtures, full development regression, and one controlled production run. A timed-out production run is a safe failure, not release acceptance; do not automatically rerun or move the release tag.
+
+## v3.0 许可及对应源码
+
+- 源码、macOS DMG、Windows NSIS EXE 和 DSH 完整插件都要核对项目 AGPL 正文、历史 MIT 声明、第三方声明及对应源码说明。四项公开 Skills 通过同一版本的源码分发。
+- 将每个包的 Git commit、版本及 SHA256 与公开的不可变源码归档核对。归档包含原始前端与后端源码、锁文件、必要构建和安装脚本、接口定义及适用第三方源码。检查软件更新页的对应源码链接可达，或由下游设置适用于自身修改的源码入口。
+- 实际检查 npm 随包许可证、Electron/Chromium/Node 声明、Windows PowerShell notices 和真实 DSH 宿主条款。依赖、资源或贡献授权尚未核实的事项须在公开分发前处理。合规验收使用包内的实际文件，不能只检查 package.json。
+- 版本冻结与正式产物另按 Stage 8B/8C 执行。实机升级覆盖 v2.6、源码、DMG 原位替换、NSIS 原位升级、DSH 单装与升级、多入口共用 Core。使用隔离历史副本验证数据与凭据引用保全、中断恢复和回滚。

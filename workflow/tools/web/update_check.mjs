@@ -32,12 +32,16 @@ export async function readUpdateBuild({ root = codeRoot, platform = process.plat
   const known = packaged || metadata?.name === 'paperecho';
   const version = known && parseVersion(metadata.version) ? metadata.version : null;
   const current = { version, commit: null, development: !packaged || Boolean(parseVersion(version)?.prerelease), platform, arch };
+  if (known && metadata.license === 'AGPL-3.0-only') current.license = metadata.license;
   if (!known) return current;
   if (packaged) {
     const build = await json('build-identity.json') || (platform === 'win32' ? await json('../../release-manifest.json') : null);
     if (build && (build.version || build.appVersion) === version && /^[a-f0-9]{40}$/.test(build.gitCommit)) {
       current.commit = build.gitCommit.slice(0, 8);
-      current.development ||= build.dirty === true;
+      current.development ||= build.dirty === true || build.development === true;
+      if (current.license && !current.development) {
+        current.sourceUrl = `https://github.com/Chip-G0202/PaperEcho/tree/${build.gitCommit}`;
+      }
     }
   } else {
     try {
@@ -45,6 +49,12 @@ export async function readUpdateBuild({ root = codeRoot, platform = process.plat
       const { stdout } = await promisify(execFile)('git', ['rev-parse', '--short=8', 'HEAD'], { cwd: fileURLToPath(root), timeout: 1000, windowsHide: true });
       if (/^[a-f0-9]{8,40}$/.test(stdout.trim())) current.commit = stdout.trim();
     } catch { /* A source archive may have no Git metadata. */ }
+  }
+  if (current.license && typeof metadata.correspondingSource === 'string') {
+    try {
+      const url = new URL(metadata.correspondingSource);
+      if (url.protocol === 'https:' && !url.username && !url.password) current.sourceUrl = url.href;
+    } catch { /* A malformed source URL cannot replace the verified default. */ }
   }
   return current;
 }

@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { packager } from '@electron/packager';
 import { flipFuses, getCurrentFuseWire, FuseV1Options as F, FuseState } from '@electron/fuses';
-import { appVersion, sourceAllowed, fuseConfig, dependencyFileAllowed } from './package-policy.mjs';
+import { appVersion, appLicense, releaseLicenseFiles, sourceAllowed, fuseConfig, dependencyFileAllowed } from './package-policy.mjs';
 import { nativeSmoke } from './mac-native-smoke.mjs';
 
 // Reuse Packager's locked signer, including its inside-out nested-code ordering.
@@ -75,15 +75,16 @@ export async function buildTestDmg() {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('MACOS_ARM64_BUILD_REQUIRED');
   const gitCommit = run('git', ['rev-parse', 'HEAD'], { cwd: repo });
   if (process.env.GITHUB_SHA) assert.equal(gitCommit, process.env.GITHUB_SHA);
-  const dirty = Boolean(run('git', ['status', '--porcelain', '--', 'package.json', 'package-lock.json', 'workflow/tools', 'config', 'skills', 'desktop/electron', '.github/workflows'], { cwd: repo }));
+  const dirty = Boolean(run('git', ['status', '--porcelain', '--', 'package.json', 'package-lock.json', ...releaseLicenseFiles, 'workflow/tools', 'config', 'skills', 'desktop/electron', '.github/workflows'], { cwd: repo }));
   if (dirty && !process.argv.includes('--allow-dirty')) throw new Error('COMMITTED_BUILD_INPUTS_REQUIRED');
   const distribution = process.argv.includes('--distribution');
   const buildIdentity = { version: appVersion, platform: 'darwin', architecture: 'arm64', gitCommit, dirty };
   const base = path.join(repo, 'tests/runs/mac-dmg'); await fs.mkdir(base, { recursive: true });
   const stage = await fs.mkdtemp(path.join(base, 'build-'));
   const shell = path.join(stage, 'shell'), core = path.join(stage, 'core'); await fs.mkdir(shell); await fs.mkdir(core);
-  const tracked = run('git', ['ls-files', '-z', 'workflow/tools', 'skills', 'config', 'desktop/electron'], { cwd: repo }).split('\0').filter(Boolean);
+  const tracked = run('git', ['ls-files', '-z', ...releaseLicenseFiles, 'workflow/tools', 'skills', 'config', 'desktop/electron'], { cwd: repo }).split('\0').filter(Boolean);
   const sources = tracked.filter(macSourceAllowed);
+  if (releaseLicenseFiles.some(file => !sources.includes(file))) throw new Error('RELEASE_LICENSE_FILES_REQUIRED');
   for (const source of sources) {
     const file = path.join(repo, source), stat = await fs.lstat(file);
     assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1, 'UNSAFE_SOURCE_FILE');
@@ -93,7 +94,7 @@ export async function buildTestDmg() {
   const metadata = JSON.parse(await fs.readFile(path.join(repo, 'package.json'), 'utf8'));
   await fs.writeFile(path.join(core, 'build-identity.json'), JSON.stringify({ ...buildIdentity,
     sourceHashes: Object.fromEntries(await Promise.all(sources.map(async source => [source, sha256(await fs.readFile(path.join(core, source)))]))) }));
-  await fs.writeFile(path.join(core, 'package.json'), JSON.stringify({ name: 'paperecho-core', version: appVersion, private: true, type: 'module', dependencies: metadata.dependencies }));
+  await fs.writeFile(path.join(core, 'package.json'), JSON.stringify({ name: 'paperecho-core', version: appVersion, license: appLicense, private: true, type: 'module', correspondingSource: metadata.correspondingSource, dependencies: metadata.dependencies }));
   // Reuse the Windows packager's installed-production-tree selection, not dev tools.
   const installed = run(process.execPath, [process.env.npm_execpath, 'ls', '--omit=dev', '--all', '--parseable'], { cwd: repo }).split(/\r?\n/).slice(1);
   const modules = installed.filter(file => !installed.some(parent => parent !== file && file.startsWith(parent + path.sep)));
@@ -103,7 +104,7 @@ export async function buildTestDmg() {
     await fs.cp(directory, path.join(core, path.relative(repo, directory)), { recursive: true, dereference: false, filter: file => dependencyFileAllowed(path.relative(repo, file)) });
   }
   for (const file of ['main.mjs', 'shell.mjs', 'preload.cjs']) await fs.copyFile(path.join(repo, 'desktop/electron', file), path.join(shell, file));
-  await fs.writeFile(path.join(shell, 'package.json'), JSON.stringify({ name: 'paperecho', productName: name, author: 'PaperEcho contributors', version: appVersion, private: true, type: 'module', main: 'main.mjs' }));
+  await fs.writeFile(path.join(shell, 'package.json'), JSON.stringify({ name: 'paperecho', productName: name, author: 'PaperEcho contributors', version: appVersion, license: appLicense, private: true, type: 'module', main: 'main.mjs' }));
   const electron = JSON.parse(await fs.readFile(new URL('./node_modules/electron/package.json', import.meta.url), 'utf8'));
   const declared = JSON.parse(await fs.readFile(new URL('./package.json', import.meta.url), 'utf8')).devDependencies.electron;
   assert.equal(electron.version, declared);

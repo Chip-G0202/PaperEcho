@@ -2,7 +2,7 @@
   "name": "@paperecho/dsh-cordis",
   "private": true,
   "description": "Optional read-only PaperEcho integration for DeepSeek Harness",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "engines": { "node": ">=18", "dsh": "0.2.2-rc.5" },
   "exports": {

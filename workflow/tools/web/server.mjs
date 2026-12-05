@@ -137,7 +137,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
   let ready = false;
   let readIdentity = null;
   const { current } = snapshot;
-  const { version, commit, development } = current;
+  const { version, commit, development, license, sourceUrl } = current;
   const checkUpdates = createUpdateChecker({ current, fetchImpl: updateFetchImpl });
   const dataRoot = context?.userDataRoot || root;
   const [normalLease, recoveryLease] = workbenchLeaseDirectories(dataRoot);
@@ -237,7 +237,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       if (!frame && !equal(cookie, proofRoute ? readSession : session)) return send(403, { error: 'SESSION_REQUIRED' });
       if (req.method === 'GET') {
         if (decoded === '/api/run') return send(200, await services.manualRun.status());
-        if (decoded === '/api/version') return send(200, { version, commit, development });
+        if (decoded === '/api/version') return send(200, { version, commit, development, license, sourceUrl });
         if (decoded === '/api/doctor/configuration') return send(200, await services.doctor.configuration());
         if (decoded === '/api/doctor') return send(200, await services.doctor.status());
         if (decoded === '/api/setup') return send(200, await services.setup.status());

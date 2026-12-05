@@ -49,3 +49,7 @@ Windows 使用 DSH 内置 Node 运行工作台。独立 Core 部署到当前用�
 ## 构建
 
 从源码仓库执行 `node integrations/dsh-cordis/pack.mjs <输出目录>`。候选包从 PaperEcho 主版本生成 npm 版本，附带 Git 提交及包内容指纹。构建结果包含包路径、文件清单和 SHA256。追加 `--application` 会携带工作台、Core 及运行依赖。正式构建追加 `--release`，并从与主版本标签一致的干净源码构建。安装生成的 tarball；构建脚本用于开发和发行环境。
+
+## 许可与对应源码
+
+PaperEcho 自有插件代码、内嵌 Core 和工作台资源自 v3.0 起采用 AGPL-3.0-only。候选及正式包附带 `LICENSE`、`SOURCE.md` 和第三方声明。使用 `build-identity.json` 的完整源码提交确认对应版本。宿主由 DeepSeek 另行提供，遵循其原有许可及发行条款。

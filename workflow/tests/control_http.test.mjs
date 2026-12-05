@@ -143,7 +143,16 @@ test('System application version reads packaged code metadata, never workspace o
   await app.write(path.join(app.root, 'build-identity.json'), { version: '2.6.0', gitCommit: commit, dirty: true });
   assert.deepEqual(await readUpdateBuild({ root, platform: 'darwin', arch: 'arm64' }),
     { version: '2.6.0', commit: commit.slice(0, 8), development: true, platform: 'darwin', arch: 'arm64' });
-  const { version, development } = (await app.get('/api/version')).json;
+  await app.write(metadata, { name: 'paperecho-core', version: '2.6.0', license: 'AGPL-3.0-only' });
+  assert.equal((await readUpdateBuild({ root })).sourceUrl, undefined);
+  await app.write(path.join(app.root, 'build-identity.json'), { version: '2.6.0', gitCommit: commit, dirty: false });
+  assert.equal((await readUpdateBuild({ root })).sourceUrl, 'https://github.com/Chip-G0202/PaperEcho/tree/' + commit);
+  await app.write(metadata, { name: 'paperecho-core', version: '2.6.0', license: 'AGPL-3.0-only', correspondingSource: 'https://example.org/source/v3.tar.gz' });
+  assert.equal((await readUpdateBuild({ root })).sourceUrl, 'https://example.org/source/v3.tar.gz');
+  await app.write(metadata, { name: 'paperecho-core', version: '2.6.0', license: 'AGPL-3.0-only', correspondingSource: 'javascript:alert(1)' });
+  assert.equal((await readUpdateBuild({ root })).sourceUrl, 'https://github.com/Chip-G0202/PaperEcho/tree/' + commit);
+  const { version, development, license } = (await app.get('/api/version')).json;
+  assert.equal(license, 'AGPL-3.0-only');
   assert.equal(version, '2.6.0');
   assert.equal(development, true);
   assert.equal((await app.request('/api/version')).status, 403);
