@@ -45,7 +45,9 @@ test('explicit source association dispatches CLI and workbench, and fails closed
         const fs = await import('node:fs/promises');
         const gate = ${JSON.stringify(gate)};
         await fs.writeFile(gate, 'waiting');
+        const deadline = Date.now() + 16000;
         while (!(await fs.stat(gate + '.release').catch(() => null))) {
+          if (Date.now() >= deadline) throw new Error('FIXTURE_GATE_TIMEOUT');
           await new Promise(resolve => setTimeout(resolve, 20));
         }
       }`));
