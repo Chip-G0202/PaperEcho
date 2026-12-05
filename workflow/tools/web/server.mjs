@@ -324,11 +324,7 @@ export async function startControlCenter({ root = CONTROL_CENTER_ROOT, host = CO
       if (decoded === '/api/credentials') {
         if (['replace', 'clear'].includes(input.action)) {
           const result = await services.secrets[input.action](input.id, ...(input.action === 'replace' ? [input.value] : []));
-          if (!recovering && host === CONTROL_CENTER_HOST) {
-      // A cache or platform permission error only disables the optional bridge.
-      readIdentity = await workbenchReadIdentity(dataRoot, { create: true }).catch(() => null);
-    }
-    await services.automation?.reconcile();
+          await services.automation?.reconcile();
           return send(200, result, true);
         }
         return send(400, { error: 'CREDENTIAL_ACTION_NOT_SUPPORTED' });
