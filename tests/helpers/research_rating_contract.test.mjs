@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { RATING_STANDARD_VERSION, GRADE_STANDARD } from '../../workflow/tools/lib/grade_primitives.mjs';
-import { FeedbackService, readCanonicalFeedback } from '../../workflow/tools/lib/control_feedback_service.mjs';
+import { FeedbackService, feedbackIdentity, readCanonicalFeedback } from '../../workflow/tools/lib/control_feedback_service.mjs';
 import { isWritebackEligibleItem } from '../../workflow/tools/lib/pipeline_stage_support.mjs';
 import { classifyItem } from '../../workflow/tools/stage1/rule_classifier.mjs';
 import { loadRatingRuleSnapshot } from '../../workflow/tools/stage1/llm_rule_context.mjs';
@@ -21,6 +21,10 @@ const version = RATING_STANDARD_VERSION;
 function paper(rule = '', semantic = '', fields = {}) {
   return { rating_standard_version: version, title: 'A study', doi: `10.1234/synthetic-${rule}${semantic}`,
     rule_grade: rule, semantic_grade: semantic, semantic_stage_status: 'completed', ...fields };
+}
+async function currentRevision(feedback, item) {
+  const keys = feedbackIdentity(item);
+  return (await feedback.current()).find(entry => entry.keys.some(key => keys.includes(key)))?.decisionRevision ?? null;
 }
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rating-contract-'));
@@ -195,7 +199,7 @@ test('independent quality hold and a manual decision with no automatic baseline'
   assert.equal(classifyLiterature(held).finalGrade,'A');
   assert.equal(isWritebackEligibleItem(held),false);
   const feedback=new FeedbackService({reviewRoot:f.root});
-  await feedback.submit({kind:'manual_grade',paper:item,manualGrade:'B',requestId:'fixture:manual'});
+  await feedback.submit({kind:'manual_grade',paper:item,manualGrade:'B',requestId:'fixture:manual',expectedRevision:await currentRevision(feedback, item)});
   const [entry]=(await readCanonicalFeedback(f.root)).history;
   assert.equal(entry.manual_grade,'B');
   assert.equal(entry.original_final_grade,'');
@@ -327,7 +331,7 @@ test('the versioned pending and feedback owners retain automatic provenance acro
   assert.equal(classifyLiterature(state.records[0].paper).reviewBucket,'manual');
   const saved=projectLiteratureClassification(paper('A','A',{rating_rules_fingerprint:'a'.repeat(64)}));
   const feedback=new FeedbackService({reviewRoot:f.root});
-  await feedback.submit({kind:'manual_grade',paper:saved,manualGrade:'B',requestId:'automatic:grade'});
+  await feedback.submit({kind:'manual_grade',paper:saved,manualGrade:'B',requestId:'automatic:grade',expectedRevision:await currentRevision(feedback, saved)});
   const [entry]=(await readCanonicalFeedback(f.root)).history;
   assert.deepEqual(entry.automatic_rating,{grade:'A',standard_version:version,rules_fingerprint:'a'.repeat(64)});
   const locked=projectLiteratureClassification({...saved,manual_confirmed_grade:'B',semantic_grade:'D',semantic_stage_status:'failed'});
