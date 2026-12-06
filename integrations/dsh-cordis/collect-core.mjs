@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { sourceAllowed, releaseLicenseFiles, dependencyFileAllowed } from '../../desktop/electron/package-policy.mjs';
+import { sourceAllowed, releaseLicenseFiles, dependencyFileAllowed, corePackageMetadata, npmProductionTreeArgs, productionDependencyRoots } from '../../desktop/electron/package-policy.mjs';
 import { validCoreFile } from './core-payload.mjs';
 
 export async function collectCore(repository, git, npm, build) {
@@ -15,8 +15,7 @@ export async function collectCore(repository, git, npm, build) {
     files.set(relative,(await fs.readFile(file)).toString('base64'));
   }
   for (const relative of [...sources,...releaseLicenseFiles]) await add(relative);
-  const nested=npm(['ls','--omit=dev','--all','--parseable']).trim().split(/\r?\n/).slice(1);
-  const roots=nested.filter(file=>!nested.some(parent=>parent!==file&&file.startsWith(parent+path.sep)));
+  const roots = productionDependencyRoots(npm(npmProductionTreeArgs));
   if (!roots.length) throw new Error('PRODUCTION_DEPENDENCIES_REQUIRED');
   async function addPackage(directory) {
     if (await fs.realpath(directory)!==directory) throw new Error('CORE_DEPENDENCY_PATH_UNSAFE');
@@ -36,8 +35,8 @@ export async function collectCore(repository, git, npm, build) {
     if (!root.startsWith(path.join(repository,'node_modules')+path.sep)) throw new Error('CORE_DEPENDENCY_PATH_UNSAFE');
     await addPackage(root);
   }
-  const {version,license,correspondingSource,dependencies}=JSON.parse(await fs.readFile(path.join(repository,'package.json')));
-  files.set('package.json',Buffer.from(JSON.stringify({name:'paperecho-core',version,type:'module',private:true,license,correspondingSource,dependencies})).toString('base64'));
-  files.set('build-identity.json',Buffer.from(JSON.stringify({...build,version})).toString('base64'));
+  const metadata = corePackageMetadata(JSON.parse(await fs.readFile(path.join(repository, 'package.json'))));
+  files.set('package.json', Buffer.from(JSON.stringify(metadata)).toString('base64'));
+  files.set('build-identity.json', Buffer.from(JSON.stringify({ ...build, version: metadata.version })).toString('base64'));
   return gzipSync(JSON.stringify([...files].sort(([a],[b])=>a.localeCompare(b))));
 }

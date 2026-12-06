@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { packager } from '@electron/packager';
 import { flipFuses, getCurrentFuseWire, FuseV1Options as F, FuseState } from '@electron/fuses';
-import { appVersion, appLicense, releaseLicenseFiles, sourceAllowed, fuseConfig, dependencyFileAllowed } from './package-policy.mjs';
+import { appVersion, appLicense, releaseLicenseFiles, sourceAllowed, fuseConfig, dependencyFileAllowed, corePackageMetadata, npmProductionTreeArgs, productionDependencyRoots } from './package-policy.mjs';
 import { nativeSmoke } from './mac-native-smoke.mjs';
 
 // Reuse Packager's locked signer, including its inside-out nested-code ordering.
@@ -91,13 +91,11 @@ export async function buildTestDmg() {
     assert.equal(await fs.realpath(file), file);
     const target = path.join(core, source); await fs.mkdir(path.dirname(target), { recursive: true }); await fs.copyFile(file, target);
   }
-  const metadata = JSON.parse(await fs.readFile(path.join(repo, 'package.json'), 'utf8'));
   await fs.writeFile(path.join(core, 'build-identity.json'), JSON.stringify({ ...buildIdentity,
     sourceHashes: Object.fromEntries(await Promise.all(sources.map(async source => [source, sha256(await fs.readFile(path.join(core, source)))]))) }));
-  await fs.writeFile(path.join(core, 'package.json'), JSON.stringify({ name: 'paperecho-core', version: appVersion, license: appLicense, private: true, type: 'module', correspondingSource: metadata.correspondingSource, dependencies: metadata.dependencies }));
+  await fs.writeFile(path.join(core, 'package.json'), JSON.stringify(corePackageMetadata()));
   // Reuse the Windows packager's installed-production-tree selection, not dev tools.
-  const installed = run(process.execPath, [process.env.npm_execpath, 'ls', '--omit=dev', '--all', '--parseable'], { cwd: repo }).split(/\r?\n/).slice(1);
-  const modules = installed.filter(file => !installed.some(parent => parent !== file && file.startsWith(parent + path.sep)));
+  const modules = productionDependencyRoots(run(process.execPath, [process.env.npm_execpath, ...npmProductionTreeArgs], { cwd: repo, encoding: 'utf8' }));
   assert.ok(modules.length > 0, 'PRODUCTION_DEPENDENCIES_REQUIRED');
   for (const directory of modules) {
     assert.ok(directory.startsWith(path.join(repo, 'node_modules') + path.sep)); assert.equal(await fs.realpath(directory), directory);

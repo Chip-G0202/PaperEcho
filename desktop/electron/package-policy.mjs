@@ -1,9 +1,18 @@
 import { FuseVersion, FuseV1Options as F } from '@electron/fuses';
 
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 const projectPackage = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
 export const appVersion = projectPackage.version;
 export const appLicense = projectPackage.license;
+export function corePackageMetadata({ version, license, correspondingSource, dependencies } = projectPackage) {
+  return { name: 'paperecho-core', version, license, private: true, type: 'module', correspondingSource, dependencies };
+}
+export const npmProductionTreeArgs = Object.freeze(['ls', '--omit=dev', '--all', '--parseable']);
+export function productionDependencyRoots(npmListing) {
+  const installed = npmListing.trim().split(/\r?\n/).slice(1);
+  return installed.filter(file => !installed.some(parent => parent !== file && file.startsWith(parent + path.sep)));
+}
 export const releaseLicenseFiles = Object.freeze([
   'LICENSE', 'LICENSES/PaperEcho-historical-MIT.txt', 'LICENSES/buffers-0.1.1-MIT.txt',
   'SOURCE.md', 'THIRD_PARTY_NOTICES.md',
