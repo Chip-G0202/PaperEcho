@@ -1,12 +1,5 @@
 import { createHash } from "node:crypto";
 
-export const INTEGRITY_STATUS = Object.freeze({
-  unknown: "unknown",
-  correction: "correction",
-  expressionOfConcern: "expression_of_concern",
-  retraction: "retraction",
-});
-
 const PRECEDENCE = new Map([["unknown", 0], ["correction", 1], ["expression_of_concern", 2], ["retraction", 3]]);
 
 function clean(value) { return String(value ?? "").trim(); }

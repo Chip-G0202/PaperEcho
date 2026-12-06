@@ -119,10 +119,6 @@ export function parseJsonOnlyWithInfo(text) {
   throw err;
 }
 
-export function parseJsonOnly(text) {
-  return parseJsonOnlyWithInfo(text).value;
-}
-
 function summarizeError(value, maxLength = 220) {
   return String(value || "").replace(/\s+/g, " ").trim().slice(0, maxLength);
 }
