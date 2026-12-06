@@ -1,5 +1,16 @@
 # Validation Reference
 
+## Test entry points
+
+| Scope | Entry point |
+|---|---|
+| Default repository tests | `npm test` runs `workflow/tests/*.test.mjs` and `tests/helpers/runner_result_output.test.mjs`. `npm run verify` adds syntax checks under `workflow/tools` and `workflow/tests`. |
+| Runner and workbench | Use `npm run test:runner` for Runner configuration, launch and result contracts. Select `workflow/tests/control_http.test.mjs` when a change affects workbench HTTP behavior. |
+| Upgrade and recovery | Select the relevant `workflow/tests/upgrade_migration*.test.mjs` tests. Run installer migration separately on the target platform with an isolated historical fixture. |
+| Packaging and host integration | Select `tests/helpers/mac_dmg.test.mjs`, `tests/helpers/windows_core_candidate.test.mjs` or `tests/helpers/dsh_workbench_lifecycle.test.mjs` for local contracts. Follow the [release checklist](../release-checklist.md) for actual artifacts, native windows and DSH host checks. |
+
+The default suite includes workflow HTTP and migration tests in its glob. Record separate evidence for packaged native execution, an official DSH host, Windows installation and real external services.
+
 ## Targeted matrix
 
 | Change area | Minimum checks |

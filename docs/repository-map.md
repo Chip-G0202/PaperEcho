@@ -12,7 +12,7 @@
 | E 配置 | `config/`、根 `.env.example` | [Config map](../config/README.md)；secret 不进入 JSON |
 | F 测试 | `workflow/tests/`、`tests/` | 前者为正式 test gate；后者含被导入的 UI/launcher 测试及独立 benchmark/helpers |
 | G 文档 | `docs/` | [Current / Compatibility / Historical 索引](README.md) |
-| H 构建/支持 | `workflow/tools/web/launcher-windows/`、`workflow/tools/maintenance/` | EXE 源码/构建脚本与维护工具；不自动运行或安装依赖 |
+| H 构建/支持 | `desktop/electron/installer-win.mjs`、`desktop/electron/package-win.mjs`、`workflow/tools/maintenance/` | EXE 源码/构建脚本与维护工具；不自动运行或安装依赖 |
 | I Skills | `skills/` | workflow 开发指引、Desktop/Web/Local 固定入口、update 边界 |
 
 根目录保留启动入口、package metadata 和仓库级配置；不存放新的开发临时脚本。运行数据不是源码目录，测试写入只用隔离 fixture/temp，禁止拿真实 output/runtime 做试验。
@@ -39,4 +39,4 @@
 
 LLM feature 测试必须覆盖最终 provider request assembly；业务 input 参与 cache hash 不代表它已进入模型请求。`literature_overview.test.mjs` 同时保留 orchestration mock 与最终 HTTP messages regression。
 
-定向示例：`node --test workflow/tests/control_ui.test.mjs workflow/tests/control_http.test.mjs`。语法检查为 `npm run check`；完整回归为 `npm test`（或 `npm run verify`）。纯文档调整检查本地链接与语法 gate 即可，不必重复全量回归。
+定向示例：`node --test workflow/tests/control_ui.test.mjs workflow/tests/control_http.test.mjs`。语法检查为 `npm run check`；`npm test` 运行 `workflow/tests/*.test.mjs` 和 Runner 回执测试。`npm run verify` 在该范围前加语法检查。原生、打包和实机的独立入口见[验证参考](architecture/validation.md)。纯文档调整检查本地链接与语法 gate 即可，不必重复全量回归。
