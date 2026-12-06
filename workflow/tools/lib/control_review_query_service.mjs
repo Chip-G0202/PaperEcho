@@ -91,16 +91,30 @@ export class ReviewQueryService {
     } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   }
   async runs() {
+    return (await this.scanRuns()).runs;
+  }
+  async scanRuns({ readOnlyHistory = false } = {}) {
     const runRoot = this.runRoot;
     let dirs;
     try { dirs = await fs.readdir(runRoot, { withFileTypes: true }); }
-    catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    catch (error) { if (error.code === 'ENOENT') return { runs: [], issues: [] }; throw error; }
     const runs = [];
+    const issues = [];
     for (const dir of dirs.filter((entry) => entry.isDirectory())) {
-      const manifest = await this.read(path.join(runRoot, dir.name, 'run_group.json'));
-      if (manifest?.schemaVersion === 1 && manifest.runId === dir.name && Number.isFinite(Date.parse(manifest.startedAt))) runs.push(manifest);
+      let manifest;
+      try { manifest = await this.read(path.join(runRoot, dir.name, 'run_group.json')); }
+      catch (error) {
+        if (!readOnlyHistory || !(error instanceof SyntaxError)) throw error;
+        issues.push({ runId: dir.name, code: 'RUN_MANIFEST_MALFORMED' });
+        continue;
+      }
+      if (manifest?.schemaVersion === 1 && manifest.runId === dir.name && Number.isFinite(Date.parse(manifest.startedAt))) {
+        runs.push(manifest);
+      } else if (readOnlyHistory) {
+        issues.push({ runId: dir.name, code: manifest === null ? 'RUN_MANIFEST_MISSING' : 'RUN_MANIFEST_INVALID' });
+      }
     }
-    return runs.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+    return { runs: runs.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt)), issues };
   }
   async health() {
     const lease = await readBoundedJson(this.runRoot, path.join(this.runRoot, '.workflow.lease.json'));
@@ -423,8 +437,10 @@ export class ReviewQueryService {
     const currentRun = view === 'weekly' || summary;
     const sequential = orderAt !== null || focus === 'unrated';
     const capability = this.zoteroRatingApplicable && view === 'all' ? { zoteroSyncAvailable:true } : {};
-    const data = await this.reviewData({ carry: !currentRun });
-    if (!data) return { runId: null, total: 0, items: [], ...capability,
+    const history = currentRun ? await this.scanRuns({ readOnlyHistory: true }) : null;
+    const historyStatus = history?.issues.length ? { historyUnavailable: history.issues.length } : {};
+    const data = await this.reviewData({ runs: history?.runs, carry: !currentRun });
+    if (!data) return { runId: null, total: 0, items: [], ...capability, ...historyStatus,
       ...(summary ? { counts } : {}),
       ...(focus ? { offset: 0, focusPaperId: null } : {}),
       ...(sequential ? { orderAt: 0, scopeRunId: null, unratedTotal: 0 } : {}) };
@@ -489,7 +505,7 @@ export class ReviewQueryService {
         integrity: item.integrity_status || null,
       };
     });
-    return { runId: data.run.runId, total: selected.length, items, ...capability,
+    return { runId: data.run.runId, total: selected.length, items, ...capability, ...historyStatus,
       ...(summary ? { counts } : {}),
       ...(focus ? { offset, focusPaperId } : {}),
       ...(ordering ? { orderAt: ordering.revision, scopeRunId: data.reviewScope?.run.runId ?? null,
@@ -530,8 +546,8 @@ export class ReviewQueryService {
       || (row._admissionBinding?.library?.backend === backend ? row._admissionBinding : null);
     return { paper, zoteroSync:binding ? { binding } : { reason:row._heldReview ? 'not_written' : 'identity' } };
   }
-  async pendingSummary({ includeLiterature = false } = {}) {
-    const data = await this.reviewData({ carry: true });
+  async pendingSummary({ includeLiterature = false, runs } = {}) {
+    const data = await this.reviewData({ runs, carry: true });
     const rows = data ? await this.reviewRows(data) : [];
     const items = rows.filter(row => row.feedbackAllowed).map(row => row.lifecycle);
     return {
@@ -543,8 +559,8 @@ export class ReviewQueryService {
     };
   }
   async status() {
-    const runs = await this.runs();
-    const weekly = await this.latestWeeklyData();
+    const { runs, issues } = await this.scanRuns({ readOnlyHistory: true });
+    const weekly = await this.latestWeeklyData({ runs });
     const summary = weekly ? buildRunSummary({ runId: weekly.run.runId, pipelineMode: weekly.run.pipelineMode, status: weekly.run.status, runReport: weekly.report, writebackSummary: weekly.writeback }) : null;
     let radar = null;
     for (const run of runs) {
@@ -553,14 +569,17 @@ export class ReviewQueryService {
       const report = await this.read(path.join(pipeline, 'run_report.json'));
       if (report?.profile === 'radar' || report?.runtime_profile === 'radar') { radar = run; break; }
     }
-    const pending = await this.pendingSummary({ includeLiterature: true });
+    // Counts for actionable review need an authoritative scope. Keep them
+    // unknown until the complete set of run manifests can be read.
+    const pending = issues.length ? {} : await this.pendingSummary({ includeLiterature: true, runs });
     return { lastWeekly: weekly?.run.startedAt || null, lastRadar: radar?.startedAt || null,
       lastRun: runs[0] ? { at: runs[0].startedAt, status: runs[0].status } : null,
+      ...(issues.length ? { historyUnavailable: issues.length } : {}),
       nextScheduledRun: null, zotero: weekly ? 'last_writeback_available_not_live_probe' : 'unknown',
       sources: loadSourceSelectionConfig({ root: this.root }).enabled_sources,
       counts: summary?.counts || null, integrity: summary?.integrity || null,
-      needsReview: pending.manual, needsRating: pending.normal, literatureCount: pending.literature,
-      pendingSuggestions: pending.rules,
+      needsReview: pending.manual ?? null, needsRating: pending.normal ?? null, literatureCount: pending.literature ?? null,
+      pendingSuggestions: pending.rules ?? null,
     };
   }
 }

@@ -45,6 +45,66 @@ async function setup(t, count = 0, options = {}) {
   return { ...running, root, reviewRoot, pipeline, request, auth, get, post, write, services, llmCalls: () => llmCalls };
 }
 
+test('read-only history shows proven runs through damaged manifests and keeps feedback and recovery strict', async t => {
+  const app = await setup(t, 60);
+  const runRoot = path.join(app.reviewRoot, 'runs');
+  const healthy = path.join(runRoot, 'weekly-1', 'run_group.json');
+  const original = await fs.readFile(healthy, 'utf8');
+  const earlier = { schemaVersion: 1, runId: 'earlier', startedAt: '2026-09-10T05:00:00Z', status: 'completed' };
+  await app.write(path.join(runRoot, 'earlier', 'run_group.json'), earlier);
+  const summaryUrl = '/api/weekly?view=summary&limit=10&offset=10';
+  const before = await app.get(summaryUrl);
+  assert.equal(before.status, 200);
+  assert.equal(before.json.items.length, 10);
+  assert.equal(before.json.historyUnavailable, undefined);
+  const broken = path.join(runRoot, 'between', 'run_group.json');
+  await app.write(broken, '{"schemaVersion":');
+  await app.write(path.join(runRoot, 'invalid', 'run_group.json'), { schemaVersion: 99 });
+  await fs.mkdir(path.join(runRoot, 'missing'));
+  const history = await app.services.review.scanRuns({ readOnlyHistory: true });
+  assert.deepEqual(history.runs.map(run => run.runId), ['weekly-1', 'earlier']);
+  assert.deepEqual(history.issues.map(issue => issue.code).sort(), [
+    'RUN_MANIFEST_INVALID', 'RUN_MANIFEST_MALFORMED', 'RUN_MANIFEST_MISSING',
+  ]);
+  const after = await app.get(summaryUrl);
+  assert.equal(after.status, 200);
+  assert.deepEqual(after.json, { ...before.json, historyUnavailable: 3 });
+  const status = await app.get('/api/status');
+  assert.equal(status.status, 200);
+  assert.equal(status.json.lastRun.at, '2026-09-12T05:00:00Z');
+  assert.equal(status.json.historyUnavailable, 3);
+  assert.equal(status.json.needsReview, null);
+  await assert.rejects(app.services.review.health());
+  await assert.rejects(app.services.review.resolvePaper('weekly-1', before.json.items[0].id), SyntaxError);
+  const feedback = await app.get('/api/weekly?view=all');
+  assert.equal(feedback.status, 400);
+  assert.deepEqual(feedback.json, { error: 'REQUEST_FAILED' });
+  assert.equal(await fs.readFile(broken, 'utf8'), '{"schemaVersion":');
+  assert.equal(await fs.readFile(healthy, 'utf8'), original);
+  await assert.rejects(fs.access(path.join(app.reviewRoot, 'paper_feedback.json')), { code:'ENOENT' });
+  assert.equal(app.llmCalls(), 0);
+  await app.write(healthy, '{');
+  await app.write(path.join(runRoot, 'earlier', 'run_group.json'), '{');
+  const unavailable = await app.get('/api/status');
+  assert.equal(unavailable.status, 200);
+  assert.equal(unavailable.json.lastRun, null);
+  assert.equal(unavailable.json.historyUnavailable, 5);
+  const noResults = await app.get(summaryUrl);
+  assert.equal(noResults.status, 200);
+  assert.equal(noResults.json.historyUnavailable, 5);
+});
+
+test('a root-level history I/O error does not appear as empty history', async t => {
+  const app = await setup(t);
+  const runRoot = app.services.review.runRoot;
+  await fs.rename(runRoot, runRoot + '-saved');
+  await fs.writeFile(runRoot, 'fixture, not a directory');
+  await assert.rejects(app.services.review.scanRuns({ readOnlyHistory: true }), { code: 'ENOTDIR' });
+  const response = await app.get('/api/status');
+  assert.equal(response.status, 400);
+  assert.deepEqual(response.json, { error: 'ENOTDIR' });
+});
+
 test('Literature summary pages current visible grades with search facets and leaves the feedback view separate', async t => {
   const app = await setup(t, 60);
   const reference = (await app.get('/api/weekly?limit=200')).json;

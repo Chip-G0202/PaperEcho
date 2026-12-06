@@ -575,12 +575,13 @@ async function home() {
   const fact = (label, value) => { const row = el('div'); row.append(el('dt', label), el('dd', value)); facts.append(row); };
   if (status?.lastRun) {
     const labels = { completed: '已完成', failed: '未完成，请检查运行报告', interrupted: '运行中断，请检查运行报告', running: '运行中' };
-    fact('最近一次记录', labels[status.lastRun.status] || '状态待确认，请查看运行报告');
+    fact(status.historyUnavailable ? '最近可读取的记录' : '最近一次记录', labels[status.lastRun.status] || '状态待确认，请查看运行报告');
   }
   if (status?.lastWeekly) fact('研究简报（北京时间）', date(status.lastWeekly));
   if (status?.lastRadar) fact('每日雷达（北京时间）', date(status.lastRadar));
   if (facts.children.length) results.append(facts);
-  else results.append(el('p', status ? '暂无运行记录。' : '运行记录暂不可用。', 'meta'));
+  else if (!status?.historyUnavailable) results.append(el('p', status ? '暂无运行记录。' : '运行记录暂不可用。', 'meta'));
+  if (status?.historyUnavailable) results.append(el('p', '部分历史记录无法读取，可查看运行诊断。', 'meta'));
   if (literatureCount > 0) {
     const summary = el('div', undefined, 'home-literature');
     summary.append(el('strong', `本次文献 ${literatureCount} 篇`));
@@ -879,7 +880,9 @@ async function weekly() {
   const requestPage = (offset, grade, query) => api('/api/weekly?' +
     new URLSearchParams({ view: 'summary', offset, limit: pageSize, grade, query }));
   const initial = await requestPage(0, 'all', '');
-  main.append(pageIntro('本次文献汇总'));
+  main.append(pageIntro(initial.historyUnavailable ? '可读取的文献汇总' : '本次文献汇总'));
+  if (initial.historyUnavailable) main.append(el('p', '部分历史记录无法读取，可查看运行诊断。', 'meta'));
+  if (initial.historyUnavailable && !initial.runId) return;
   if (!initial.total) { empty('暂时没有可查看的文献', '当前实例尚无可用的 A、B、C 级文献。'); return; }
   const toolbar = el('div', undefined, 'literature-toolbar page-toolbar');
   const filters = el('nav', undefined, 'grade-filters'); filters.setAttribute('aria-label', '按最终等级筛选');
