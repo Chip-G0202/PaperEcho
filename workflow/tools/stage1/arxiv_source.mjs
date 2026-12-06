@@ -2,7 +2,7 @@ import { projectVersion } from '../lib/project_version.mjs';
 import path from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {XMLParser,XMLValidator} from 'fast-xml-parser';
-import {fetchResponseWithRetry} from './retrieval_step.mjs';
+import {fetchResponseWithRetry} from '../lib/retrieval_http.mjs';
 import {normalizeLiteratureIdentifier} from '../lib/literature_identity.mjs';
 import {normalizeDoi} from '../lib/doi_normalization.mjs';
 import {normalizePublicationDate} from '../lib/literature_metadata.mjs';

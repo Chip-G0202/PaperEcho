@@ -3,7 +3,8 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 import { getLiteratureIdentityKeys } from "../tools/lib/literature_identity.mjs";
-import { fetchResponseWithRetry, normalizeOpenAlexItem } from "../tools/stage1/retrieval_step.mjs";
+import { fetchResponseWithRetry } from "../tools/lib/retrieval_http.mjs";
+import { normalizeOpenAlexItem } from "../tools/stage1/retrieval_step.mjs";
 import { dedupWithDiagnostics } from "../tools/stage1/dedupe_step.mjs";
 import { normalizeCrossrefDiscoveryItem, normalizeEuropePmcItem, normalizeSemanticScholarItem } from "../tools/stage1/retrieval_sources.mjs";
 import { buildOpenAlexQueryPlan, buildSearchIntent, buildSemanticScholarQueryPlan, compileCrossrefRescueQueries, compileSearchIntent } from "../tools/stage1/search_intent.mjs";

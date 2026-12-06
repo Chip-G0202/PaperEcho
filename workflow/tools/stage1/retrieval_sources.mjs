@@ -8,7 +8,7 @@ import { normalizeDoi } from "../lib/doi_normalization.mjs";
 import { getLiteratureIdentityKeys, normalizeLiteratureIdentifier } from "../lib/literature_identity.mjs";
 import { normalizePublicationDate, publicationTypeMetadata } from "../lib/literature_metadata.mjs";
 import { dedupWithDiagnostics } from "./dedupe_step.mjs";
-import { fetchResponseWithRetry } from "./retrieval_step.mjs";
+import { fetchResponseWithRetry } from "../lib/retrieval_http.mjs";
 import {
   buildSourceState,
   canonicalQueryHash,

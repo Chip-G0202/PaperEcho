@@ -1,5 +1,6 @@
 import { createServiceConcurrencyController } from "../lib/adaptive_concurrency.mjs";
-import { fetchResponseWithRetry, parsePubMedIntegrityRecords } from "../stage1/retrieval_step.mjs";
+import { fetchResponseWithRetry } from "../lib/retrieval_http.mjs";
+import { parsePubMedIntegrityRecords } from "../stage1/retrieval_step.mjs";
 import { normalizeCrossrefIntegrity, normalizeIntegrityDoi, normalizePubMedIntegrity } from "./evidence.mjs";
 
 const CROSSREF_BASE = "https://api.crossref.org/works/";
