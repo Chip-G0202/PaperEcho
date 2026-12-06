@@ -2,6 +2,11 @@ name: Windows x64 Setup EXE (manual, no publishing)
 
 on:
   workflow_dispatch:
+    inputs:
+      recipient_public_key:
+        description: Base64 DER RSA-3072 public key for the private installer download
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -23,6 +28,14 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Validate candidate download recipient and runner
+        env:
+          PAPERECHO_ARTIFACT_RECIPIENT: ${{ inputs.recipient_public_key }}
+        run: |
+          node desktop/electron/sealed-windows-artifact.mjs check-recipient
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'WINDOWS_X64_RUNNER_REQUIRED' }
+          node --version
       - name: Install locked dependencies and build unsigned current-user NSIS installer
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -34,12 +47,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run package:setup:win --prefix desktop/electron
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Seal candidate and runtime inventory for the requested recipient
+        env:
+          PAPERECHO_ARTIFACT_RECIPIENT: ${{ inputs.recipient_public_key }}
+        run: |
+          $root = (Resolve-Path 'tests/runs/phase2b').Path
+          $reports = @(Get-ChildItem -LiteralPath $root -Directory -Filter 'setup-*' |
+            ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'artifact/setup-build.json') -ErrorAction SilentlyContinue })
+          if ($reports.Count -ne 1) { throw 'EXPECTED_SINGLE_SETUP_REPORT' }
+          $receipt = Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json
+          $runtime = Get-Content -LiteralPath (Join-Path $root 'latest-build.json') -Raw | ConvertFrom-Json
+          $inventory = Join-Path $runtime.output 'release-manifest.json'
+          if ($receipt.gitCommit -ne $env:GITHUB_SHA -or $receipt.filename -notmatch '^PaperEcho-[0-9.]+-win32-x64-[a-f0-9]{8}-Setup[.]exe$') { throw 'SETUP_RECEIPT_INVALID' }
+          $exe = Join-Path $reports[0].DirectoryName $receipt.filename
+          $plain = Join-Path $env:RUNNER_TEMP 'windows-setup.zip'
+          $sealed = Join-Path $env:RUNNER_TEMP 'windows-setup.sealed'
+          try {
+            Compress-Archive -LiteralPath @($exe, "$exe.sha256", $reports[0].FullName, $inventory) -DestinationPath $plain -ErrorAction Stop
+            node desktop/electron/sealed-windows-artifact.mjs seal $plain $sealed
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -LiteralPath $plain -ErrorAction SilentlyContinue
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: PaperEcho-Windows-x64-Setup
-          path: |
-            tests/runs/phase2b/setup-*/artifact/*Setup.exe
-            tests/runs/phase2b/setup-*/artifact/*.sha256
-            tests/runs/phase2b/setup-*/artifact/setup-build.json
+          name: PaperEcho-Windows-x64-Setup-Sealed
+          path: ${{ runner.temp }}/windows-setup.sealed
           if-no-files-found: error
-          retention-days: 3
+          compression-level: 0
+          retention-days: 1

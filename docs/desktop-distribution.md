@@ -24,9 +24,10 @@ NSIS 只包裹原 Packager runtime，不替换业务逻辑；用户级安装、�
 
 ## 在 Mac 管理 Actions 和 Release
 
-手动构建入口为 `mac-dmg-manual.yml` 和 `windows-setup-manual.yml`，权限仅 `contents: read`；只上传安装包、SHA256 和构建身份报告，不创建 Release。
+手动构建入口为 `mac-dmg-manual.yml` 和 `windows-setup-manual.yml`，权限仅 `contents: read`；macOS 上传 DMG 及校验材料。Windows 只上传面向指定接收方的加密制品。
 `workflow_dispatch` 工作流必须先存在于默认分支，之后在 Actions 页面选择已提交的目标分支/提交运行。必须先由用户审核并推送这些改动；本地脚本不会推送、打 tag 或触发任务。
-下载两个工作流 artifacts 后，核对报告版本、架构、完整 `gitCommit`、`dirty=false` 和文件哈希，再手动创建 GitHub Release，上传 DMG、Setup.exe、各自 `.sha256` 和身份报告。两个平台必须对应同一提交。
+Windows 调度需传入接收方的 DER SPKI RSA-3072 公钥（Base64）。私钥只保存在接收者设备；使用 `node desktop/electron/sealed-windows-artifact.mjs unseal <密封文件> <输出ZIP> <PEM私钥>` 认证并解密。制品包含 Setup、SHA256、构建回执和运行时清单。
+下载并按需解密后，核对报告版本、架构、完整 `gitCommit`、`dirty=false` 和文件哈希，再手动创建 GitHub Release，上传 DMG、Setup.exe、各自 `.sha256` 和身份报告。两个平台必须对应同一提交。
 
 ## 可复制的 Release 安装说明
 
