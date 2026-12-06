@@ -14,11 +14,17 @@ test("canonical comparator ignores volatile execution fields but detects busines
   assert.notEqual(canonicalHash(left), canonicalHash({ ...right, rows: [{ identity: "doi:1", grade: "B" }] }));
 });
 
-test("three-path fixture benchmark is repeatable and side-effect equivalent", async () => {
+test("component benchmark is repeatable and exercises cold and warm transport paths", async () => {
   const outputRoot = await fs.mkdtemp(path.join(os.tmpdir(), "paperecho-perf-"));
   const report = await runFixtureBenchmark({ outputRoot, count: 90, formalRuns: 3 });
+  assert.equal(report.scope, "component_fixture");
   assert.equal(report.input.candidateCount, 90);
+  assert.equal(report.input.dedupedCount, 73);
   for (const pathName of ["desktop", "web", "local"]) {
+    const { cold, warm } = report.conditions[pathName];
+    assert.equal(cold.medianMetrics.llmCalls, 73);
+    assert.equal(warm.medianMetrics.llmCalls, 0);
+    assert.equal(warm.medianMetrics.zoteroWrites, 0);
     for (const condition of ["cold", "warm"]) {
       const result = report.conditions[pathName][condition];
       assert.equal(result.samples.length, 3);
@@ -29,6 +35,9 @@ test("three-path fixture benchmark is repeatable and side-effect equivalent", as
       assert.equal(Object.keys(result.medianStages).length, 5);
     }
   }
+  assert.ok(report.conditions.desktop.cold.medianMetrics.zoteroWrites > 0);
+  assert.ok(report.conditions.web.cold.medianMetrics.zoteroWrites > 0);
+  assert.equal(report.conditions.local.cold.medianMetrics.zoteroWrites, 0);
   assert.equal(report.conditions.desktop.cold.businessHash, report.conditions.web.cold.businessHash);
   assert.equal(report.conditions.web.cold.businessHash, report.conditions.local.cold.businessHash);
 });

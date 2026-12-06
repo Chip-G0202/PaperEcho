@@ -23,10 +23,10 @@ export function makeFixtureCandidates(count = 1200) {
     const canonicalIndex = index > 0 && index % 5 === 0 ? index - 1 : index;
     const bucket = canonicalIndex % 3;
     const focus = bucket === 0
-      ? "example exposure example biological context example mechanism example study design"
+      ? "peer feedback classroom writing argument quality"
       : bucket === 1
-        ? "example biological context example mechanism adjacent evidence"
-        : "example biological context broad field evidence";
+        ? "classroom writing argument quality"
+        : "classroom writing broad field evidence";
     items.push({
       id: `fixture-${index}`,
       title: `Synthetic ${focus} study ${canonicalIndex} — Unicode 标题`,

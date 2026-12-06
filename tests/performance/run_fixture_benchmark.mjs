@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { performance } from "node:perf_hooks";
 
 import { dedupWithDiagnostics } from "../../workflow/tools/stage1/dedupe_step.mjs";
-import { classifyItem } from "../../workflow/tools/stage1/rule_classifier.mjs";
+import { classifyItem, compileRatingRules } from "../../workflow/tools/stage1/rule_classifier.mjs";
 import { ZoteroCliBackend } from "../../workflow/tools/lib/zotero_cli_backend.mjs";
 import { ZoteroWebApiBackend } from "../../workflow/tools/lib/zotero_web_api_backend.mjs";
 import { LocalRepository } from "../../workflow/tools/local/local_repository.mjs";
@@ -17,6 +17,20 @@ import { createCliExecutor, createMetrics, createWebFetch } from "./mock_transpo
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
 const defaultOutput = path.join(repoRoot, "tests", "runs", "v2.2-performance");
+
+const ratingOptions = {
+  hasResearchIntent: true,
+  machine: compileRatingRules({ relevance_rules: [
+    { id: "direct", grade: "A", all_of: [["classroom writing"], ["peer feedback"]] },
+    { id: "adjacent", grade: "B", all_of: [["classroom writing"], ["argument quality"]] },
+    { id: "peripheral", grade: "C", all_of: [["classroom writing"], ["broad field evidence"]] },
+  ] }),
+};
+
+function classifyFixture(item) {
+  const result = classifyItem(item, ratingOptions);
+  return { ...item, grade: result.grade, final_grade: result.grade, grade_reason: result.grade_reason, needs_human_review: result.review_required };
+}
 
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
@@ -84,10 +98,7 @@ async function executePath({ pathName, condition, runRoot, candidates, triagedBa
 
   const triaged = await timed(stages, "stage1", async () => {
     const deduped = measured(operations, "stage1.dedupe", () => dedupWithDiagnostics(candidates));
-    return measured(operations, "stage1.triage", () => deduped.items.map((item) => {
-      const result = classifyItem(item, { hardPositiveTerms: [], hardNegativeTerms: [] }, null);
-      return { ...item, grade: result.grade, final_grade: result.grade, grade_reason: result.grade_reason, needs_human_review: Boolean(result.flags?.needs_review) };
-    }));
+    return measured(operations, "stage1.triage", () => deduped.items.map(classifyFixture));
   });
   sampleMemory();
   const plan = buildMutationPlan(triaged);
@@ -155,7 +166,7 @@ async function executePath({ pathName, condition, runRoot, candidates, triagedBa
     sampleMemory();
 
     const exportRows = await timed(stages, "stage4", async () => {
-      const rows = plan.admitted.map((item) => ({ identity: item.doi.toLowerCase(), title: item.title, translatedTitle: translations.get(item.title), ruleGrade: item.grade, semanticGrade: item.grade, finalGrade: item.final_grade, source: item.source_channel, journal: item.journal, needsHumanReview: item.needs_human_review })).sort((a, b) => a.identity.localeCompare(b.identity));
+      const rows = plan.admitted.map((item) => ({ identity: item.doi.toLowerCase(), title: item.title, translatedTitle: translations.get(item.title), ruleGrade: item.grade, finalGrade: item.final_grade, source: item.source_channel, journal: item.journal, needsHumanReview: item.needs_human_review })).sort((a, b) => a.identity.localeCompare(b.identity));
       await fs.writeFile(path.join(runRoot, "export.json"), `${JSON.stringify({ rows }, null, 2)}\n`, "utf8");
       metrics.fs.writes += 1;
       return rows;
@@ -195,9 +206,9 @@ async function executePath({ pathName, condition, runRoot, candidates, triagedBa
 
 export async function runFixtureBenchmark({ outputRoot = defaultOutput, count = 300, formalRuns = 3 } = {}) {
   const candidates = makeFixtureCandidates(count);
-  const triagedBaseline = dedupWithDiagnostics(candidates).items.map((item) => { const result = classifyItem(item, {}, null); return { ...item, grade: result.grade, final_grade: result.grade }; });
+  const triagedBaseline = dedupWithDiagnostics(candidates).items.map(classifyFixture);
   const inputHash = canonicalHash(candidates);
-  const report = { schemaVersion: 1, input: { hash: inputHash, candidateCount: candidates.length, dedupedCount: triagedBaseline.length }, warmupRuns: 1, formalRuns, conditions: {} };
+  const report = { schemaVersion: 1, scope: "component_fixture", input: { hash: inputHash, candidateCount: candidates.length, dedupedCount: triagedBaseline.length }, warmupRuns: 1, formalRuns, conditions: {} };
   for (const pathName of ["desktop", "web", "local"]) {
     report.conditions[pathName] = {};
     for (const condition of ["cold", "warm"]) {
