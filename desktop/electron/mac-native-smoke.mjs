@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { APPLICATION_SCHEMA_VERSION } from '../../workflow/tools/lib/application_config.mjs';
 import { isSupportedNodeVersion } from '../../workflow/tools/lib/node_runtime_support.mjs';
 
 export async function nativeSmoke(bundle, parent, { execute = spawnSync, platform = process.platform, electronVersion } = {}) {
@@ -15,7 +16,7 @@ export async function nativeSmoke(bundle, parent, { execute = spawnSync, platfor
   const data = path.join(fixture, 'data'), home = path.join(fixture, 'home'), temp = path.join(fixture, 'tmp');
   for (const dir of [home, temp, path.join(data, 'config')]) await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   await fs.writeFile(path.join(data, 'input.json'), '[]');
-  const config = JSON.stringify({ schemaVersion: 2, mode: 'local', common: { projectRoot: '..', llm: { enabled: false, mode: 'disabled' }, email: { enabled: false } }, local: { input: '../input.json', outputRoot: '../output' } });
+  const config = JSON.stringify({ schemaVersion: APPLICATION_SCHEMA_VERSION, mode: 'local', common: { projectRoot: '..', llm: { enabled: false, mode: 'disabled' }, email: { enabled: false } }, local: { input: '../input.json', outputRoot: '../output' } });
   await fs.writeFile(path.join(data, 'config/paperecho.config.json'), config, { mode: 0o600 });
   // Allowlist rather than inheriting CI credentials, Node overrides or provider configuration.
   const env = { HOME: home, TMPDIR: temp, TEMP: temp, TMP: temp, PATH: '', LANG: 'en_US.UTF-8',
