@@ -39,8 +39,7 @@ export function isActiveManualReview(item, current = []) {
 
 // Artifact scope owns visibility for both queues. Canonical decisions overlay
 // progress immediately; they never remove an item from that selected scope.
-export function getCurrentReviewLifecycle(item, current = []) {
-  const keys = identityKeys(item);
+export function getCurrentReviewLifecycle(item, current = [], keys = identityKeys(item)) {
   const decision = keys.map(key => current instanceof Map ? current.get(key)
     : current.find(entry => entry.keys.includes(key))).find(Boolean);
   const base = item._activeManualItem || item;
@@ -48,10 +47,12 @@ export function getCurrentReviewLifecycle(item, current = []) {
   const evidence = getWeeklyReviewEvidence(projected);
   // Legacy artifacts have no automatic_grade. A run-time consensus on the
   // original record can supply display evidence independently of a later decision.
-  const original = evidence.ratingStandardVersion ? null : getWeeklyReviewEvidence(base);
+  const original = evidence.ratingStandardVersion ? null : projected === base ? evidence : getWeeklyReviewEvidence(base);
   const automaticGrade = evidence.automaticGrade || (original?.classificationReason === 'consensus' ? original.finalGrade : '');
   const manualVisible = Boolean(item._activeManualItem && isActiveManualReview(item._activeManualItem));
-  const reviewScopeBucket = manualVisible ? 'manual' : getWeeklyReviewEvidence(item).reviewBucket === 'feedback' ? 'feedback' : null;
+  const scopeEvidence = item === projected ? evidence : item === base && original ? original : null;
+  const reviewScopeBucket = manualVisible ? 'manual' :
+    (scopeEvidence || getWeeklyReviewEvidence(item)).reviewBucket === 'feedback' ? 'feedback' : null;
   const manualReviewPending = (manualVisible || Boolean(decision?.decisionRevision)) && evidence.needsReview;
   return {
     ...evidence, automaticGrade,
@@ -418,10 +419,11 @@ export class ReviewQueryService {
   async reviewRows(data, entries) {
     const current = feedbackByKey(entries ?? await this.feedback.current());
     return data.items.map((item, index) => {
-      const lifecycle = getCurrentReviewLifecycle(item, current);
+      const keys = identityKeys(item);
+      const lifecycle = getCurrentReviewLifecycle(item, current, keys);
       if (!this.zoteroRatingApplicable) delete lifecycle.zoteroSync;
-      return { item, id: paperId(data.run.runId, item, index, identityKeys(item)),
-        lifecycle, feedbackAllowed: identityKeys(item).length > 0 && Boolean(lifecycle.reviewScopeBucket) };
+      return { item, id: paperId(data.run.runId, item, index, keys),
+        lifecycle, feedbackAllowed: keys.length > 0 && Boolean(lifecycle.reviewScopeBucket) };
     });
   }
   async weekly({ offset = 0, limit = 50, view = 'weekly', focus = null, orderAt = null, query = '', grade = 'all' } = {}) {
