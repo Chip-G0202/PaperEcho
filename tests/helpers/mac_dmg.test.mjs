@@ -36,7 +36,7 @@ test('manual workflow uses the existing distribution command and uploads only ve
 async function nativeFixture() {
   const base = new URL('../runs/', import.meta.url); await fs.mkdir(base, { recursive: true });
   const root = await fs.mkdtemp(new URL('mac-native-', base));
-  const bundle = path.join(root, 'PaperEcho.app');
+  const bundle = path.join(root, 'fixtures.noindex', 'PaperEcho.app');
   await fs.mkdir(path.join(bundle, 'Contents/MacOS'), { recursive: true });
   await fs.writeFile(path.join(bundle, 'Contents/MacOS/PaperEcho'), '', { mode: 0o700 });
   await fs.mkdir(path.join(bundle, 'Contents/Resources/core'), { recursive: true });
