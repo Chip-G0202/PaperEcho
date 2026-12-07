@@ -12,6 +12,7 @@ window.__ModuleLoader__.load({
     function Panel() {
       const tab=React.useRef(crypto.randomUUID()).current;
       const [state,setState]=React.useState({kind:'initial'});
+      const [confirmed,setConfirmed]=React.useState(false);
       const active=React.useRef(true);
       const request=(surface,operation,code)=>fetch('/paperecho-workbench/open',{method:'POST',headers:{
         'X-PaperEcho-Surface':surface,'X-PaperEcho-Tab':tab,...(operation && {'X-PaperEcho-Operation':operation}),
@@ -22,13 +23,13 @@ window.__ModuleLoader__.load({
         active.current=true;
         return ()=>{
           active.current=false;
-          if (pending.current) void pending.current.finally(()=>request('close')).catch(()=>{});
+          void Promise.resolve(pending.current).then(()=>request('close')).catch(()=>{});
         };
       },[]);
       function open(operation,code) {
-        if (pending.current && state.kind==='loading') return;
+        if (pending.current) return;
         setState({kind:'loading'});
-        pending.current=load(operation,code);
+        pending.current=load(operation,code).finally(()=>{pending.current=null;});
       }
       async function load(operation,code) {
         try {
@@ -39,7 +40,7 @@ window.__ModuleLoader__.load({
           if (parsed.hostname!=='127.0.0.1' || parsed.protocol!=='http:' || !/^\/__dsh-workbench\/[a-f0-9]{64}$/.test(parsed.pathname)) throw new Error('PAPERECHO_OPEN_FAILED');
           if (active.current) setState({kind:'ready',url:parsed.href});
         } catch(error) {
-          if (active.current) setState({kind:'error',code:error.message});
+          if (active.current) setState({kind:'error',code:error.message,operation});
         }
       }
       const zh=chinese();
@@ -53,14 +54,29 @@ window.__ModuleLoader__.load({
         PAPERECHO_EXISTING_OWNER_NEEDS_EMBED:zh?'当前工作台由其他入口运行。请输入原工作台终端显示的配对码。':'Enter the pairing code shown in the workbench’s original terminal.',
         PAPERECHO_PAIR_REJECTED:zh?'配对未获授权。请核对原工作台的配对码及有效期。':'Pairing was declined. Check the original workbench’s pairing code and expiry.',
         PAPERECHO_CORE_EMBED_UNAVAILABLE:zh?'当前核心版本无法内嵌工作台。请通过 PaperEcho 检查更新。':'Check for updates in PaperEcho to use the embedded workbench.',
-        PAPERECHO_WORKSPACE_BINDING_REQUIRED:zh?'请先通过 PaperEcho 选择并关联已有工作区。':'Select and bind your existing workspace in PaperEcho.',
+        PAPERECHO_WORKSPACE_BINDING_REQUIRED:zh?'选择已有工作区，或新建独立工作区。':'Select an existing workspace or create a separate workspace.',
+        PAPERECHO_WORKSPACE_CANCELLED:zh?'已取消目录选择。':'Directory selection cancelled.',
+        PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE:zh?'当前窗口无法选择目录，可关联默认工作区。':'Directory selection is unavailable here. You can attach the default workspace.',
+        PAPERECHO_WORKSPACE_NOT_FOUND:zh?'找不到该工作区。':'This workspace does not exist.',
+        PAPERECHO_WORKSPACE_CONFIG_MISSING:zh?'此目录缺少 PaperEcho 工作区配置。':'This folder lacks PaperEcho workspace configuration.',
+        PAPERECHO_WORKSPACE_PATH_UNAVAILABLE:zh?'无法关联此目录，请核对当前已选择的工作区。':'This folder cannot be attached. Check the currently selected workspace.',
+        PAPERECHO_WORKSPACE_ALREADY_SELECTED:zh?'已有工作区选择，打开现有工作区即可。':'A workspace is already selected. Open the existing workspace.',
+        STARTUP_LOCATION_EXISTS:zh?'工作区选择已变化，请重新连接。':'The selected workspace changed. Reconnect to continue.',
+        CORE_WORKSPACE_UNAVAILABLE:zh?'工作区正处于恢复或迁移状态。':'This workspace is being recovered or migrated.',
+        MIGRATION_CANONICAL_CONFIG_REQUIRED:zh?'这是旧版工作区。请先备份并完成正式迁移，再选择迁移后的工作区。':'Back up and migrate this legacy workspace, then select the migrated workspace.',
         CORE_DSH_PLATFORM_PATH_UNAVAILABLE:zh?'无法确认此平台的本地核心目录。':'The local Core directory could not be verified.',
         CORE_WINDOWS_DSH_DIRECTORY_UNVERIFIED:zh?'无法确认 Windows 核心目录权限。':'Windows Core directory permissions could not be verified.',
         RESTORE_GUARD_UNAVAILABLE:zh?'无法保护 Windows 核心目录。请检查 PowerShell 7 和 NTFS。':'Check PowerShell 7 and NTFS before deploying the Core.',
       };
-      const chooseCore = state.kind==='error' && ['PAPERECHO_CORE_CANDIDATE_AVAILABLE','CORE_WORKSPACE_BUSY','CORE_CANDIDATE_NOT_READY','CORE_SWITCH_ROLLED_BACK'].includes(state.code);
+      const workspaceBusy = state.code==='CORE_WORKSPACE_BUSY' && ['associate','choose','create'].includes(state.operation);
+      const chooseCore = state.kind==='error' && !workspaceBusy &&
+        ['PAPERECHO_CORE_CANDIDATE_AVAILABLE','CORE_WORKSPACE_BUSY','CORE_CANDIDATE_NOT_READY','CORE_SWITCH_ROLLED_BACK'].includes(state.code);
       const setupRequired = state.kind==='error' && state.code==='CORE_WORKSPACE_CONFIG_REQUIRED';
       const pair = state.kind==='error' && ['PAPERECHO_EXISTING_OWNER_NEEDS_EMBED','PAPERECHO_PAIR_REJECTED'].includes(state.code);
+      const chooseWorkspace = state.kind==='error' && (workspaceBusy || ['PAPERECHO_WORKSPACE_BINDING_REQUIRED','PAPERECHO_WORKSPACE_CANCELLED',
+        'PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE','PAPERECHO_WORKSPACE_NOT_FOUND','PAPERECHO_WORKSPACE_CONFIG_MISSING',
+        'PAPERECHO_WORKSPACE_PATH_UNAVAILABLE','PAPERECHO_WORKSPACE_ALREADY_SELECTED','STARTUP_LOCATION_EXISTS',
+        'CORE_WORKSPACE_UNAVAILABLE','MIGRATION_CANONICAL_CONFIG_REQUIRED'].includes(state.code));
       return h('section',{style:{boxSizing:'border-box',height:'100%',paddingTop:'var(--dsh-frame-top-clearance, 0px)',display:'grid',placeItems:'center'}},
         state.kind==='ready'
           ? h('iframe',{src:state.url,title:'PaperEcho',sandbox:'allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox',
@@ -81,7 +97,17 @@ window.__ModuleLoader__.load({
                 }},h('label',null,zh?'配对码':'Pairing code',' ',
                   h('input',{name:'pairCode',type:'password',autoComplete:'off',required:true,minLength:64,maxLength:64,pattern:'[a-f0-9]{64}'})),
                   h('button',{type:'submit'},zh?'连接现有工作台':'Connect workbench'))
-                : h('button',{type:'button',onClick:()=>open('open'),disabled:state.kind==='loading'},state.kind==='loading'?(zh?'正在打开…':'Opening…'):(zh?'打开 PaperEcho':'Open PaperEcho'))));
+                : chooseWorkspace
+                  ? h('div',null,
+                    state.code==='MIGRATION_CANONICAL_CONFIG_REQUIRED' && h('a',{href:'https://github.com/Chip-G0202/PaperEcho/blob/build/v3.0.0-windows/docs/upgrade-acceptance.md',target:'_blank',rel:'noreferrer'},zh?'查看备份与迁移步骤':'Backup and migration guide'),
+                    h('p',null,h('label',null,h('input',{type:'checkbox',checked:confirmed,onChange:event=>setConfirmed(event.target.checked)}),
+                      zh?'我已退出原工作台，并暂停该工作区的任务和调度。':'I have closed the original workbench and paused its jobs and schedules.')),
+                    location.protocol==='dsh-app:' && state.code!=='PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE'
+                      && h('button',{type:'button',disabled:!confirmed,onClick:()=>open('choose')},zh?'选择已有工作区…':'Choose existing workspace…'),
+                    h('button',{type:'button',disabled:!confirmed,onClick:()=>open('associate')},zh?'关联默认或已选工作区':'Attach default or selected workspace'),
+                    h('button',{type:'button',onClick:()=>{if(window.confirm(zh?'在独立目录创建工作区？':'Create a workspace in a separate folder?'))open('create');}},zh?'创建独立工作区':'Create separate workspace'),
+                    h('button',{type:'button',onClick:()=>{setConfirmed(false);setState({kind:'initial'});}},zh?'返回':'Back'))
+                  : h('button',{type:'button',onClick:()=>open('open'),disabled:state.kind==='loading'},state.kind==='loading'?(zh?'正在打开…':'Opening…'):(zh?'打开 PaperEcho':'Open PaperEcho'))));
     }
     return {inject:['slots'],apply(ctx){
       ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:id},Panel));

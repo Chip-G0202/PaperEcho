@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { activeCoreRecordPath } from '../../workflow/tools/lib/active_core.mjs';
+import { startupLocationFile } from '../../workflow/tools/lib/startup_location.mjs';
+
+const canonical = {
+  schemaVersion:6, mode:'local', common:{projectRoot:'..',llm:{enabled:false,mode:'disabled'}},
+  local:{input:'../input.json',outputRoot:'../output'},
+};
+
+test('packaged DSH can recover an unbound workspace without guessing, overwriting or bypassing owners',
+  {skip:process.platform !== 'darwin'}, async t => {
+  const root=await fs.mkdtemp(path.resolve('tests/runs/dsh-workspace-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const env={PATH:process.env.PATH,HOME:path.join(root,'build-home'),TMPDIR:root,
+    npm_config_userconfig:path.join(root,'empty.npmrc'),npm_config_globalconfig:path.join(root,'empty-global.npmrc'),
+    npm_config_cache:path.join(root,'npm-cache'),PAPERECHO_SKIP_DOTENV:'1'};
+  await fs.mkdir(env.HOME);
+  const {archive}=JSON.parse(execFileSync(process.execPath,['integrations/dsh-cordis/pack.mjs',root,'--application'],
+    {env,encoding:'utf8',timeout:30000}));
+  execFileSync('/usr/bin/tar',['-xf',archive,'-C',root]);
+  const entry=pathToFileURL(path.join(root,'package/application.js')).href;
+  const call=(home,body)=>execFileSync(process.execPath,['--input-type=module','-e',`
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs/promises';
+    import path from 'node:path';
+    import {apply,openWorkbench} from ${JSON.stringify(entry)};
+    const origins=['dsh-app://app'];
+    const home=process.env.HOME;
+    const workspace=path.join(home,'Library/Application Support/PaperEcho/default');
+    const selection=path.join(home,'Library/Application Support/PaperEcho/.startup/location.json');
+    const readSelection=async()=>JSON.parse(await fs.readFile(selection,'utf8')).dataRoot;
+    async function run(operation, fn=()=>{}, chooser) {
+      const app=await openWorkbench(origins,operation,undefined,chooser);
+      try {
+        assert.equal(app.owned,true);
+        assert.equal((await fetch(app.url+'/api/ready').then(res=>res.json())).ready,true);
+        await fn(app);
+      } finally { await app.finish(); }
+    }
+    ${body}
+  `],{env:{...env,HOME:home},encoding:'utf8',timeout:30000,stdio:['ignore','pipe','pipe']});
+  async function scenario(name,config) {
+    const home=path.join(root,name);
+    const data=path.join(home,'Library/Application Support/PaperEcho/default');
+    await fs.mkdir(home);
+    if(config) {
+      await fs.mkdir(path.join(data,'config'),{recursive:true,mode:0o700});
+      await fs.writeFile(path.join(data,'config/paperecho.config.json'),JSON.stringify(config),{mode:0o600});
+      await fs.writeFile(path.join(data,'input.json'),'[]');
+    }
+    return {home,data};
+  }
+
+  const fresh=await scenario('fresh');
+  call(fresh.home,`await run('open',async app=>{
+    assert.equal(app.paths.userDataRoot,workspace);
+    const ticket=await app.issueEmbed(origins[0]);
+    assert.match(ticket.url,/__dsh-workbench/);
+  });`);
+
+  const actual=await scenario('configured-unbound',canonical);
+  call(actual.home,`
+    const cfg=path.join(workspace,'config/paperecho.config.json');
+    const before=await fs.readFile(cfg,'utf8');
+    await assert.rejects(openWorkbench(origins),/PAPERECHO_WORKSPACE_BINDING_REQUIRED/);
+    await assert.rejects(openWorkbench(origins,'choose',undefined,async()=>null),/PAPERECHO_WORKSPACE_CANCELLED/);
+    await assert.rejects(fs.access(selection),{code:'ENOENT'});
+    await run('associate',async app=>assert.equal(app.paths.userDataRoot,workspace));
+    assert.equal(await fs.readFile(cfg,'utf8'),before);
+    assert.equal(await readSelection(),workspace);
+    await run('open',async app=>assert.equal(app.paths.userDataRoot,workspace));
+    await assert.rejects(openWorkbench(origins,'create'),/PAPERECHO_WORKSPACE_ALREADY_SELECTED/);
+  `);
+
+  const historical=await scenario('legacy',{...canonical,schemaVersion:2});
+  call(historical.home,`
+    await assert.rejects(openWorkbench(origins,'choose',undefined,async()=>workspace),
+      {code:'MIGRATION_CANONICAL_CONFIG_REQUIRED'});
+    await assert.rejects(fs.access(selection),{code:'ENOENT'});
+  `);
+  await assert.rejects(fs.access(activeCoreRecordPath(historical.data,{HOME:historical.home})),{code:'ENOENT'});
+
+  const multiple=await scenario('multiple');
+  const registration=path.dirname(activeCoreRecordPath(multiple.data,{HOME:multiple.home}));
+  await fs.mkdir(registration,{recursive:true,mode:0o700});
+  for(const name of ['a','b']) await fs.writeFile(path.join(registration,name.repeat(64)+'.json'),'{}',{mode:0o600});
+  call(multiple.home,`
+    await assert.rejects(openWorkbench(origins),/PAPERECHO_WORKSPACE_BINDING_REQUIRED/);
+    await run('create',async app=>{
+      assert.match(path.basename(app.paths.userDataRoot),/^dsh-/);
+      assert.equal(await readSelection(),app.paths.userDataRoot);
+    });
+    await assert.rejects(fs.access(workspace),{code:'ENOENT'});
+  `);
+  assert.equal((await fs.readdir(registration)).length,3);
+
+  const busy=await scenario('busy',canonical);
+  call(busy.home,`
+    const url=${JSON.stringify(pathToFileURL(path.resolve('desktop/browser-workbench/start.mjs')).href)};
+    const {startBrowserWorkbench}=await import(url);
+    const otherProgram=path.join(home,'other-program');
+    await fs.mkdir(otherProgram);
+    const owner=await startBrowserWorkbench({port:0,applicationRoot:otherProgram,
+      env:{...process.env,PAPERECHO_LAYOUT:'installed',PAPERECHO_DATA_ROOT:workspace}});
+    try {
+      await assert.rejects(openWorkbench(origins,'associate'),{code:'CORE_WORKSPACE_BUSY'});
+      await assert.rejects(fs.access(selection),{code:'ENOENT'});
+    } finally { await owner.finish(); }
+    await run('choose',async app=>assert.equal(app.paths.userDataRoot,workspace),async()=>workspace);
+  `);
+  assert.equal(JSON.parse(await fs.readFile(startupLocationFile({HOME:busy.home}),'utf8')).dataRoot,busy.data);
+
+  const native=await scenario('native-picker',canonical);
+  call(native.home,`
+    const {createServer}=await import('node:http');
+    const {once}=await import('node:events');
+    const effects=[];
+    let handler, picks=0;
+    const peer=Symbol('host-browser');
+    apply({
+      tools:{register:()=>()=>{}},
+      webServer:{register(route){handler=route.handler;return ()=>{};},getOrigin:()=> 'http://127.0.0.1:54217'},
+      connection:{browserPeer:peer,admit:req=>({peer:req.headers['x-test-admitted'] ? peer : null})},
+      get(name){assert.equal(name,'directoryPicker');return {capability:()=>({kind:'native',pick:async()=>{picks++;return workspace;}})};},
+      effect(fn){effects.push(fn());},
+    });
+    const server=createServer(handler);
+    server.listen(0,'127.0.0.1');
+    await once(server,'listening');
+    const base='http://127.0.0.1:'+server.address().port+'/paperecho-workbench/open';
+    const request=(surface,admitted)=>fetch(base,{method:'POST',headers:{
+      'X-PaperEcho-Surface':surface,'X-PaperEcho-Tab':'a'.repeat(36),'X-PaperEcho-Operation':'choose',
+      ...(admitted?{'X-Test-Admitted':'1'}:{})
+    },body:'{"path":"/must-not-be-used"}'});
+    try {
+      assert.equal((await request('desktop',false)).status,403);
+      const web=await request('web',true);
+      assert.equal((await web.json()).error,'PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE');
+      assert.equal(picks,0);
+      const selected=await request('desktop',true);
+      assert.equal(selected.status,200);
+      assert.match((await selected.json()).url,/__dsh-workbench/);
+      assert.equal(picks,1);
+      assert.equal(await readSelection(),workspace);
+    } finally {
+      for (const cleanup of effects.reverse()) await cleanup();
+      server.close();
+    }
+  `);
+});

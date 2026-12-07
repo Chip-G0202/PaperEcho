@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { randomUUID } from 'node:crypto';
 import { deployCore } from './core-payload.mjs';
 import { dshCoreDirectory } from './dsh_core_location.mjs';
 import { assertWindowsProgramDirectory, holdRestoreParent } from './restore_filesystem.mjs';
@@ -11,7 +12,11 @@ export const inject = ['tools','webServer','connection'];
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const pathFor = (root,name) => pathToFileURL(path.join(root,name)).href;
 
-export async function openWorkbench(origins, operation = 'open', pair) {
+const workspaceOperations = ['associate', 'choose', 'create'];
+const overlaps = (a,b) => [path.relative(a,b),path.relative(b,a)]
+  .some(relative => !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..'+path.sep));
+
+export async function openWorkbench(origins, operation = 'open', pair, chooseDirectory) {
   const windows = process.platform === 'win32';
   const bootstrapEnv = { HOME:os.homedir(), PATH:process.env.PATH, PAPERECHO_LAYOUT:'installed', PAPERECHO_SKIP_DOTENV:'1' };
   if (windows) for (const name of ['LOCALAPPDATA','SystemRoot','TEMP','TMP','USERPROFILE','PWSH_PATH']) {
@@ -34,14 +39,40 @@ export async function openWorkbench(origins, operation = 'open', pair) {
   const program = await deployCore(await fs.readFile(path.join(dir,'core.payload.gz')),archive,distributions,protectDirectory);
   const managed = windows ? { dshDistribution:archive } : {};
   if (process.versions.electron) bootstrapEnv.ELECTRON_RUN_AS_NODE = '1';
-  const { resolveFormalStartupEnvironment } = await import(pathFor(program,'workflow/tools/lib/startup_location.mjs'));
+  const { resolveFormalStartupEnvironment, startupLocationFile } = await import(pathFor(program,'workflow/tools/lib/startup_location.mjs'));
   const { resolveRuntimePaths, assertRuntimeDataPath } = await import(pathFor(program,'workflow/tools/lib/runtime_config.mjs'));
   const { activeCoreEnvironment, activeCoreRecordPath, inspectCoreFiles } = await import(pathFor(program,'workflow/tools/lib/active_core.mjs'));
-  const { bindInitialCore, switchActiveCore } = await import(pathFor(program,'workflow/tools/lib/core_binding_service.mjs'));
+  const { bindInitialCore, selectBoundWorkspace, switchActiveCore } = await import(pathFor(program,'workflow/tools/lib/core_binding_service.mjs'));
   const initial = await resolveFormalStartupEnvironment({applicationRoot:program,env:bootstrapEnv});
-  const paths = resolveRuntimePaths({applicationRoot:program,env:initial});
+  let paths = resolveRuntimePaths({applicationRoot:program,env:initial});
+  const selecting = workspaceOperations.includes(operation);
+  if (selecting) {
+    let target = paths.userDataRoot;
+    if (operation === 'choose') {
+      if (!chooseDirectory) throw new Error('PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE');
+      target = await chooseDirectory();
+      if (!target) throw new Error('PAPERECHO_WORKSPACE_CANCELLED');
+    } else if (operation === 'create') {
+      if (initial.PAPERECHO_DATA_ROOT) throw new Error('PAPERECHO_WORKSPACE_ALREADY_SELECTED');
+      target = path.join(path.dirname(target), 'dsh-'+randomUUID());
+    }
+    if (!path.isAbsolute(target) || target !== path.resolve(target)
+      || overlaps(target,path.dirname(startupLocationFile(bootstrapEnv)))
+      || initial.PAPERECHO_DATA_ROOT && path.relative(paths.userDataRoot,target)) {
+      throw new Error('PAPERECHO_WORKSPACE_PATH_UNAVAILABLE');
+    }
+    paths = resolveRuntimePaths({applicationRoot:program,env:{...initial,PAPERECHO_DATA_ROOT:target}});
+    assertRuntimeDataPath(paths,paths.userDataRoot);
+    if (operation === 'create') {
+      await fs.mkdir(path.dirname(target),{recursive:true,mode:0o700});
+      await fs.mkdir(target,{mode:0o700});
+    } else {
+      const directory = await fs.lstat(target).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
+      if (!directory?.isDirectory()) throw new Error('PAPERECHO_WORKSPACE_NOT_FOUND');
+    }
+  }
   const selectedEnv = {...initial,PAPERECHO_DATA_ROOT:paths.userDataRoot};
-  if (!initial.PAPERECHO_DATA_ROOT) {
+  if (!selecting && !initial.PAPERECHO_DATA_ROOT) {
     const own = activeCoreRecordPath(paths.userDataRoot, selectedEnv);
     assertRuntimeDataPath({ layout:'installed', userDataRoot:authority }, own);
     const registrations = await fs.readdir(path.dirname(own)).catch(error => {
@@ -55,26 +86,31 @@ export async function openWorkbench(origins, operation = 'open', pair) {
   let {binding} = await activeCoreEnvironment(paths,selectedEnv);
   if (!binding) {
     if (operation === 'switch') throw new Error('PAPERECHO_CORE_SWITCH_UNAVAILABLE');
-    if (initial.PAPERECHO_DATA_ROOT) throw new Error('PAPERECHO_WORKSPACE_BINDING_REQUIRED');
-    const present = await fs.lstat(paths.userDataRoot).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
-    if (present && (!present.isDirectory() || (await fs.readdir(paths.userDataRoot)).length)) throw new Error('PAPERECHO_WORKSPACE_BINDING_REQUIRED');
-    assertRuntimeDataPath(paths,paths.userDataRoot);
-    await fs.mkdir(paths.userDataRoot,{recursive:true,mode:0o700});
+    if (!selecting) {
+      if (initial.PAPERECHO_DATA_ROOT) throw new Error('PAPERECHO_WORKSPACE_BINDING_REQUIRED');
+      const present = await fs.lstat(paths.userDataRoot).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
+      if (present && (!present.isDirectory() || (await fs.readdir(paths.userDataRoot)).length)) throw new Error('PAPERECHO_WORKSPACE_BINDING_REQUIRED');
+      assertRuntimeDataPath(paths,paths.userDataRoot);
+      await fs.mkdir(paths.userDataRoot,{recursive:true,mode:0o700});
+    }
     const targetPaths = resolveRuntimePaths({ applicationRoot:program,env:selectedEnv });
     const {build} = await inspectCoreFiles(program);
     try {
-      await bindInitialCore({ paths:targetPaths,env:selectedEnv,loadedRoot:program,expectedBuild:build,confirmQuiescent:true,firstRun:true,...managed });
+      await bindInitialCore({ paths:targetPaths,env:selectedEnv,loadedRoot:program,expectedBuild:build,
+        confirmQuiescent:true,firstRun:!selecting || operation==='create',...managed });
     } catch (error) {
+      if (selecting && error.code==='CORE_WORKSPACE_CONFIG_REQUIRED') throw new Error('PAPERECHO_WORKSPACE_CONFIG_MISSING');
       if (!['CORE_BINDING_EXISTS','CORE_REVISION_CONFLICT'].includes(error.code)) throw error;
     }
     ({binding} = await activeCoreEnvironment(targetPaths,selectedEnv));
   }
   if (!binding) throw new Error('PAPERECHO_WORKSPACE_BINDING_REQUIRED');
+  if (selecting) await selectBoundWorkspace({workspace:paths.userDataRoot,env:selectedEnv});
   const currentBundled = binding.kind === 'installed' && binding.applicationRoot === binding.resourceRoot
     && path.dirname(binding.resourceRoot) === distributions
     && /^[a-f0-9]{64}$/.test(path.basename(binding.resourceRoot));
   const differentBundledCore = currentBundled && binding.resourceRoot !== program;
-  if (operation === 'open' && differentBundledCore) throw new Error('PAPERECHO_CORE_CANDIDATE_AVAILABLE');
+  if ((operation === 'open' || selecting) && differentBundledCore) throw new Error('PAPERECHO_CORE_CANDIDATE_AVAILABLE');
   if (operation === 'switch') {
     if (!differentBundledCore) throw new Error('PAPERECHO_CORE_SWITCH_UNAVAILABLE');
     const { build } = await inspectCoreFiles(program);
@@ -116,7 +152,7 @@ export function apply(ctx, config={}) {
       const surface=req.headers['x-paperecho-surface'];
       const operation=req.headers['x-paperecho-operation'] || 'open';
       if (admission.peer!==connection.browserPeer || req.method!=='POST' || !['desktop','web','close'].includes(surface)
-        || !['open','current','switch'].includes(operation)) {
+        || !['open','current','switch',...workspaceOperations].includes(operation)) {
         return send(admission.rejection || 403,{error:'PAPERECHO_BROWSER_ONLY'});
       }
       const tab=req.headers['x-paperecho-tab'];
@@ -138,8 +174,19 @@ export function apply(ctx, config={}) {
         const webOrigin=webServer.getOrigin();
         origin=surface==='desktop'?'dsh-app://app':webOrigin;
         origins=['dsh-app://app',webOrigin];
-        if (operation === 'switch' && startup) return send(409,{error:'CORE_WORKSPACE_BUSY'});
-        startup ||= openWorkbench(origins,operation,code && { origin,code }).catch(error=>{startup=null;throw error;});
+        if ((operation === 'switch' || workspaceOperations.includes(operation)) && startup) return send(409,{error:'CORE_WORKSPACE_BUSY'});
+        const chooseDirectory = operation === 'choose' && surface === 'desktop' ? async () => {
+          const picker = ctx.get?.('directoryPicker')?.capability();
+          if (picker?.kind !== 'native') throw new Error('PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE');
+          const abort = new AbortController();
+          const onClose = () => abort.abort();
+          res.once('close',onClose);
+          try {
+            const picked = await picker.pick(abort.signal);
+            return abort.signal.aborted ? null : picked;
+          } finally { res.removeListener('close',onClose); }
+        } : undefined;
+        startup ||= openWorkbench(origins,operation,code && { origin,code },chooseDirectory).catch(error=>{startup=null;throw error;});
         const app=await startup;
         if (closed || res.destroyed) return send(503,{error:'PAPERECHO_UNAVAILABLE'});
         await revoke(tickets.get(tab));
@@ -153,7 +200,8 @@ export function apply(ctx, config={}) {
       } catch(error) {
         const coreCodes = ['CORE_WORKSPACE_BUSY','CORE_CANDIDATE_NOT_READY','CORE_DATA_MIGRATION_REQUIRED','CORE_WORKSPACE_CONFIG_REQUIRED',
           'CORE_REVISION_CONFLICT','CORE_SWITCH_ROLLED_BACK','CORE_RECOVERY_REQUIRED',
-          'CORE_WINDOWS_DSH_DIRECTORY_UNVERIFIED','CORE_DSH_PLATFORM_PATH_UNAVAILABLE','RESTORE_GUARD_UNAVAILABLE'];
+          'CORE_WINDOWS_DSH_DIRECTORY_UNVERIFIED','CORE_DSH_PLATFORM_PATH_UNAVAILABLE','RESTORE_GUARD_UNAVAILABLE',
+          'MIGRATION_CANONICAL_CONFIG_REQUIRED','STARTUP_LOCATION_EXISTS','CORE_WORKSPACE_UNAVAILABLE'];
         const code = coreCodes.includes(error.code) ? error.code
           : /^PAPERECHO_[A-Z_]+$/.test(error.message) ? error.message : 'PAPERECHO_OPEN_FAILED';
         return send(503,{error:code});
