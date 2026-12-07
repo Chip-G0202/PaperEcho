@@ -2726,9 +2726,17 @@ window.addEventListener('hashchange', route);
 window.addEventListener('paperecho:preview-configuration-saved', () => refreshConfigurationDiagnostics());
 window.addEventListener('pagehide', () => clearCredentialInputs());
 window.addEventListener('pageshow', () => clearCredentialInputs());
+if (/^en(?:-|$)/i.test(window.navigator?.language)) {
+  const footer = document.querySelector('.sidebar-footer');
+  footer.lang = 'en';
+  for (const text of footer.querySelectorAll('[data-text-en]')) text.textContent = text.dataset.textEn;
+  const link = footer.querySelector('[data-label-en]');
+  link.setAttribute('aria-label', link.dataset.labelEn);
+}
 api('/api/session').then(async session => {
   csrf = session.token;
-  document.querySelector('#app-version').textContent = applicationVersionLabel(await loadApplicationBuild());
+  const build = await loadApplicationBuild();
+  document.querySelector('#app-version').textContent = build.version ? `PaperEcho ${applicationVersionLabel(build)}` : 'PaperEcho';
   setupState = await api('/api/setup');
   if (setupState.needsSetup) history.replaceState(null, '', '#setup');
   if (setupState.restoreRequired || setupState.recoveryRequired) history.replaceState(null, '', '#system');
