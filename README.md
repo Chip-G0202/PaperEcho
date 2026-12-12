@@ -118,10 +118,10 @@ npm run workbench
 
 ### 支持项目
 
-PaperEcho 免费开源，所有核心功能开放，无 Pro 分级或商业授权码。欢迎[请作者喝杯咖啡](https://github.com/user-attachments/assets/a30216d0-9bde-4be5-8c9f-216b08ec3b98)。也可单独购买人工安装配置服务或研究方向配置包，包括环境检查、来源检索策略和评级规则设置。赞赏和服务完全自愿，与功能解锁无关。联系作者请发邮件至 g2269204031@163.com。
+欢迎[请作者喝杯咖啡](https://github.com/user-attachments/assets/a30216d0-9bde-4be5-8c9f-216b08ec3b98)。也可单独购买人工安装配置服务或研究方向配置包，包括环境检查、来源检索策略和评级规则设置。赞赏和服务完全自愿，与功能解锁无关。联系作者请发邮件至 g2269204031@163.com。
 
 ### 许可与免责声明
 
-自 v3.0 起，PaperEcho 自有代码、完整 DSH 插件和四项公开 Skills 采用 [GNU AGPL v3 或自由软件基金会发布的任何后续版本](LICENSE)。此前以 MIT 发布的版本保留[原授权](LICENSES/PaperEcho-historical-MIT.txt)。参阅[对应源码](SOURCE.md)与[第三方声明](THIRD_PARTY_NOTICES.md)。
+本项目采用 [AGPL-3.0-or-later](LICENSE) 开源许可证。
 
 PaperEcho 辅助发现和整理文献。请核对原文，独立判断研究价值。输出不能替代同行评议或专业判断，也不能直接用于医疗、法律、工程安全等高风险决策。

@@ -118,10 +118,10 @@ Start with the [repository map](docs/repository-map.md), [developer documentatio
 
 ### Support the project
 
-PaperEcho is free and open source. All core features are available without a Pro tier or activation code. You can [buy the maintainer a coffee](https://github.com/user-attachments/assets/a30216d0-9bde-4be5-8c9f-216b08ec3b98) or request paid help with installation, setup or a research-specific configuration pack covering search strategies and rating rules. Both are optional. Contact g2269204031@163.com.
+You can [buy the maintainer a coffee](https://github.com/user-attachments/assets/a30216d0-9bde-4be5-8c9f-216b08ec3b98) or request paid help with installation, setup or a research-specific configuration pack covering search strategies and rating rules. Both are optional. Contact g2269204031@163.com.
 
 ### License and disclaimer
 
-Starting with v3.0, PaperEcho's own code, the full DSH plugin and the four public Skills use the [GNU AGPL v3 or any later version published by the Free Software Foundation](LICENSE). Earlier MIT releases retain [their original terms](LICENSES/PaperEcho-historical-MIT.txt). See [Corresponding Source](SOURCE.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
+PaperEcho is licensed under the [AGPL-3.0-or-later](LICENSE).
 
 PaperEcho helps you discover and organize literature. Check original sources and judge the evidence yourself. Its output cannot replace peer review or professional judgment and must not be used directly for medical, legal, engineering safety or other high-risk decisions.
