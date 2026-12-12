@@ -10,37 +10,44 @@ window.__ModuleLoader__.load({
         h('path',{d:'M4 10h2v12H4zM10 6h2v20h-2zM16 2h2v28h-2zM22 6h2v20h-2zM28 10h2v12h-2z',fill:'currentColor'}));
     }
     function Panel() {
-      const tab=React.useRef(crypto.randomUUID()).current;
-      const [state,setState]=React.useState({kind:'initial'});
+      const [state,setState]=React.useState({kind:'loading'});
       const [confirmed,setConfirmed]=React.useState(false);
-      const active=React.useRef(true);
-      const request=(surface,operation,code)=>fetch('/paperecho-workbench/open',{method:'POST',headers:{
+      const active=React.useRef(null);
+      const request=(tab,surface,operation,code)=>fetch('/paperecho-workbench/open',{method:'POST',headers:{
         'X-PaperEcho-Surface':surface,'X-PaperEcho-Tab':tab,...(operation && {'X-PaperEcho-Operation':operation}),
         ...(code && {'X-PaperEcho-Pair-Code':code}),
       }});
-      const pending=React.useRef(null);
       React.useEffect(()=>{
-        active.current=true;
+        const activation={tab:crypto.randomUUID(),pending:null,started:false};
+        active.current=activation;
+        // DSH mounts this keyed slot only when selected. Defer past effect replay.
+        queueMicrotask(()=>{
+          if (active.current===activation) open('open');
+        });
         return ()=>{
-          active.current=false;
-          void Promise.resolve(pending.current).then(()=>request('close')).catch(()=>{});
+          active.current=null;
+          if (activation.started) {
+            void Promise.resolve(activation.pending).then(()=>request(activation.tab,'close')).catch(()=>{});
+          }
         };
       },[]);
       function open(operation,code) {
-        if (pending.current) return;
+        const activation=active.current;
+        if (!activation || activation.pending) return;
         setState({kind:'loading'});
-        pending.current=load(operation,code).finally(()=>{pending.current=null;});
+        activation.started=true;
+        activation.pending=load(activation,operation,code).finally(()=>{activation.pending=null;});
       }
-      async function load(operation,code) {
+      async function load(activation,operation,code) {
         try {
-          const response=await request(location.protocol==='dsh-app:'?'desktop':'web',operation,code);
+          const response=await request(activation.tab,location.protocol==='dsh-app:'?'desktop':'web',operation,code);
           const data=await response.json();
           if (!response.ok) throw new Error(data.error);
           const parsed=new URL(data.url);
           if (parsed.hostname!=='127.0.0.1' || parsed.protocol!=='http:' || !/^\/__dsh-workbench\/[a-f0-9]{64}$/.test(parsed.pathname)) throw new Error('PAPERECHO_OPEN_FAILED');
-          if (active.current) setState({kind:'ready',url:parsed.href});
+          if (active.current===activation) setState({kind:'ready',url:parsed.href});
         } catch(error) {
-          if (active.current) setState({kind:'error',code:error.message,operation});
+          if (active.current===activation) setState({kind:'error',code:error.message,operation});
         }
       }
       const zh=chinese();
@@ -54,11 +61,13 @@ window.__ModuleLoader__.load({
         PAPERECHO_EXISTING_OWNER_NEEDS_EMBED:zh?'当前工作台由其他入口运行。请输入原工作台终端显示的配对码。':'Enter the pairing code shown in the workbench’s original terminal.',
         PAPERECHO_PAIR_REJECTED:zh?'配对未获授权。请核对原工作台的配对码及有效期。':'Pairing was declined. Check the original workbench’s pairing code and expiry.',
         PAPERECHO_CORE_EMBED_UNAVAILABLE:zh?'当前核心版本无法内嵌工作台。请通过 PaperEcho 检查更新。':'Check for updates in PaperEcho to use the embedded workbench.',
+        PAPERECHO_SETUP_REQUIRED:zh?'首次使用 PaperEcho，请先设置工作区。':'Set up your workspace to get started with PaperEcho.',
         PAPERECHO_WORKSPACE_BINDING_REQUIRED:zh?'选择已有工作区，或新建独立工作区。':'Select an existing workspace or create a separate workspace.',
         PAPERECHO_WORKSPACE_CANCELLED:zh?'已取消目录选择。':'Directory selection cancelled.',
         PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE:zh?'当前窗口无法选择目录，可关联默认工作区。':'Directory selection is unavailable here. You can attach the default workspace.',
         PAPERECHO_WORKSPACE_NOT_FOUND:zh?'找不到该工作区。':'This workspace does not exist.',
         PAPERECHO_WORKSPACE_CONFIG_MISSING:zh?'此目录缺少 PaperEcho 工作区配置。':'This folder lacks PaperEcho workspace configuration.',
+        PAPERECHO_WORKSPACE_CONFIG_INVALID:zh?'工作区配置包含不受支持的字段。请修正配置后重试。':'The workspace configuration contains unsupported fields. Fix the configuration and retry.',
         PAPERECHO_WORKSPACE_PATH_UNAVAILABLE:zh?'无法关联此目录，请核对当前已选择的工作区。':'This folder cannot be attached. Check the currently selected workspace.',
         PAPERECHO_WORKSPACE_ALREADY_SELECTED:zh?'已有工作区选择，打开现有工作区即可。':'A workspace is already selected. Open the existing workspace.',
         STARTUP_LOCATION_EXISTS:zh?'工作区选择已变化，请重新连接。':'The selected workspace changed. Reconnect to continue.',
@@ -73,6 +82,7 @@ window.__ModuleLoader__.load({
         ['PAPERECHO_CORE_CANDIDATE_AVAILABLE','CORE_WORKSPACE_BUSY','CORE_CANDIDATE_NOT_READY','CORE_SWITCH_ROLLED_BACK'].includes(state.code);
       const setupRequired = state.kind==='error' && state.code==='CORE_WORKSPACE_CONFIG_REQUIRED';
       const pair = state.kind==='error' && ['PAPERECHO_EXISTING_OWNER_NEEDS_EMBED','PAPERECHO_PAIR_REJECTED'].includes(state.code);
+      const retryOperation = ['associate','choose','setup','current'].includes(state.operation) ? state.operation : 'open';
       const chooseWorkspace = state.kind==='error' && (workspaceBusy || ['PAPERECHO_WORKSPACE_BINDING_REQUIRED','PAPERECHO_WORKSPACE_CANCELLED',
         'PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE','PAPERECHO_WORKSPACE_NOT_FOUND','PAPERECHO_WORKSPACE_CONFIG_MISSING',
         'PAPERECHO_WORKSPACE_PATH_UNAVAILABLE','PAPERECHO_WORKSPACE_ALREADY_SELECTED','STARTUP_LOCATION_EXISTS',
@@ -81,9 +91,13 @@ window.__ModuleLoader__.load({
         state.kind==='ready'
           ? h('iframe',{src:state.url,title:'PaperEcho',sandbox:'allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox',
             referrerPolicy:'origin',style:{border:0,width:'100%',height:'100%',minHeight:0}})
-          : h('div',null,
+          : state.kind==='loading'
+            ? h('p',{role:'status'},zh?'正在打开 PaperEcho…':'Opening PaperEcho…')
+            : h('div',null,
             state.kind==='error'&&h('p',{role:'alert'},messages[state.code] || (zh?'无法打开 PaperEcho，请重试。':'Could not open PaperEcho. Try again.')),
-            setupRequired
+            state.code==='PAPERECHO_SETUP_REQUIRED'
+              ? h('button',{type:'button',onClick:()=>open('setup')},zh?'开始设置':'Start setup')
+              : setupRequired
               ? h('button',{type:'button',onClick:()=>open('current')},zh?'打开当前工作台':'Open current workbench')
               : chooseCore
               ? h('div',null,
@@ -106,8 +120,8 @@ window.__ModuleLoader__.load({
                       && h('button',{type:'button',disabled:!confirmed,onClick:()=>open('choose')},zh?'选择已有工作区…':'Choose existing workspace…'),
                     h('button',{type:'button',disabled:!confirmed,onClick:()=>open('associate')},zh?'关联默认或已选工作区':'Attach default or selected workspace'),
                     h('button',{type:'button',onClick:()=>{if(window.confirm(zh?'在独立目录创建工作区？':'Create a workspace in a separate folder?'))open('create');}},zh?'创建独立工作区':'Create separate workspace'),
-                    h('button',{type:'button',onClick:()=>{setConfirmed(false);setState({kind:'initial'});}},zh?'返回':'Back'))
-                  : h('button',{type:'button',onClick:()=>open('open'),disabled:state.kind==='loading'},state.kind==='loading'?(zh?'正在打开…':'Opening…'):(zh?'打开 PaperEcho':'Open PaperEcho'))));
+                    h('button',{type:'button',onClick:()=>{setConfirmed(false);setState({kind:'retry'});}},zh?'返回':'Back'))
+                  : h('button',{type:'button',onClick:()=>open(retryOperation)},zh?'重试':'Retry')));
     }
     return {inject:['slots'],apply(ctx){
       ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:id},Panel));

@@ -58,7 +58,11 @@ test('packaged DSH can recover an unbound workspace without guessing, overwritin
   }
 
   const fresh=await scenario('fresh');
-  call(fresh.home,`await run('open',async app=>{
+  call(fresh.home,`
+  await assert.rejects(openWorkbench(origins),/PAPERECHO_SETUP_REQUIRED/);
+  await assert.rejects(fs.access(workspace),{code:'ENOENT'});
+  await assert.rejects(fs.access(selection),{code:'ENOENT'});
+  await run('setup',async app=>{
     assert.equal(app.paths.userDataRoot,workspace);
     const ticket=await app.issueEmbed(origins[0]);
     assert.match(ticket.url,/__dsh-workbench/);
@@ -69,6 +73,7 @@ test('packaged DSH can recover an unbound workspace without guessing, overwritin
     const cfg=path.join(workspace,'config/paperecho.config.json');
     const before=await fs.readFile(cfg,'utf8');
     await assert.rejects(openWorkbench(origins),/PAPERECHO_WORKSPACE_BINDING_REQUIRED/);
+    await assert.rejects(openWorkbench(origins,'setup'),/PAPERECHO_WORKSPACE_BINDING_REQUIRED/);
     await assert.rejects(openWorkbench(origins,'choose',undefined,async()=>null),/PAPERECHO_WORKSPACE_CANCELLED/);
     await assert.rejects(fs.access(selection),{code:'ENOENT'});
     await run('associate',async app=>assert.equal(app.paths.userDataRoot,workspace));
@@ -134,8 +139,8 @@ test('packaged DSH can recover an unbound workspace without guessing, overwritin
     server.listen(0,'127.0.0.1');
     await once(server,'listening');
     const base='http://127.0.0.1:'+server.address().port+'/paperecho-workbench/open';
-    const request=(surface,admitted)=>fetch(base,{method:'POST',headers:{
-      'X-PaperEcho-Surface':surface,'X-PaperEcho-Tab':'a'.repeat(36),'X-PaperEcho-Operation':'choose',
+    const request=(surface,admitted,operation='choose',tab='a')=>fetch(base,{method:'POST',headers:{
+      'X-PaperEcho-Surface':surface,'X-PaperEcho-Tab':tab.repeat(36),'X-PaperEcho-Operation':operation,
       ...(admitted?{'X-Test-Admitted':'1'}:{})
     },body:'{"path":"/must-not-be-used"}'});
     try {
@@ -143,11 +148,30 @@ test('packaged DSH can recover an unbound workspace without guessing, overwritin
       const web=await request('web',true);
       assert.equal((await web.json()).error,'PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE');
       assert.equal(picks,0);
+      const cfg=path.join(workspace,'config/paperecho.config.json');
+      const valid=await fs.readFile(cfg,'utf8');
+      const invalid=JSON.parse(valid);
+      invalid.local.input_path='input.json';
+      await fs.writeFile(cfg,JSON.stringify(invalid));
+      const rejected=await request('desktop',true,'associate');
+      assert.equal(rejected.status,503);
+      assert.equal((await rejected.json()).error,'PAPERECHO_WORKSPACE_CONFIG_INVALID');
+      await assert.rejects(fs.access(selection),{code:'ENOENT'});
+      await fs.writeFile(cfg,valid);
       const selected=await request('desktop',true);
       assert.equal(selected.status,200);
-      assert.match((await selected.json()).url,/__dsh-workbench/);
+      const first=new URL((await selected.json()).url);
+      assert.match(first.pathname,/__dsh-workbench/);
       assert.equal(picks,1);
       assert.equal(await readSelection(),workspace);
+      assert.equal((await request('close',true,'open')).status,200);
+      const reopened=new URL((await (await request('desktop',true,'open','b')).json()).url);
+      assert.equal(reopened.origin,first.origin);
+      assert.notEqual(reopened.pathname,first.pathname);
+      const stale=await fetch(first,{headers:{Referer:'dsh-app://app/','Sec-Fetch-Dest':'iframe'}});
+      assert.equal(stale.status,403);
+      const current=await fetch(reopened,{headers:{Referer:'dsh-app://app/','Sec-Fetch-Dest':'iframe'}});
+      assert.equal(current.status,200);
     } finally {
       for (const cleanup of effects.reverse()) await cleanup();
       server.close();
