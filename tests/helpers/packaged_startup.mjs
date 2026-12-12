@@ -14,7 +14,9 @@ if (['--crash', '--recover'].includes(mode)) {
   const core = process.argv[3];
   assert.equal(process.versions.electron, '44.7.2'); assert.equal(process.type, undefined); assert.equal(process.env.PATH, '');
   const { preparePackagedRuntime } = await load(core, 'desktop/electron/runtime.mjs');
-  const paths = preparePackagedRuntime({ readOnly: true }); assert.equal(path.resolve(paths.resourceRoot), path.resolve(core));
+  const paths = preparePackagedRuntime({ readOnly: true });
+  assert.equal(paths.resourceRoot, path.resolve(core));
+  assert.equal(process.env.PAPERECHO_RESOURCE_ROOT, paths.resourceRoot);
   const runRoot = path.join(paths.userDataRoot, 'local/runs'), runId = process.argv[4];
   const { acquireWorkflowLease, releaseRunLease } = await load(core, 'workflow/tools/recovery/operation_ledger.mjs');
   const { createRunRecoveryCoordinator, resumeRunFromLedger, acquireStartupWorkflowLease } = await load(core, 'workflow/tools/recovery/run_recovery.mjs');

@@ -24,7 +24,7 @@ test('sandbox and renderer policy fail closed', async t => {
   assert.equal(allowedDocument(origin + '/#feedback', origin), true);
   for (const value of ['file:///dummy', 'javascript:void(0)', 'https://example.invalid', origin + '/api/session', origin + '/?x', 'http://localhost:8765/']) assert.equal(allowedDocument(value, origin), false);
   const root = await fixture(t);
-  await fs.writeFile(path.join(root, 'config', 'paperecho.config.json'), JSON.stringify({ schemaVersion: 2, mode: 'local', common: { projectRoot: path.join(sandboxBase, 'outside') } }));
+  await fs.writeFile(path.join(root, 'config', 'paperecho.config.json'), JSON.stringify({ schemaVersion: 6, mode: 'local', common: { projectRoot: path.join(sandboxBase, 'outside') } }));
   await assert.rejects(acquireServer(root), /SANDBOX_REQUIRED/);
 });
 test('same workspace reuses; other workspace separates; reused close preserves independent server', async t => {

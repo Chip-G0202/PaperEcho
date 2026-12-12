@@ -57,7 +57,7 @@ export function preparePackagedRuntime({ readOnly = false, binding } = {}) {
   Object.assign(process.env, {
     PAPERECHO_LAYOUT: process.env.PAPERECHO_LAYOUT || 'installed',
     PAPERECHO_APPLICATION_ROOT: binding?.applicationRoot || applicationRoot,
-    PAPERECHO_RESOURCE_ROOT: binding?.resourceRoot || core,
+    PAPERECHO_RESOURCE_ROOT: binding?.resourceRoot || path.resolve(core),
   });
   // A stable packaged workspace lets a fresh GUI reach setup; Headless uses the same owner.
   if (!process.env.PAPERECHO_DATA_ROOT && !process.env.PAPERECHO_WORKSPACE_ID) process.env.PAPERECHO_WORKSPACE_ID = 'default';

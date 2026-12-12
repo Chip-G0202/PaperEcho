@@ -84,7 +84,7 @@ export async function sandboxWorkspace(root = path.join(sandboxBase, 'workspace'
   if (await fs.realpath(sandboxBase) !== sandboxBase || path.relative(sandboxBase, await fs.realpath(root)).startsWith('..')) throw new Error('SANDBOX_REQUIRED');
   await fs.mkdir(path.join(root, 'config'), { recursive: true });
   const config = path.join(root, 'config', 'paperecho.config.json');
-  try { await fs.writeFile(config, JSON.stringify({ schemaVersion: 2, mode: 'local', common: { projectRoot: root } }), { flag: 'wx' }); }
+  try { await fs.writeFile(config, JSON.stringify({ schemaVersion: 6, mode: 'local', common: { projectRoot: root } }), { flag: 'wx' }); }
   catch (e) { if (e.code !== 'EEXIST') throw e; }
   return root;
 }
