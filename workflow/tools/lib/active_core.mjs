@@ -5,6 +5,7 @@ import { readBoundedBytes } from './atomic_json.mjs';
 import { secureCredentialFile } from './credential_file_security.mjs';
 import { coreProgramPath } from './core_maintenance.mjs';
 import { startupLocationFile } from './startup_location.mjs';
+import { matchesWorkspaceCoreIdentity, workspaceCoreIdentity } from './workspace_core_identity.mjs';
 
 const error = code => Object.assign(new Error(code), { code });
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -42,7 +43,7 @@ const within = (root, file) => {
 
 async function safeDirectory(directory) {
   if (!path.isAbsolute(directory) || path.resolve(directory) !== directory) throw error('CORE_PATH_INVALID');
-  const st = await fs.lstat(directory);
+  const st = await fs.lstat(directory,{bigint:true});
   if (!st.isDirectory() || !sameCorePath(await fs.realpath(directory), directory)) throw error('CORE_PATH_UNSAFE');
   return st;
 }
@@ -95,7 +96,13 @@ export function activeCoreRecordPath(workspace, env) {
 
 export const coreTransitionPath = record => record + '.pending';
 
-export async function readActiveCore(workspace, env, { verifyFiles = true, allowTransition = false } = {}) {
+export const readActiveCore = (workspace,env,options) => readCoreBinding(workspace,env,options);
+
+// Only the explicit maintenance handoff can inspect a stale binding. It must
+// publish a new verified binding before starting a workbench or Runner.
+export const readReplacedCore = (workspace,env,options) => readCoreBinding(workspace,env,options,true);
+
+async function readCoreBinding(workspace, env, { verifyFiles = true, allowTransition = false } = {}, reviewReplacement = false) {
   const recordPath = activeCoreRecordPath(workspace, env);
   if (!allowTransition && await readBoundedBytes(path.dirname(recordPath), coreTransitionPath(recordPath), { maxBytes:4096 })) {
     throw error('CORE_RECOVERY_REQUIRED');
@@ -115,7 +122,12 @@ export async function readActiveCore(workspace, env, { verifyFiles = true, allow
     throw error('CORE_RECOVERY_REQUIRED');
   }
   const data = await safeDirectory(workspace);
-  if (record.workspaceIdentity !== `${data.dev}:${data.ino}`) throw error('CORE_WORKSPACE_REPLACED');
+  const current = record.workspaceVolumeIdentity === undefined
+    ? {workspaceIdentity:`${data.dev}:${data.ino}`}
+    : await workspaceCoreIdentity(workspace,data);
+  if (matchesWorkspaceCoreIdentity(record,current) === reviewReplacement) {
+    throw error(reviewReplacement ? 'CORE_WORKSPACE_BINDING_CHANGED' : 'CORE_WORKSPACE_REPLACED');
+  }
   if (within(workspace, record.applicationRoot) || within(record.applicationRoot, workspace)
     || !within(record.applicationRoot, record.resourceRoot)) throw error('CORE_WORKSPACE_OVERLAP');
   if (record.kind === 'source' && !sameCorePath(record.applicationRoot, record.resourceRoot)) throw error('CORE_BINDING_INVALID');

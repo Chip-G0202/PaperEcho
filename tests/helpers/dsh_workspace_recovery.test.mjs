@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { activeCoreRecordPath } from '../../workflow/tools/lib/active_core.mjs';
@@ -177,4 +178,57 @@ test('packaged DSH can recover an unbound workspace without guessing, overwritin
       server.close();
     }
   `);
+  const nativeRecord=activeCoreRecordPath(native.data,{HOME:native.home});
+  const binding=JSON.parse(await fs.readFile(nativeRecord,'utf8'));
+  assert.match(binding.workspaceVolumeIdentity,/^[a-f0-9-]+:\d+:\d+$/);
+  binding.workspaceIdentity=binding.workspaceIdentity.replace(/^\d+:/,'0:');
+  await fs.writeFile(nativeRecord,JSON.stringify(binding));
+  call(native.home,`await run('open',async app=>assert.equal(app.paths.userDataRoot,workspace));`);
+
+  const detached=native.data+'-detached';
+  await fs.rename(native.data,detached);
+  await fs.symlink(detached,native.data);
+  call(native.home,`await assert.rejects(openWorkbench(origins),{code:'RUNTIME_PATH_LINK_UNSAFE'});`);
+  await fs.unlink(native.data);
+  await fs.cp(detached,native.data,{recursive:true});
+  call(native.home,`await assert.rejects(openWorkbench(origins),{code:'CORE_WORKSPACE_REPLACED'});`);
+  await fs.rename(native.data,native.data+'-copy');
+  await fs.rename(detached,native.data);
+  const anotherVolume={...binding,workspaceVolumeIdentity:binding.workspaceVolumeIdentity.replace(/^[^:]+:/,'11111111-1111-1111-1111-111111111111:')};
+  await fs.writeFile(nativeRecord,JSON.stringify(anotherVolume));
+  call(native.home,`await assert.rejects(openWorkbench(origins),{code:'CORE_WORKSPACE_REPLACED'});`);
+
+  delete binding.workspaceVolumeIdentity;
+  const staleBinding=JSON.stringify(binding);
+  await fs.writeFile(nativeRecord,staleBinding);
+  call(native.home,`
+    const peer=Symbol('host-browser');
+    let handler,response;
+    apply({
+      tools:{register:()=>()=>{}},
+      webServer:{register(route){handler=route.handler;return ()=>{};},getOrigin:()=> 'http://127.0.0.1:54217'},
+      connection:{browserPeer:peer,admit:()=>({peer})},
+      effect(fn){fn();},
+    });
+    await handler({method:'POST',headers:{
+      'x-paperecho-surface':'desktop','x-paperecho-tab':'a'.repeat(36),'x-paperecho-operation':'open',
+    }},{writeHead(status){response={status};return this;},end(body){response.body=JSON.parse(body);}});
+    assert.deepEqual(response,{status:503,body:{error:'CORE_WORKSPACE_REPLACED'}});
+  `);
+  assert.equal(await fs.readFile(nativeRecord,'utf8'),staleBinding);
+  call(native.home,`
+    const {acquireWorkflowLease,releaseRunLease}=await import(${JSON.stringify(pathToFileURL(path.resolve('workflow/tools/recovery/operation_ledger.mjs')).href)});
+    await assert.rejects(openWorkbench(origins,'reassociate',undefined,async()=>workspace+'-copy'),/PAPERECHO_REASSOCIATION_TARGET_MISMATCH/);
+    const runRoot=path.join(workspace,'.cache','workbench');
+    const lease=await acquireWorkflowLease({runRoot,runId:'test-owner',profile:'fixture',ttlMs:3000});
+    assert.equal(lease.acquired,true);
+    try { await assert.rejects(openWorkbench(origins,'reassociate',undefined,async()=>workspace),{code:'CORE_WORKSPACE_BUSY'}); }
+    finally { await releaseRunLease(lease); }
+    await run('reassociate',async app=>assert.equal(app.paths.userDataRoot,workspace),async()=>workspace);
+  `);
+  assert.equal(JSON.parse(await fs.readFile(nativeRecord,'utf8')).revision,binding.revision+1);
+  const archivedBinding=nativeRecord+'.replaced-'+createHash('sha256').update(JSON.stringify(JSON.parse(staleBinding))).digest('hex');
+  assert.deepEqual(JSON.parse(await fs.readFile(archivedBinding,'utf8')),JSON.parse(staleBinding));
+  assert.equal((await fs.stat(archivedBinding)).mode&0o777,0o600);
+  call(native.home,`await run('open',async app=>assert.equal(app.paths.userDataRoot,workspace));`);
 });

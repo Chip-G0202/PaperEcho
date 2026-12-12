@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
@@ -12,7 +12,8 @@ import { resolveApplicationRuntimeContext, workbenchLeaseRoot, assertRuntimeData
 import { acquireWorkflowLease, releaseRunLease } from '../recovery/operation_ledger.mjs';
 import { inspectRestoreTransaction } from '../recovery/restore_transaction_status.mjs';
 import { startupLocationFile, assertFirstRunBlank } from './startup_location.mjs';
-import { activeCoreRecordPath, coreTransitionPath, inspectCoreFiles, readActiveCore, sameCorePath } from './active_core.mjs';
+import { activeCoreRecordPath, coreTransitionPath, inspectCoreFiles, readActiveCore, readReplacedCore, sameCorePath } from './active_core.mjs';
+import { workspaceCoreIdentity } from './workspace_core_identity.mjs';
 import { assertWindowsProbeReference, inspectWindowsCandidate, windowsCandidatePath, windowsRuntimeFiles } from './windows_core_candidate.mjs';
 
 import { assertWindowsDshCorePath } from './dsh_core_location.mjs';
@@ -110,15 +111,23 @@ const receipt = binding => binding ? { revision:binding.revision, build:binding.
 const sameReceipt = (actual, expected) => actual === null && expected === null
   || Boolean(actual && expected && actual.revision === expected.revision && actual.build === expected.build);
 
+async function readTransitionCore(workspace,env,options,reassociate) {
+  try { return await readActiveCore(workspace,env,options); }
+  catch(error) {
+    if (!reassociate || error.code !== 'CORE_WORKSPACE_REPLACED') throw error;
+    return readReplacedCore(workspace,env,options);
+  }
+}
+
 async function reconcileCoreTransition(workspace, env, record) {
   const marker = coreTransitionPath(record);
   const state = await readBoundedJson(path.dirname(marker), marker, { maxBytes:4096 });
   if (!state) return;
   await secureCredentialFile(marker, { checkOnly:true });
-  const actual = receipt(await readActiveCore(workspace, env, { verifyFiles:false, allowTransition:true }));
   const valid = value => Number.isSafeInteger(value?.revision) && value.revision > 0 && /^[a-f0-9]{64}$/.test(value.build || '');
   if (state.schemaVersion !== 1 || !valid(state.after) || !(state.before === null || valid(state.before))
     || state.after.revision !== (state.before?.revision || 0) + 1) throw fail('CORE_RECOVERY_REQUIRED');
+  const actual = receipt(await readTransitionCore(workspace,env,{verifyFiles:false,allowTransition:true},state.reassociate === true));
   if (sameReceipt(actual, state.after)) await readActiveCore(workspace, env, { allowTransition:true });
   else if (!sameReceipt(actual, state.before)) throw fail('CORE_RECOVERY_REQUIRED');
   await fs.unlink(marker);
@@ -126,6 +135,7 @@ async function reconcileCoreTransition(workspace, env, record) {
 
 export const bindInitialCore = options => withCandidateDirectory({ ...options, revision:0 });
 export const switchActiveCore = options => withCandidateDirectory(options);
+export const reassociateActiveCore = options => publishCore({ ...options, reassociate:true });
 
 async function withCandidateDirectory(options) {
   if (process.platform !== 'win32') return publishCore(options);
@@ -141,10 +151,11 @@ async function withCandidateDirectory(options) {
   return receipt;
 }
 
-async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, confirmQuiescent = false, directoryGuard, firstRun = false, dshDistribution }) {
+async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, confirmQuiescent = false, directoryGuard, firstRun = false, dshDistribution, reassociate = false }) {
   if (!Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER) throw fail('CORE_REVISION_INVALID');
   if (!confirmQuiescent) throw fail('CORE_QUIESCENCE_CONFIRMATION_REQUIRED');
   const windows = process.platform === 'win32';
+  if (reassociate && (windows || revision === 0)) throw fail('CORE_WORKSPACE_UNAVAILABLE');
   if (paths.layout !== 'installed' || !paths.explicitDataRoot || !['darwin', 'win32'].includes(process.platform)
     || !windows && !sameCorePath(paths.resourceRoot, loadedRoot)) {
     throw fail('CORE_EXPLICIT_WORKSPACE_REQUIRED');
@@ -153,12 +164,17 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
   const dshManaged = windows && dshDistribution !== undefined;
   const distributionRoot = dshManaged && assertWindowsDshCorePath(applicationRoot,resourceRoot,dshDistribution,env);
   if (dshManaged && (!directoryGuard || !sameCorePath(resourceRoot,loadedRoot))) throw fail('CORE_WINDOWS_DSH_PATH_INVALID');
-  const identity = async () => {
-    const st = await fs.lstat(workspace);
+  const directoryIdentity = async () => {
+    const st = await fs.lstat(workspace,{bigint:true});
     if (!st.isDirectory() || !sameCorePath(await fs.realpath(workspace),workspace)) throw fail('CORE_PATH_UNSAFE');
-    return `${st.dev}:${st.ino}`;
+    return st;
   };
-  const workspaceIdentity = await identity();
+  const identity = async () => {
+    const st=await directoryIdentity();
+    return `${st.dev}:${st.ino}:${st.birthtimeNs}`;
+  };
+  const observed = await directoryIdentity();
+  const originalIdentity = `${observed.dev}:${observed.ino}:${observed.birthtimeNs}`;
   const unconfigured = async () => {
     try {
       if ((await fs.lstat(paths.configPath)).isSymbolicLink()) throw fail('CORE_PATH_UNSAFE');
@@ -197,7 +213,7 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
   assertRuntimeDataPath({ layout:'installed', userDataRoot:path.dirname(record) }, record);
   return withCoreProgramLock(resourceRoot, env, () => withAtomicJsonLock(record, async () => {
     if (blank && !await unconfigured()) throw fail('CORE_WORKSPACE_CONFIG_CHANGED');
-    if (inspectRestoreTransaction(workspace).blocking || await identity() !== workspaceIdentity) throw fail('CORE_WORKSPACE_UNAVAILABLE');
+    if (inspectRestoreTransaction(workspace).blocking || await identity() !== originalIdentity) throw fail('CORE_WORKSPACE_UNAVAILABLE');
     const leases = [];
     try {
       const admission = await acquireCoreAdmission(paths, 'maintenance');
@@ -226,20 +242,27 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
       try {
         return await withZoteroRatingMutation(context.reviewRoot, async () => {
           await reconcileCoreTransition(workspace, env, record);
-          const previous = await readActiveCore(workspace, env, { verifyFiles:false });
+          const previous = reassociate ? await readReplacedCore(workspace,env)
+            : await readActiveCore(workspace, env, { verifyFiles:false });
           if (previous && revision === 0) throw fail('CORE_BINDING_EXISTS');
           if ((previous?.revision || 0) !== revision) throw fail('CORE_REVISION_CONFLICT');
           if (dshManaged && previous && !previous.dshDistribution) throw fail('CORE_WINDOWS_DSH_PATH_INVALID');
           if (previous && previous.dataContract !== core.dataContract) throw fail('CORE_DATA_MIGRATION_REQUIRED');
           if (previous || windows) await probeCandidate(paths, env, windows ? loadedRoot : undefined);
-          const next = { schemaVersion:1, revision:revision + 1, workspace, workspaceIdentity, applicationRoot, resourceRoot, ...core };
+          const workspaceEvidence = await workspaceCoreIdentity(workspace,observed);
+          if ((reassociate || previous?.workspaceVolumeIdentity) && !workspaceEvidence.workspaceVolumeIdentity) throw fail('CORE_WORKSPACE_UNAVAILABLE');
+          if (reassociate) {
+            const digest=createHash('sha256').update(JSON.stringify(previous)).digest('hex');
+            await writeAtomicJson(record+`.replaced-${digest}`,previous,{validateTemporary:secureCredentialFile});
+          }
+          const next = { schemaVersion:1, revision:revision + 1, workspace, ...workspaceEvidence, applicationRoot, resourceRoot, ...core };
           const marker = coreTransitionPath(record);
-          await writeAtomicJson(marker, { schemaVersion:1, before:receipt(previous), after:receipt(next) },
+          await writeAtomicJson(marker, { schemaVersion:1, before:receipt(previous), after:receipt(next), ...(reassociate && {reassociate:true}) },
             { validateTemporary:secureCredentialFile });
           try {
             await writeAtomicJson(record, next, { validateTemporary: async temporary => {
               await secureCredentialFile(temporary);
-              if (await identity() !== workspaceIdentity || inspectRestoreTransaction(workspace).blocking) throw fail('CORE_WORKSPACE_UNAVAILABLE');
+              if (await identity() !== originalIdentity || inspectRestoreTransaction(workspace).blocking) throw fail('CORE_WORKSPACE_UNAVAILABLE');
               if (blank && !await unconfigured()) throw fail('CORE_WORKSPACE_CONFIG_CHANGED');
               directoryGuard?.assertHeld();
               await inspect();
@@ -249,7 +272,7 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
             if (!sameReceipt(receipt(published), receipt(next))) throw fail('CORE_BINDING_CHANGED');
           } catch (error) {
             try {
-              const actual = receipt(await readActiveCore(workspace, env, { verifyFiles:false, allowTransition:true }));
+              const actual = receipt(await readTransitionCore(workspace,env,{verifyFiles:false,allowTransition:true},reassociate));
               if (sameReceipt(actual, receipt(previous))) {
                 await fs.unlink(marker);
                 throw error;
@@ -259,7 +282,7 @@ async function publishCore({ paths, env, loadedRoot, expectedBuild, revision, co
               // A pre-verification Windows binding can be restored as evidence.
               // Its ordinary launch path remains blocked until it is verified.
               const legacyWindows = windows && previous.kind === 'installed' && !previous.artifactId && !previous.dshDistribution;
-              const restored = await readActiveCore(workspace, env, { allowTransition:true, verifyFiles:!legacyWindows });
+              const restored = await readTransitionCore(workspace,env,{allowTransition:true,verifyFiles:!legacyWindows},reassociate);
               if (!sameReceipt(receipt(restored),receipt(previous))) throw fail('CORE_RECOVERY_REQUIRED');
               await fs.unlink(marker);
             } catch (recoveryError) {

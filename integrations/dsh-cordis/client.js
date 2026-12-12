@@ -57,6 +57,9 @@ window.__ModuleLoader__.load({
         CORE_WORKSPACE_CONFIG_REQUIRED:zh?'请打开当前工作台，完成首次配置后再更新。':'Open the current workbench and finish setup before updating.',
         CORE_DATA_MIGRATION_REQUIRED:zh?'此核心需要先迁移工作区。':'This Core requires a workspace migration first.',
         CORE_RECOVERY_REQUIRED:zh?'核心切换需要恢复。请先在 PaperEcho 中检查工作区。':'Inspect the workspace in PaperEcho before continuing.',
+        CORE_WORKSPACE_REPLACED:zh?'无法核验已关联工作区的目录身份。确认原工作区后可重新关联。':'The bound directory identity could not be verified. Confirm the original workspace to reconnect it.',
+        PAPERECHO_REASSOCIATION_TARGET_MISMATCH:zh?'请选择原来关联的工作区目录。':'Select the directory of the originally bound workspace.',
+        CORE_WORKSPACE_BINDING_CHANGED:zh?'工作区关联已经变化，请重新打开。':'The workspace binding has changed. Open the workbench again.',
 
         PAPERECHO_EXISTING_OWNER_NEEDS_EMBED:zh?'当前工作台由其他入口运行。请输入原工作台终端显示的配对码。':'Enter the pairing code shown in the workbench’s original terminal.',
         PAPERECHO_PAIR_REJECTED:zh?'配对未获授权。请核对原工作台的配对码及有效期。':'Pairing was declined. Check the original workbench’s pairing code and expiry.',
@@ -77,7 +80,9 @@ window.__ModuleLoader__.load({
         CORE_WINDOWS_DSH_DIRECTORY_UNVERIFIED:zh?'无法确认 Windows 核心目录权限。':'Windows Core directory permissions could not be verified.',
         RESTORE_GUARD_UNAVAILABLE:zh?'无法保护 Windows 核心目录。请检查 PowerShell 7 和 NTFS。':'Check PowerShell 7 and NTFS before deploying the Core.',
       };
-      const workspaceBusy = state.code==='CORE_WORKSPACE_BUSY' && ['associate','choose','create'].includes(state.operation);
+      const reassociate = state.code==='CORE_WORKSPACE_REPLACED' || state.operation==='reassociate' &&
+        ['PAPERECHO_WORKSPACE_CANCELLED','PAPERECHO_REASSOCIATION_TARGET_MISMATCH','CORE_WORKSPACE_BUSY','CORE_WORKSPACE_UNAVAILABLE'].includes(state.code);
+      const workspaceBusy = state.code==='CORE_WORKSPACE_BUSY' && ['associate','choose','create','reassociate'].includes(state.operation);
       const chooseCore = state.kind==='error' && !workspaceBusy &&
         ['PAPERECHO_CORE_CANDIDATE_AVAILABLE','CORE_WORKSPACE_BUSY','CORE_CANDIDATE_NOT_READY','CORE_SWITCH_ROLLED_BACK'].includes(state.code);
       const setupRequired = state.kind==='error' && state.code==='CORE_WORKSPACE_CONFIG_REQUIRED';
@@ -111,6 +116,13 @@ window.__ModuleLoader__.load({
                 }},h('label',null,zh?'配对码':'Pairing code',' ',
                   h('input',{name:'pairCode',type:'password',autoComplete:'off',required:true,minLength:64,maxLength:64,pattern:'[a-f0-9]{64}'})),
                   h('button',{type:'submit'},zh?'连接现有工作台':'Connect workbench'))
+                : reassociate && location.protocol==='dsh-app:'
+                  ? h('div',null,
+                    h('p',null,h('label',null,h('input',{type:'checkbox',checked:confirmed,onChange:event=>setConfirmed(event.target.checked)}),
+                      zh?'这是原工作区，我已退出原工作台，并暂停该工作区的任务和调度。':'This is the original workspace. I have closed its workbench and paused its jobs and schedules.')),
+                    h('button',{type:'button',disabled:!confirmed,onClick:()=>open('reassociate')},zh?'重新关联原工作区…':'Reconnect original workspace…'))
+                : reassociate
+                  ? h('p',null,zh?'请在 DSH 桌面端确认并重新关联。':'Reconnect the original workspace in DSH Desktop.')
                 : chooseWorkspace
                   ? h('div',null,
                     state.code==='MIGRATION_CANONICAL_CONFIG_REQUIRED' && h('a',{href:'https://github.com/Chip-G0202/PaperEcho/blob/build/v3.0.0-windows/docs/upgrade-acceptance.md',target:'_blank',rel:'noreferrer'},zh?'查看备份与迁移步骤':'Backup and migration guide'),

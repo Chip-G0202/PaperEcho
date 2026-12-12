@@ -109,3 +109,23 @@ test('starting setup and retrying a failed open both require an explicit action'
     leave();
   }
 });
+
+test('a stale workspace binding requires confirmation before requesting the native picker',async()=>{
+  const app=host();
+  app.render();
+  const leave=app.mount();
+  await setImmediate();
+  app.requests[0].respond({error:'CORE_WORKSPACE_REPLACED'},false);
+  await setImmediate();
+  const [message,controls]=app.render().children[0].children;
+  assert.match(message.children[0],/确认原工作区后可重新关联/);
+  assert.equal(controls.children[1].props.disabled,true);
+  controls.children[0].children[0].children[0].props.onChange({target:{checked:true}});
+  const button=app.render().children[0].children[1].children[1];
+  assert.equal(button.props.disabled,false);
+  assert.equal(app.requests.length,1);
+  button.props.onClick();
+  assert.equal(app.requests[1].headers['X-PaperEcho-Operation'],'reassociate');
+  app.requests[1].respond({url:ticket});
+  leave();
+});

@@ -41,11 +41,12 @@ export async function openWorkbench(origins, operation = 'open', pair, chooseDir
   if (process.versions.electron) bootstrapEnv.ELECTRON_RUN_AS_NODE = '1';
   const { resolveFormalStartupEnvironment, startupLocationFile } = await import(pathFor(program,'workflow/tools/lib/startup_location.mjs'));
   const { resolveRuntimePaths, assertRuntimeDataPath } = await import(pathFor(program,'workflow/tools/lib/runtime_config.mjs'));
-  const { activeCoreEnvironment, activeCoreRecordPath, inspectCoreFiles } = await import(pathFor(program,'workflow/tools/lib/active_core.mjs'));
-  const { bindInitialCore, selectBoundWorkspace, switchActiveCore } = await import(pathFor(program,'workflow/tools/lib/core_binding_service.mjs'));
+  const { activeCoreEnvironment, activeCoreRecordPath, inspectCoreFiles, readReplacedCore } = await import(pathFor(program,'workflow/tools/lib/active_core.mjs'));
+  const { bindInitialCore, selectBoundWorkspace, switchActiveCore, reassociateActiveCore } = await import(pathFor(program,'workflow/tools/lib/core_binding_service.mjs'));
   const initial = await resolveFormalStartupEnvironment({applicationRoot:program,env:bootstrapEnv});
   let paths = resolveRuntimePaths({applicationRoot:program,env:initial});
   const setup = operation === 'setup';
+  const reassociate = operation === 'reassociate';
   if (setup && initial.PAPERECHO_DATA_ROOT) throw new Error('PAPERECHO_WORKSPACE_ALREADY_SELECTED');
   const selecting = workspaceOperations.includes(operation);
   if (selecting) {
@@ -84,6 +85,17 @@ export async function openWorkbench(origins, operation = 'open', pair, chooseDir
     if (registrations.some(name => /^[a-f0-9]{64}\.json$/.test(name) && name !== path.basename(own))) {
       throw new Error('PAPERECHO_WORKSPACE_BINDING_REQUIRED');
     }
+  }
+  if (reassociate) {
+    if (windows || !chooseDirectory) throw new Error('PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE');
+    const chosen=await chooseDirectory();
+    if (!chosen) throw new Error('PAPERECHO_WORKSPACE_CANCELLED');
+    if (chosen !== paths.userDataRoot) throw new Error('PAPERECHO_REASSOCIATION_TARGET_MISMATCH');
+    const previous=await readReplacedCore(paths.userDataRoot,selectedEnv);
+    if (!previous) throw new Error('PAPERECHO_WORKSPACE_BINDING_REQUIRED');
+    const {build}=await inspectCoreFiles(program);
+    await reassociateActiveCore({paths:resolveRuntimePaths({applicationRoot:program,env:selectedEnv}),env:selectedEnv,
+      loadedRoot:program,expectedBuild:build,revision:previous.revision,confirmQuiescent:true});
   }
   let {binding} = await activeCoreEnvironment(paths,selectedEnv);
   if (!binding) {
@@ -155,7 +167,7 @@ export function apply(ctx, config={}) {
       const surface=req.headers['x-paperecho-surface'];
       const operation=req.headers['x-paperecho-operation'] || 'open';
       if (admission.peer!==connection.browserPeer || req.method!=='POST' || !['desktop','web','close'].includes(surface)
-        || !['open','current','switch','setup',...workspaceOperations].includes(operation)) {
+        || !['open','current','switch','setup','reassociate',...workspaceOperations].includes(operation)) {
         return send(admission.rejection || 403,{error:'PAPERECHO_BROWSER_ONLY'});
       }
       const tab=req.headers['x-paperecho-tab'];
@@ -177,8 +189,8 @@ export function apply(ctx, config={}) {
         const webOrigin=webServer.getOrigin();
         origin=surface==='desktop'?'dsh-app://app':webOrigin;
         origins=['dsh-app://app',webOrigin];
-        if ((operation === 'switch' || operation === 'setup' || workspaceOperations.includes(operation)) && startup) return send(409,{error:'CORE_WORKSPACE_BUSY'});
-        const chooseDirectory = operation === 'choose' && surface === 'desktop' ? async () => {
+        if (['switch','setup','reassociate',...workspaceOperations].includes(operation) && startup) return send(409,{error:'CORE_WORKSPACE_BUSY'});
+        const chooseDirectory = ['choose','reassociate'].includes(operation) && surface === 'desktop' ? async () => {
           const picker = ctx.get?.('directoryPicker')?.capability();
           if (picker?.kind !== 'native') throw new Error('PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE');
           const abort = new AbortController();
@@ -202,7 +214,7 @@ export function apply(ctx, config={}) {
         return send(200,{url:ticket.url});
       } catch(error) {
         const coreCodes = ['CORE_WORKSPACE_BUSY','CORE_CANDIDATE_NOT_READY','CORE_DATA_MIGRATION_REQUIRED','CORE_WORKSPACE_CONFIG_REQUIRED',
-          'CORE_REVISION_CONFLICT','CORE_SWITCH_ROLLED_BACK','CORE_RECOVERY_REQUIRED',
+          'CORE_REVISION_CONFLICT','CORE_SWITCH_ROLLED_BACK','CORE_RECOVERY_REQUIRED','CORE_WORKSPACE_REPLACED','CORE_WORKSPACE_BINDING_CHANGED',
           'CORE_WINDOWS_DSH_DIRECTORY_UNVERIFIED','CORE_DSH_PLATFORM_PATH_UNAVAILABLE','RESTORE_GUARD_UNAVAILABLE',
           'MIGRATION_CANONICAL_CONFIG_REQUIRED','STARTUP_LOCATION_EXISTS','CORE_WORKSPACE_UNAVAILABLE'];
         const code = coreCodes.includes(error.code) ? error.code
