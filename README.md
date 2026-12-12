@@ -17,13 +17,13 @@ PaperEcho 是一款面向多学科研究的免费开源文献追踪工具。选�
 
 ## 快速开始
 
-**这里介绍的是尚未正式发布的 v3.0.0。** 公开版本、可下载平台和校验值以 [GitHub Releases](https://github.com/Chip-G0202/PaperEcho/releases) 的实际附件为准。已有 v2.6 数据请先看[升级步骤](#从旧版升级)。
+**本指南适用于正式发布的 v3.0.0。** 公开版本、可下载平台和校验值以 [GitHub Releases](https://github.com/Chip-G0202/PaperEcho/releases) 的实际附件为准。已有 v2.6 数据请先看[升级步骤](#从旧版升级)。
 
 ### 选择打开方式
 
-- **桌面应用**　对应附件发布后，Mac（Apple Silicon）打开 DMG，把 PaperEcho 拖入“应用程序”。Windows x64 使用当前用户的 Setup EXE，公开分发权利仍待确认。打开应用即可进入工作台，无需另装开发工具或 Agent。
+- **桌面应用**　Mac（Apple Silicon）打开 DMG，把 PaperEcho 拖入“应用程序”。Windows x64 下载 Setup EXE，按提示为当前用户安装。安装包未经签名。打开应用即可进入工作台，无需另装开发工具或 Agent。
 - **DeepSeek Harness 插件**　在当前使用的 DSH 客户端中，通过插件管理器安装完整的本地 `paperecho-dsh-cordis-3.0.0.tgz`，启用后点击侧栏 PaperEcho。无需另装桌面端。首次使用按提示配置或关联已有工作区。Agent 查询需要单独授权，仅支持只读查询。
-- **本机浏览器**　已有启动器时可[双击打开](desktop/browser-workbench/ICON-ENTRY.md)。从源码运行时，下载匹配版本的源码归档并解压，或使用当前版本的源码检出目录。正式标签发布后也可用 `git clone --branch v3.0 --single-branch https://github.com/Chip-G0202/PaperEcho.git` 获取。安装 Node.js 24 或 26，在包含 `package.json` 的根目录执行以下命令。部分桥接与系统任务还需要 PowerShell 7。
+- **本机浏览器**　已有启动器时可[双击打开](desktop/browser-workbench/ICON-ENTRY.md)。从源码运行时，下载匹配版本的源码归档并解压，或使用当前版本的源码检出目录。也可用 `git clone --branch v3.0 --single-branch https://github.com/Chip-G0202/PaperEcho.git` 获取。安装 Node.js 24 或 26，在包含 `package.json` 的根目录执行以下命令。部分桥接与系统任务还需要 PowerShell 7。
 
 ```sh
 npm ci
@@ -96,7 +96,7 @@ npm run workbench
 
 **需要 Zotero、Codex 或 AI 吗？** Local 可独立处理本地文献。使用工作台无需 Codex 或其他 Agent。规则筛选可以独立运行。需要语义评级、标题翻译或反馈学习时，再配置相应模型。第三方模型可能收费，外部 API 也可能有额度限制。
 
-**支持哪些系统？安装时出现安全提示怎么办？** 当前桌面目标是 macOS Apple Silicon 和 Windows x64。DSH 完整插件已在 macOS 原生客户端验证，Windows 实机仍待验证。Mac 候选仅作临时签名，未经 Apple 公证，Windows 安装程序可能触发 SmartScreen。先核对官方来源和 SHA256，仅按系统允许的单次确认继续，保留系统安全保护。
+**支持哪些系统？安装时出现安全提示怎么办？** 当前桌面目标是 macOS Apple Silicon 和 Windows x64。DSH 完整插件已在 macOS 原生客户端验证，Windows 实机仍待验证。Mac 安装包采用临时签名，未经 Apple 公证，Windows 安装程序可能触发 SmartScreen。先核对官方来源和 SHA256，仅按系统允许的单次确认继续，保留系统安全保护。
 
 **数据保存在哪里？** 配置、历史和反馈保存在本机所选工作区。默认位置在 macOS 的 `~/Library/Application Support/PaperEcho/` 或 Windows 的 `%LOCALAPPDATA%\PaperEcho\workspaces\` 下。按需启用的检索、模型、Zotero 和通知服务会收到相应请求数据。请在设置中管理凭据，分享诊断信息前先脱敏。
 

@@ -17,13 +17,13 @@ PaperEcho is a free, open-source tool for keeping up with research across discip
 
 ## Quick start
 
-**This guide covers v3.0.0, which is still a release candidate.** Check [GitHub Releases](https://github.com/Chip-G0202/PaperEcho/releases) for published versions, available downloads and checksums. Coming from v2.6? Read [Upgrading](#upgrading) first.
+**This guide covers the v3.0.0 release.** Check [GitHub Releases](https://github.com/Chip-G0202/PaperEcho/releases) for published versions, available downloads and checksums. Coming from v2.6? Read [Upgrading](#upgrading) first.
 
 ### Choose how to open PaperEcho
 
-- **Desktop app** · Once the corresponding installer is published, open the DMG on an Apple Silicon Mac and drag PaperEcho to Applications. Windows x64 uses a per-user Setup EXE. Public distribution rights for Windows are still under review. Launching the app opens the workbench directly. No developer tools or agent required.
+- **Desktop app** · Open the DMG on an Apple Silicon Mac and drag PaperEcho to Applications. On Windows x64, download the unsigned Setup EXE and follow the prompts to install for the current user. Launching the app opens the workbench directly. No developer tools or agent required.
 - **DeepSeek Harness** · In the DSH profile you use, install the full local `paperecho-dsh-cordis-3.0.0.tgz` through the plugin manager. Enable it and select PaperEcho in the sidebar. Follow setup or link an existing workspace when prompted. The plugin runs independently of the desktop app. Agent queries require separate authorization and are read-only.
-- **Local browser** · Use a [double-click launcher](desktop/browser-workbench/ICON-ENTRY.md) if available. To run from source, extract the matching source archive or use a checkout of this version. Once the tag is published, you can also use `git clone --branch v3.0 --single-branch https://github.com/Chip-G0202/PaperEcho.git`. With Node.js 24 or 26 installed, run the following in the directory containing `package.json`. Some bridges and scheduled tasks also require PowerShell 7.
+- **Local browser** · Use a [double-click launcher](desktop/browser-workbench/ICON-ENTRY.md) if available. To run from source, extract the matching source archive or use a checkout of this version. You can also use `git clone --branch v3.0 --single-branch https://github.com/Chip-G0202/PaperEcho.git`. With Node.js 24 or 26 installed, run the following in the directory containing `package.json`. Some bridges and scheduled tasks also require PowerShell 7.
 
 ```sh
 npm ci
@@ -96,7 +96,7 @@ Before moving from v2.6, pause old launchers, agents and schedules. Keep the old
 
 **Do I need Zotero, Codex or AI?** Local works with files alone. The workbench runs without Codex or another agent. Rule-based screening works independently. Configure a model for semantic ratings, title translation or feedback learning. Third-party models may cost money and APIs may impose quotas.
 
-**Which operating systems are supported? What if installation is blocked?** Desktop targets Apple Silicon Macs and Windows x64. The full DSH plugin has been verified in the native macOS client. Windows hardware validation is pending. The Mac candidate is ad hoc signed and has not been notarized by Apple. Windows may show a SmartScreen warning. Verify the official source and SHA256 first. Use only a one-time exception permitted by your system and keep system protections enabled.
+**Which operating systems are supported? What if installation is blocked?** Desktop targets Apple Silicon Macs and Windows x64. The full DSH plugin has been verified in the native macOS client. Windows hardware validation is pending. The Mac installer is ad hoc signed and has not been notarized by Apple. Windows may show a SmartScreen warning. Verify the official source and SHA256 first. Use only a one-time exception permitted by your system and keep system protections enabled.
 
 **Where is my data?** Settings, history and feedback live in your local workspace. The default location is under `~/Library/Application Support/PaperEcho/` on macOS or `%LOCALAPPDATA%\PaperEcho\workspaces\` on Windows. Enabled search, AI, Zotero and notification services receive the data needed for requests. Manage credentials in Settings and redact diagnostics before sharing.
 
