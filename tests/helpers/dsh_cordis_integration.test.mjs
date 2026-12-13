@@ -56,7 +56,7 @@ const call=(host,action,signal)=>host.tool().execute({action},{signal});
 
 test('bundle manifest, YAML insert, locales and original icon follow verified DSH contracts',async()=>{
   const manifest=JSON.parse(await fs.readFile(path.join(packageRoot,'package.json')));
-  assert.equal(manifest.name,'@paperecho/dsh-cordis');assert.equal(manifest.type,'module');assert.equal(manifest.engines.dsh,'>=0.2.2-rc.5 <0.4.0-0');
+  assert.equal(manifest.name,'@paperecho/dsh-cordis');assert.equal(manifest.type,'module');assert.equal(manifest.engines.dsh,'>=0.2.2-rc.5');
   assert.equal(manifest.dsh.bundle.patch,'./cordis.patch.yml');assert.equal(manifest.exports['.'],'./index.js');assert.deepEqual(inject,['tools']);
   assert.equal(manifest.dependencies,undefined);assert.equal(manifest.scripts,undefined);assert.equal(manifest.dsh.client,undefined);
   const parsed=JSON.parse(execFileSync('python3',['-c','import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))',path.join(packageRoot,'cordis.patch.yml')],{encoding:'utf8'}));
