@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "product": "PaperEcho",
+  "version": "3.0.0",
+  "license": "AGPL-3.0-or-later",
+  "sourceCommit": "e290b11fa20661468adbba226ce30e2979e197d3",
+  "correspondingSourceCommit": "e303ca0c9841d8f7d3f9c43ed52542acd24e00a9",
+  "runtime": {
+    "electron": "44.7.2",
+    "chromium": "152.0.7977.149",
+    "node": "24.21.0"
+  },
+  "tag": {
+    "name": "v3.0",
+    "target": "e303ca0c9841d8f7d3f9c43ed52542acd24e00a9"
+  },
+  "artifacts": [
+    {
+      "version": "3.0.0",
+      "platform": "macOS",
+      "architecture": "arm64",
+      "bytes": 148760134,
+      "sha256": "84992a7de3e9e5de32b871472b06dcc5a496a0ae9e20d7d1c45c7e5e3379a7aa",
+      "sourceCommit": "e290b11fa20661468adbba226ce30e2979e197d3",
+      "identity": {
+        "coreBuild": "c9c8f867c5013d3487a854b2ec25ef4127a8273721934256dd3ca487c6861c21",
+        "bindingBuild": "3e3e21c184b2dc303fa66ba63961845a1e36ae64bf6f86f462ed26ab0bbbb54c",
+        "electron": "44.7.2",
+        "bundleId": "com.electron.paperecho"
+      },
+      "file": "PaperEcho-3.0.0-darwin-arm64-e290b11f.dmg"
+    },
+    {
+      "version": "3.0.0",
+      "platform": "DSH",
+      "architecture": "host runtime",
+      "bytes": 5316897,
+      "sha256": "9090933c97c7f992f96fff04ab5c241ddf351cec14993af3ab4b4e1038a228d7",
+      "sourceCommit": "e290b11fa20661468adbba226ce30e2979e197d3",
+      "identity": {
+        "sourceFingerprint": "105494a67b1e60e088ee79e483e0d380633fb2de14ff6c2e8148ea506f4961d0",
+        "payloadSha256": "68e7fda4aa859e781060f559d5d79fb8efe1d5ca6d26742904c5a04473254ece"
+      },
+      "file": "paperecho-dsh-cordis-3.0.0.tgz"
+    },
+    {
+      "version": "3.0.0",
+      "platform": "source",
+      "architecture": "platform-independent",
+      "bytes": 2677322,
+      "sha256": "4c868fcec3a94e10b990248bb5a2e088a3d247fa946ab0fbea0566cad5c1d5bc",
+      "sourceCommit": "e303ca0c9841d8f7d3f9c43ed52542acd24e00a9",
+      "identity": {
+        "sourceTree": "7a832a6820daceadabeae38b1f2c1c43082c296e",
+        "trackedFiles": 748,
+        "excluded": [
+          "AGENTS.md"
+        ],
+        "lineEndings": {
+          "PaperEcho.cmd": "crlf"
+        }
+      },
+      "file": "PaperEcho-3.0.0-source.tar.gz"
+    },
+    {
+      "version": "3.0.0",
+      "platform": "runtime source",
+      "architecture": "upstream material",
+      "bytes": 44630864,
+      "sha256": "7ff9da26b6c414d3f8caf3b911865604602f8caec8e2f9afb92c0d6a3c417a6b",
+      "sourceCommit": "7ac081f3ac61a213f24e76fd8ba6b3ca55ac57ad",
+      "identity": {
+        "archiveProvenanceCommit": "7ac081f3ac61a213f24e76fd8ba6b3ca55ac57ad",
+        "runtime": {
+          "electron": "44.7.2",
+          "chromium": "152.0.7977.149",
+          "node": "24.21.0"
+        }
+      },
+      "file": "PaperEcho-3.0.0-runtime-source-materials.tar.gz"
+    },
+    {
+      "version": "3.0.0",
+      "platform": "Windows",
+      "architecture": "x64",
+      "bytes": 187276358,
+      "sha256": "1c8e74387c683140e8097c1e5f38f6d7fc459ed77818fd0f2550b7dee58ca8ae",
+      "sourceCommit": "e290b11fa20661468adbba226ce30e2979e197d3",
+      "identity": {
+        "runtimeArtifactId": "24d5410bdfaa8797f8f4d3484997c9c39e7f865aa9fc63c056c7673312f73da2",
+        "originalFilename": "PaperEcho-3.0.0-win32-x64-e290b11f-Setup.exe",
+        "workflowRun": 48976968766,
+        "installer": "NSIS",
+        "scope": "CURRENT_USER",
+        "electron": "44.7.2",
+        "powershell": "7.6.5",
+        "ffmpegSha256": "53fdd1a47262180499a1897d99dc36234be6ef6fb36bfd22a754ef1ac68d873f"
+      },
+      "signed": false,
+      "nativeInstall": "NOT_VERIFIED",
+      "publicDistribution": "PUBLISHED_WITH_UNRESOLVED_THIRD_PARTY_REDISTRIBUTION_RIGHTS",
+      "file": "PaperEcho-3.0.0-win32-x64-e290b11f-Setup.exe"
+    }
+  ],
+  "sourceDelta": {
+    "changedPaths": [
+      "README.md",
+      "README.en.md"
+    ],
+    "scope": "Documentation only"
+  },
+  "licenseNotes": "runtime-licenses-and-source.md"
+}
