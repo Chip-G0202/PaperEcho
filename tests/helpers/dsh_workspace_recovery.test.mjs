@@ -128,12 +128,25 @@ test('packaged DSH can recover an unbound workspace without guessing, overwritin
     const {once}=await import('node:events');
     const effects=[];
     let handler, picks=0;
-    const peer=Symbol('host-browser');
+    const peer={principal:{kind:'owner'}};
+    const apiPeer={principal:{kind:'owner'}};
+    const browserCookie='dsh-desktop-session='+'z'.repeat(43);
+    const apiCookie='dsh-auth-'+'q'.repeat(43)+'=v2.body.signature';
     apply({
       tools:{register:()=>()=>{}},
       webServer:{register(route){handler=route.handler;return ()=>{};},getOrigin:()=> 'http://127.0.0.1:54217'},
-      connection:{browserPeer:peer,admit:req=>({peer:req.headers['x-test-admitted'] ? peer : null})},
-      get(name){assert.equal(name,'directoryPicker');return {capability:()=>({kind:'native',pick:async()=>{picks++;return workspace;}})};},
+      connection:{browserPeer:Symbol('in-process'),createSharedFetchHandler(){},admit(req){
+        if (req.headers.cookie?.includes(browserCookie)) return {peer};
+        if (req.headers.cookie?.includes(apiCookie)) return {peer:apiPeer};
+        return {rejection:403};
+      }},
+      inject(names, callback){
+        if(names[0]==='directoryPicker') callback({
+          directoryPicker:{capability:()=>({kind:'native',pick:async()=>{picks++;return workspace;}})},
+          effect:fn=>effects.push(fn()),
+        });
+        else if(names[0]==='connection.authentication') callback({connection:this.connection,effect:fn=>effects.push(fn())});
+      },
       effect(fn){effects.push(fn());},
     });
     const server=createServer(handler);
@@ -142,7 +155,7 @@ test('packaged DSH can recover an unbound workspace without guessing, overwritin
     const base='http://127.0.0.1:'+server.address().port+'/paperecho-workbench/open';
     const request=(surface,admitted,operation='choose',tab='a')=>fetch(base,{method:'POST',headers:{
       'X-PaperEcho-Surface':surface,'X-PaperEcho-Tab':tab.repeat(36),'X-PaperEcho-Operation':operation,
-      ...(admitted?{'X-Test-Admitted':'1'}:{})
+      ...(admitted?{Cookie:browserCookie}:{Cookie:apiCookie+'; dsh-desktop-session='+'y'.repeat(43)})
     },body:'{"path":"/must-not-be-used"}'});
     try {
       assert.equal((await request('desktop',false)).status,403);

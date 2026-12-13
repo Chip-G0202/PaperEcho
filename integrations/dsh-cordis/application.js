@@ -153,22 +153,67 @@ export async function openWorkbench(origins, operation = 'open', pair, chooseDir
 
 const postHeaders = {'Content-Type':'application/json','Cache-Control':'no-store'};
 const route='/paperecho-workbench/open';
+// DSH 0.2 returns a shared browser Peer. Provider-based DSH also has
+// owner Peers for API credentials, so owner alone is insufficient.
+function admitsBrowser(connection, request, admission, admitBrowserCredential) {
+  if (!admission?.peer) return false;
+  if (admission.peer === connection.browserPeer) return true;
+  if (admission.peer.principal?.kind !== 'owner'
+      || !admitBrowserCredential) return false;
+
+  const {cookie,host,origin,referer,'sec-fetch-site':fetchSite} = request.headers;
+  if (typeof cookie !== 'string') return false;
+  // Keep only the verified host's desktop or v1 browser cookie carriers.
+  // The token provider accepts v2 API cookies, so passing all cookies back
+  // to admit() would not distinguish API access from a browser session.
+  const browserCookies = cookie.split(';').map(part => part.trim()).filter(part =>
+    /^(?:dsh-desktop-session=[A-Za-z0-9_-]{43}|dsh-auth-[A-Za-z0-9_-]{43}=v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.test(part));
+  if (!browserCookies.length) return false;
+  const browser = admitBrowserCredential({
+    headers:{host,origin,referer,'sec-fetch-site':fetchSite,cookie:browserCookies.join('; ')},
+    socket:request.socket, signal:request.signal, method:request.method, url:request.url,
+  });
+  return browser?.peer === admission.peer;
+}
+
 export function apply(ctx, config={}) {
-  installTool(ctx,config);
   const {connection,webServer}=ctx;
+  if (typeof connection?.admit !== 'function' || !connection.browserPeer ||
+      typeof webServer?.register !== 'function' || typeof webServer.getOrigin !== 'function') {
+    throw new Error('PAPERECHO_DSH_CONTRACT_UNSUPPORTED: authenticated browser routing is required');
+  }
+  installTool(ctx,config);
+  let admitBrowserCredential;
+  let directoryCapability;
+  // These are optional capabilities. Older hosts can mount the same bundle
+  // without either service, and Cordis scopes access to the injected service.
+  ctx.inject?.(['connection.authentication'], scope => scope.effect(() => {
+    admitBrowserCredential = request => scope.connection.admit(request);
+    return () => { admitBrowserCredential = undefined; };
+  }));
+  ctx.inject?.(['directoryPicker'], scope => scope.effect(() => {
+    directoryCapability = () => scope.directoryPicker.capability?.();
+    return () => { directoryCapability = undefined; };
+  }));
   const tickets=new Map();
   let startup;
   let closed=false;
   const revoke = ticket => Promise.resolve().then(() => ticket?.revoke()).catch(() => {});
-  ctx.effect(()=>webServer.register({kind:'exact',path:route,
-    async handler(req,res) {
+  ctx.effect(()=>webServer.register({kind:'exact',path:route,auth:'required',
+    async handler(req,res,carrierPeer) {
       const send=(code,result)=>res.writeHead(code,postHeaders).end(JSON.stringify(result));
-      const admission=connection.admit(req);
+      let admission, browser;
+      try {
+        admission = carrierPeer ? {peer:carrierPeer} : connection.admit(req);
+        browser = admitsBrowser(connection, req, admission, admitBrowserCredential);
+      } catch {
+        return send(503,{error:'PAPERECHO_DSH_AUTH_UNAVAILABLE'});
+      }
       const surface=req.headers['x-paperecho-surface'];
       const operation=req.headers['x-paperecho-operation'] || 'open';
-      if (admission.peer!==connection.browserPeer || req.method!=='POST' || !['desktop','web','close'].includes(surface)
+      if (!browser || req.method!=='POST' || !['desktop','web','close'].includes(surface)
         || !['open','current','switch','setup','reassociate',...workspaceOperations].includes(operation)) {
-        return send(admission.rejection || 403,{error:'PAPERECHO_BROWSER_ONLY'});
+        return send(admission?.rejection || 403,{error:'PAPERECHO_BROWSER_ONLY'});
       }
       const tab=req.headers['x-paperecho-tab'];
       if (typeof tab!=='string' || !/^[a-f0-9-]{36}$/.test(tab)) return send(400,{error:'PAPERECHO_TAB_INVALID'});
@@ -191,8 +236,8 @@ export function apply(ctx, config={}) {
         origins=['dsh-app://app',webOrigin];
         if (['switch','setup','reassociate',...workspaceOperations].includes(operation) && startup) return send(409,{error:'CORE_WORKSPACE_BUSY'});
         const chooseDirectory = ['choose','reassociate'].includes(operation) && surface === 'desktop' ? async () => {
-          const picker = ctx.get?.('directoryPicker')?.capability();
-          if (picker?.kind !== 'native') throw new Error('PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE');
+          const picker = directoryCapability?.();
+          if (picker?.kind !== 'native' || typeof picker.pick !== 'function') throw new Error('PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE');
           const abort = new AbortController();
           const onClose = () => abort.abort();
           res.once('close',onClose);

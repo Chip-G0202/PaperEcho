@@ -1,6 +1,6 @@
 # PaperEcho for DeepSeek Harness
 
-这是可选的 DSH Host 插件。它提供一个只读工具 `paperecho_inspect`，复用 PaperEcho 工作台。当前验收目标是 macOS 上的 DSH `0.2.2-rc.5` 和含签名只读握手的 PaperEcho Core，使用桥接协议 1。开发 Core 的包版本号不足以判断是否支持该握手。
+这是可选的 DSH Host 插件。它提供一个只读工具 `paperecho_inspect`，复用 PaperEcho 工作台。插件使用带签名只读握手的 PaperEcho Core，桥接协议为 1。Core 版本号本身不能证明握手可用。
 
 | action | 返回 |
 | --- | --- |
@@ -9,6 +9,12 @@
 | `summary` | 已有报告中的检索、创建、更新、去重、反馈、翻译及等级计数，缺失值为 `null` |
 
 工具参数示例为 `{"action":"summary"}`。插件启动时不发起请求。未经明确授权的调用也不发起请求。工具输出不包含论文内容、报告、路径、原始任务 ID、凭据或会话信息。论文数量本身可能敏感，请只对信任的 DSH profile 授权。Agent 工具不运行科研任务、启动或停止工作台、修改配置、写 Zotero 或发送通知。
+
+## 宿主兼容性
+
+`engines.dsh` 为 `>=0.2.2-rc.5 <0.4.0-0`。DSH 的范围检查包含预发行版本。上下界用于限定当前已审查的宿主接口，范围内的每个版本仍需分别验证。0.2.2-rc.5 的浏览器共用 Peer，0.3.0-rc.1 改由认证 provider 创建 Peer。插件仍要求宿主准入，并在 provider 模式下验证浏览器凭据对应同一个 owner Peer。仅有 API 凭据仍无法打开工作台。目录选择器缺失时保留已有工作区入口。
+
+宿主升级时先核对接口和安全契约，仅在实际需要时调整版本范围。
 
 ## 安装与授权
 
