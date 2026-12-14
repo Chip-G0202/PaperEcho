@@ -22,7 +22,7 @@ PaperEcho is a free, open-source tool for keeping up with research across discip
 ### Choose how to open PaperEcho
 
 - **Desktop app** · Open the DMG on an Apple Silicon Mac and drag PaperEcho to Applications. On Windows x64, download the unsigned Setup EXE and follow the prompts to install for the current user. Launching the app opens the workbench directly. No developer tools or agent required.
-- **DeepSeek Harness** · In the DSH profile you use, install the full local `paperecho-dsh-cordis-3.0.0.tgz` through the plugin manager. Enable it and select PaperEcho in the sidebar. Follow setup or link an existing workspace when prompted. The plugin runs independently of the desktop app. Agent queries require separate authorization and are read-only.
+- **DeepSeek Harness** · In the DSH profile you use, install the full local [paperecho-dsh-cordis-3.0.1.tgz](https://github.com/Chip-G0202/PaperEcho/releases/download/dsh-v3.0.1/paperecho-dsh-cordis-3.0.1.tgz) through the plugin manager. Enable it and select PaperEcho in the sidebar. Follow setup or link an existing workspace when prompted. The plugin runs independently of the desktop app. Agent queries require separate authorization and are read-only.
 - **Local browser** · Use a [double-click launcher](desktop/browser-workbench/ICON-ENTRY.md) if available. To run from source, extract the matching source archive or use a checkout of this version. You can also use `git clone --branch v3.0 --single-branch https://github.com/Chip-G0202/PaperEcho.git`. With Node.js 24 or 26 installed, run the following in the directory containing `package.json`. Some bridges and scheduled tasks also require PowerShell 7.
 
 ```sh

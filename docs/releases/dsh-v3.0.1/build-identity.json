@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "coreVersion": "3.0.0",
+  "pluginVersion": "3.0.1",
+  "license": "AGPL-3.0-or-later",
+  "sourceCommit": "375d9235a70f1b97b08c0750f1c5531fae62bd36",
+  "sourceFingerprint": "a918126850bea64949af2dfdcc4d926b2bedd91a880b3a764a094d5ca43a0ba7",
+  "coreSourceCommit": "94b55cc9de06f97e0fc1ba387d126d980810197d",
+  "coreSha256": "4ad62c14110ab81cfae6f7e2ea399507f710897e3f278f48accba489935ec999",
+  "candidate": true,
+  "bytes": 5318188,
+  "sha256": "f158cafb916c81a261a2b253142c0a4f53fcab8e938613fda839b084af430912",
+  "files": [
+    "LICENSE",
+    "LICENSES/PaperEcho-historical-MIT.txt",
+    "LICENSES/buffers-0.1.1-MIT.txt",
+    "README.md",
+    "SOURCE.md",
+    "THIRD_PARTY_NOTICES.md",
+    "application.js",
+    "build-identity.json",
+    "client.js",
+    "control-client.js",
+    "cordis.patch.yml",
+    "core-payload.mjs",
+    "core.payload.gz",
+    "dsh_core_location.mjs",
+    "icon.svg",
+    "index.js",
+    "locale/en.json",
+    "locale/zh.json",
+    "package.json",
+    "restore_filesystem.mjs"
+  ],
+  "file": "paperecho-dsh-cordis-3.0.1.tgz",
+  "engines": {
+    "node": ">=18",
+    "dsh": ">=0.2.2-rc.5"
+  },
+  "verifiedHost": {
+    "platform": "macOS",
+    "profile": "desktop",
+    "version": "0.3.0-rc.1"
+  },
+  "sources": {
+    "adapter": "PaperEcho-DSH-3.0.1-source.tar.gz",
+    "core": "PaperEcho-Core-3.0.0-94b55cc-source.tar.gz"
+  }
+}
