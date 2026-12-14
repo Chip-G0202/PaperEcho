@@ -80,7 +80,7 @@ function readJson(config, route, signal, { cookie, coreBuild, generation } = {})
 }
 
 // Calls existing PaperEcho HTTP owners only. No process, filesystem, scheduler or workflow execution.
-export function createReader(config) {
+export function createReader(config, discover) {
   let disposed = false;
   const active = new Set();
   async function inspect(args, externalSignal) {
@@ -88,7 +88,6 @@ export function createReader(config) {
       || Object.keys(args).length !== 1 || !ACTIONS.has(args.action)) throw failure('ARGUMENT_INVALID');
     if (disposed) throw failure('PLUGIN_DISABLED');
     if (!config.allowReadAccess) throw failure('READ_ACCESS_REQUIRED');
-    if (!config.workspace || !config.verifiedKey) throw failure('IDENTITY_REQUIRED');
     if (externalSignal?.aborted) throw failure('CANCELED');
     if (active.size >= 4) throw failure('BUSY');
     const controller = new AbortController();active.add(controller);
@@ -97,19 +96,33 @@ export function createReader(config) {
     if (externalSignal?.aborted) cancel();
     const timer = setTimeout(() => controller.abort('TIMEOUT'), config.timeoutMs);
     try {
-      const { value: ready, signedGeneration } = await readJson(config, '/api/ready', controller.signal);
+      let connection = config;
+      let owner;
+      if (!connection.workspace || !connection.verifiedKey) {
+        if (connection.workspace || connection.verifiedKey || typeof discover !== 'function') throw failure('IDENTITY_REQUIRED');
+        owner = await discover();
+        if (controller.signal.aborted) throw failure('CANCELED');
+        if (!owner) throw failure('IDENTITY_REQUIRED');
+        connection = validateConfig({
+          endpoint:owner.endpoint, workspace:owner.workspace, publicKey:owner.publicKey,
+          timeoutMs:config.timeoutMs,
+        });
+        if (!connection.workspace || !connection.verifiedKey) throw failure('IDENTITY_REQUIRED');
+      }
+      const { value: ready, signedGeneration } = await readJson(connection, '/api/ready', controller.signal);
       if (ready.product !== PRODUCT || ready.protocol !== 1 || ready.bridgeProtocol !== 1) throw failure('PROTOCOL_UNSUPPORTED');
-      if (ready.workspace !== config.workspace) throw failure('WORKSPACE_MISMATCH');
+      if (ready.workspace !== connection.workspace) throw failure('WORKSPACE_MISMATCH');
       const { coreBuild, generation } = ready;
+      if (owner && (owner.pid !== ready.pid || owner.generation !== generation)) throw failure('SERVICE_CHANGED');
       if (ready.ready !== true || generation !== signedGeneration || !Number.isSafeInteger(ready.pid) || ready.pid <= 0
         || ![ready.instance, coreBuild, ready.apiBuild, ready.assetBuild].every(value => typeof value === 'string' && digest.test(value))) throw failure('RESPONSE_INVALID');
       const identity = { coreBuild, generation };
-      const session = await readJson(config, '/api/session', controller.signal, identity);
+      const session = await readJson(connection, '/api/session', controller.signal, identity);
       const cookie = session.cookies[0]?.split(';')[0];
       if (session.value.scope !== 'read' || !cookie
-        || !new RegExp(`^paperecho_${config.port}=[a-f0-9]{64}$`).test(cookie)) throw failure('SESSION_REJECTED');
+        || !new RegExp(`^paperecho_${connection.port}=[a-f0-9]{64}$`).test(cookie)) throw failure('SESSION_REJECTED');
       if (args.action === 'availability') return { available: true, protocol: 1, workspace: ready.workspace, coreBuild, apiBuild: ready.apiBuild };
-      const value = (await readJson(config, args.action === 'status' ? '/api/run' : '/api/status', controller.signal, { ...identity, cookie })).value;
+      const value = (await readJson(connection, args.action === 'status' ? '/api/run' : '/api/status', controller.signal, { ...identity, cookie })).value;
       if (args.action === 'status') return {
         state: STATES.has(value.status) ? value.status : 'unknown',
         hasRun: typeof value.runId === 'string' && value.runId.length > 0,
@@ -120,7 +133,7 @@ export function createReader(config) {
     } catch (error) {
       if (controller.signal.aborted) throw failure(controller.signal.reason === 'TIMEOUT' ? 'TIMEOUT' : disposed ? 'PLUGIN_DISABLED' : 'CANCELED');
       // Never forward transport errors, server bodies, session data, paths or environment values.
-      const allowed = ['SESSION_REJECTED','CONTROL_API_ERROR','RESPONSE_INVALID','RESPONSE_TOO_LARGE','PROTOCOL_UNSUPPORTED', 'IDENTITY_UNVERIFIED', 'WORKSPACE_MISMATCH', 'SERVICE_CHANGED', 'NOT_READY'];
+      const allowed = ['IDENTITY_REQUIRED','SESSION_REJECTED','CONTROL_API_ERROR','RESPONSE_INVALID','RESPONSE_TOO_LARGE','PROTOCOL_UNSUPPORTED', 'IDENTITY_UNVERIFIED', 'WORKSPACE_MISMATCH', 'SERVICE_CHANGED', 'NOT_READY'];
       throw failure(allowed.includes(error.code) ? error.code : 'UNAVAILABLE');
     } finally {
       clearTimeout(timer);externalSignal?.removeEventListener('abort', cancel);active.delete(controller);

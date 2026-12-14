@@ -64,6 +64,11 @@ window.__ModuleLoader__.load({
         CORE_WORKSPACE_BINDING_CHANGED:zh?'工作区关联已经变化，请重新打开。':'The workspace binding has changed. Open the workbench again.',
 
         PAPERECHO_EXISTING_OWNER_NEEDS_EMBED:zh?'当前工作台由其他入口运行。请输入原工作台终端显示的配对码。':'Enter the pairing code shown in the workbench’s original terminal.',
+        PAPERECHO_LEGACY_CONFIRM_REQUIRED:zh?'发现已有 PaperEcho 项目。连接会复用原有文献和设置，空闲的原网页工作台可能短暂重启。':'Connect to use the existing project and its settings. An idle browser workbench may briefly restart.',
+        PAPERECHO_LEGACY_OWNER_ACTIVE:zh?'连接前需确认原网页工作台可安全重启。若任务正在运行，请稍后重试。':'Connecting requires the original workbench to be idle and safe to restart. Try again after running work finishes.',
+        PAPERECHO_LEGACY_PROJECT_AMBIGUOUS:zh?'发现多个已有项目，需要确认使用哪一个。':'Multiple existing projects were found. Confirm which one to use.',
+        PAPERECHO_LEGACY_IDENTITY_UNVERIFIED:zh?'无法核验原项目身份，已保留原工作区。':'The original project could not be verified. Your workspace has been preserved.',
+        PAPERECHO_LEGACY_WORKBENCH_UNAVAILABLE:zh?'无法启动原项目的工作台，请检查原网页工作台。':'The existing project could not start. Check its original workbench.',
         PAPERECHO_PAIR_REJECTED:zh?'配对未获授权。请核对原工作台的配对码及有效期。':'Pairing was declined. Check the original workbench’s pairing code and expiry.',
         PAPERECHO_CORE_EMBED_UNAVAILABLE:zh?'当前核心版本无法内嵌工作台。请通过 PaperEcho 检查更新。':'Check for updates in PaperEcho to use the embedded workbench.',
         PAPERECHO_SETUP_REQUIRED:zh?'首次使用 PaperEcho，请先设置工作区。':'Set up your workspace to get started with PaperEcho.',
@@ -103,7 +108,13 @@ window.__ModuleLoader__.load({
             : h('div',null,
             state.kind==='error'&&h('p',{role:'alert'},messages[state.code] || (zh?'无法打开 PaperEcho，请重试。':'Could not open PaperEcho. Try again.')),
             state.code==='PAPERECHO_SETUP_REQUIRED'
-              ? h('button',{type:'button',onClick:()=>open('setup')},zh?'开始设置':'Start setup')
+              ? h('div',null,
+                h('button',{type:'button',onClick:()=>open('setup')},zh?'开始设置':'Start setup'),
+                location.protocol==='dsh-app:' && h('button',{type:'button',onClick:()=>open('choose-legacy')},zh?'选择已有源码项目…':'Choose an existing source project…'))
+              : state.code==='PAPERECHO_LEGACY_PROJECT_AMBIGUOUS' && location.protocol==='dsh-app:'
+              ? h('button',{type:'button',onClick:()=>open('choose-legacy')},zh?'选择已有项目…':'Choose existing project…')
+              : ['PAPERECHO_LEGACY_CONFIRM_REQUIRED','PAPERECHO_LEGACY_OWNER_ACTIVE'].includes(state.code)
+              ? h('button',{type:'button',onClick:()=>open('legacy')},zh?'连接已有项目':'Connect existing project')
               : setupRequired
               ? h('button',{type:'button',onClick:()=>open('current')},zh?'打开当前工作台':'Open current workbench')
               : chooseCore

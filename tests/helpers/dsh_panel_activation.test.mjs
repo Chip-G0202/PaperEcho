@@ -88,9 +88,12 @@ test('a failed association explains an unsupported configuration and retries the
   leave();
 });
 
-test('starting setup and retrying a failed open both require an explicit action',async()=>{
+test('setup, source selection, recovery and a failed open require explicit actions',async()=>{
   for (const [error,action,label] of [
     ['PAPERECHO_SETUP_REQUIRED','setup','开始设置'], ['PAPERECHO_OPEN_FAILED','open','重试'],
+    ['PAPERECHO_SETUP_REQUIRED','choose-legacy','选择已有源码项目…'],
+    ['PAPERECHO_LEGACY_CONFIRM_REQUIRED','legacy','连接已有项目'],
+    ['PAPERECHO_LEGACY_PROJECT_AMBIGUOUS','choose-legacy','选择已有项目…'],
   ]) {
     const app=host();
     app.render();
@@ -98,7 +101,9 @@ test('starting setup and retrying a failed open both require an explicit action'
     await setImmediate();
     app.requests[0].respond({error},false);
     await setImmediate();
-    const button=app.render().children[0].children[1];
+    const controls=app.render().children[0].children[1];
+    const button=(controls.type==='button' ? [controls] : controls.children).find(child=>child.children[0]===label);
+    assert.ok(button);
     assert.equal(button.children[0],label);
     assert.equal(app.requests.length,1);
     button.props.onClick();

@@ -16,45 +16,31 @@
 
 宿主升级时先核对接口和安全契约，仅在实际需要时调整版本范围。
 
-## 安装与授权
+## 安装 / Install
 
-1. 退出要安装插件的 DSH 实例。使用官方 CLI 安装已核验的本地 npm 候选包，将 `desktop` 替换成实际 profile 名称。
-   ```sh
-   "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "/absolute/path/to/paperecho-dsh-cordis-<version>.tgz" --offline --ignore-scripts
-   ```
-2. 启动要授权的 PaperEcho 工作区。在同一 PaperEcho 入口所使用的 CLI 环境中运行 `paperecho status --dsh-identity`。源码环境可用 `node workflow/tools/runner/cli.mjs status --dsh-identity`。如工作台使用显式数据根，追加 `--user-data-root /absolute/workspace`。从就绪结果的 `dsh` 对象复制 `endpoint`、`workspace` 和 `publicKey`，并通过 DSH 的配置编辑器设置 `paperecho-readonly`。只有确需开放的 profile 才将 `allowReadAccess` 改为 `true`。
-3. 重新加载或启动该 profile。调用 `paperecho_inspect` 的 `availability`，再按需查询任务状态或报告计数。撤销授权时将 `allowReadAccess` 改为 `false` 并重新加载。也可以直接停用组件 `paperecho-readonly`。
+在 DSH 插件管理器中安装 [已发布的 PaperEcho 插件](https://github.com/Chip-G0202/PaperEcho/releases/tag/dsh-v3.0.1)，然后点击 DSH 侧栏的 **PaperEcho**。
 
-DSH 管理端支持按 bundle 或组件停启。终端卸载使用 `dsh plugin --profile desktop remove @paperecho/dsh-cordis`，然后重启仍在使用旧 bundle 的 Host。停用会取消插件的查询并注销工具，PaperEcho 工作台继续独立运行。
+Install the [published PaperEcho plugin](https://github.com/Chip-G0202/PaperEcho/releases/tag/dsh-v3.0.1) in DSH, then select **PaperEcho** in the sidebar.
 
-## 连接及恢复
+PaperEcho 会优先使用已选的工作区或唯一可信 Core 登记。macOS 上也可从已有源码工作台或 Hermes 定时任务发现旧项目。首次连接可能需要确认项目，此后重装插件依然会识别原项目。存在多个候选时，请选择实际使用的项目。原有程序、配置和文献保留在原目录。
 
-- 仅接受 `http://127.0.0.1:<port>`。请求不限于默认 8765，也不会扫描其他端口或跟随重定向。端口变更后从可信的 PaperEcho CLI 再获取连接信息。
-- 每次查询重新核对已授权公钥、工作区、协议、构建和会话。一次查询固定发出最多三个 GET，统一超时，最多四个并发查询。会话 cookie 仅用于本次查询的签名只读接口，无写入权限。
-- 同一工作区重启或切换至支持协议 1 的新 Core 后，工具重新握手。如果服务在查询中切换，重试即可。若更换工作区或丢失本机签名缓存，须再次从可信的 CLI 获取身份并授权。请勿从收到的随机 HTTP 响应复制公钥。
-- 工作台未启动时先启动相应工作区。若 CLI 就绪结果缺少 `dsh`，请确认 Core 支持本功能及缓存权限正常。恢复模式保持原有安全门禁，插件不绕过该门禁。
+On macOS, the plugin can also discover source-based projects through an existing browser workbench or a Hermes scheduled job. Confirm the project if prompted. The selection survives plugin reinstallation.
 
-只读桥接包仅使用 DSH Host 工具注册服务，包中随附中英文资源和图标。
+## 可选的 Agent 只读访问 / Optional Agent read access
 
-## 应用型开发候选
+普通工作台不需要授予 Agent 权限。需要查询任务状态和报告计数时，只在受信任的 DSH profile 中开启 PaperEcho 的只读授权。此开发版打开工作台后，可以从现有本机服务登记获取连接身份。发布版 3.0.1 与独立只读桥接包仍使用显式身份配置。
 
-在 macOS 的隔离 DSH Web profile 中，使用上文的安装命令与 `web` profile 装入 `--application` 构建。然后打开 DSH 侧栏的 PaperEcho。首次打开会自动准备 Core，并进入 PaperEcho 的 Setup。通过 PaperEcho 保管工作区和配置。应用包卸载后，工作区及已部署的 Core 会保留。
+The workbench works separately from Agent authorization. Enable PaperEcho read access only in a trusted DSH profile. In this development build the full application can resolve the owner of an opened workbench. Published 3.0.1 and the standalone bridge still use explicit identity settings.
 
-已有工作区继续使用 PaperEcho 正式选定的目录和活动 Core。若原工作台已经在运行，须由该 owner 显式允许配对。以实际 DSH Web 回环来源启动原工作台：
+## 高级诊断与恢复
 
-```sh
-node desktop/browser-workbench/start.mjs --no-open --pair-dsh http://127.0.0.1:51882
-```
+- 独立只读桥接可用 `paperecho status --dsh-identity` 获取可信的 `endpoint`、`workspace` 和 `publicKey`，并在 DSH 配置中明确授权。工具仅使用有签名的固定回环 GET 接口。
+- 原源码工作台必须空闲才能受控接入。首次确认后，插件会核对签名、进程和租约，再以原源码启动工作台。活动任务或无法验证的服务会阻止交接。支持配对的独立浏览器入口继续支持一次性配对。
+- 对路径变化、恢复、迁移或 Core 切换，按界面显示的门禁操作。Windows 路径及权限验证依赖 PowerShell 7 和 NTFS。Windows 实机兼容性待验证。
 
-将终端显示的五分钟一次性配对码输入 DSH 主面板。关闭 DSH 或撤销连接会释放嵌入会话，原工作台仍由其启动者管理。DSH 升级后若携带另一 Core，可以继续打开当前 Core，或在 DSH 主面板显式切换。活动任务及其他活动工作台会阻断切换；已有外部安装的 Core 继续由原 PaperEcho 维护入口管理。
+## 开发构建
 
-Windows 使用 DSH 内置 Node 运行工作台。独立 Core 部署到当前用户的 `%LOCALAPPDATA%\PaperEcho\startup\dsh-distributions`，使用 PowerShell 7 的 NTFS 路径与权限验证。PaperEcho 安装版仍通过原有 NSIS 回执核验。用户工作区及 Core 选定规则沿用正式 PaperEcho 启动契约。
-
-应用候选已在 macOS 的官方 DSH Web Client 上验证。Windows Core 路径及权限契约已做合成验证，Windows 实机和 macOS DSH 原生窗口仍待验收。
-
-## 构建
-
-从源码仓库执行 `node integrations/dsh-cordis/pack.mjs <输出目录>`。候选包从 PaperEcho 主版本生成 npm 版本，附带 Git 提交及包内容指纹。构建结果包含包路径、文件清单和 SHA256。追加 `--application` 会携带工作台、Core 及运行依赖。正式构建追加 `--release`，并从与主版本标签一致的干净源码构建。安装生成的 tarball；构建脚本用于开发和发行环境。
+`node integrations/dsh-cordis/pack.mjs <输出目录> --application` 生成带工作台及 Core 的开发包。省略 `--application` 可生成独立只读桥接包。正式包用 `--application --release` 构建，要求干净源码及与插件版本对应的 `dsh-v<版本>` 标签。构建输出记录插件版本、Core 身份、源码提交和 SHA256。
 
 ## 许可与对应源码
 

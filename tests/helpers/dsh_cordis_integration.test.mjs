@@ -98,6 +98,30 @@ test('loading and default activation make no network calls; read access requires
   assert.equal((await call(unenrolled,'availability')).code,'IDENTITY_REQUIRED');assert.equal(service.seen.length,0);
 });
 
+test('authorized application tools discover the current owner without connection fields', async t => {
+  const server = await fakeServer(t, (_req, _res, send) => send(ready, 200));
+  const host = context();
+  t.after(() => host.dispose());
+  let calls = 0;
+  let owner;
+  apply(host.ctx, {allowReadAccess:true}, async () => { calls++; return owner; });
+  assert.equal((await call(host, 'availability')).code, 'IDENTITY_REQUIRED');
+  owner = {...server, pid:2, generation};
+  assert.equal((await call(host, 'availability')).code, 'SERVICE_CHANGED');
+  assert.equal(calls, 2);
+
+  const denied = context();
+  t.after(() => denied.dispose());
+  apply(denied.ctx, {}, () => { calls++; return owner; });
+  assert.equal((await call(denied, 'availability')).code, 'READ_ACCESS_REQUIRED');
+
+  const oldFields = context();
+  t.after(() => oldFields.dispose());
+  apply(oldFields.ctx, {workspace, allowReadAccess:true}, () => { calls++; return owner; });
+  assert.equal((await call(oldFields, 'availability')).code, 'IDENTITY_REQUIRED');
+  assert.equal(calls, 2);
+});
+
 test('real native Control Center GET/session contract returns only availability, status and count projections',async t=>{
   const root=await fixture(t);let mutations=0;
   const forbidden=()=>{mutations++;throw new Error('NO_MUTATIONS');};
@@ -107,6 +131,12 @@ test('real native Control Center GET/session contract returns only availability,
     review:{status:async()=>({counts:{retrieved:9,created:4,grades:{A:1,B:2,C:1,D:0}},sources:['PRIVATE_QUERY'],privateKey:'fixture-private-key'})},
   }});
   t.after(()=>running.close());
+  const dynamic = context();
+  t.after(()=>dynamic.dispose());
+  apply(dynamic.ctx, {allowReadAccess:true}, async () => ({
+    ...await configFor(running,root), pid:running.identity.pid, generation:running.identity.generation,
+  }));
+  assert.equal((await call(dynamic,'summary')).data.counts.retrieved,9);
   const host=enable(await configFor(running,root));t.after(()=>host.dispose());
   assert.deepEqual(await call(host,'availability'),{ok:true,data:{available:true,protocol:1,
     workspace:running.identity.workspace,coreBuild:running.identity.coreBuild,apiBuild:running.identity.apiBuild}});

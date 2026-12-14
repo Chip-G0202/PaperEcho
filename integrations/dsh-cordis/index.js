@@ -11,7 +11,7 @@ const messages = {
   BUSY: 'Too many pending queries / 等待中的查询过多，请稍后重试。',
   UNAVAILABLE: 'Start the native PaperEcho Control Center and check its port / 请启动原生 PaperEcho Control Center 并核对端口。',
   PROTOCOL_UNSUPPORTED: 'Unsupported PaperEcho protocol / PaperEcho 接口版本不兼容。',
-  IDENTITY_REQUIRED: 'Set the workspace and public key from PaperEcho status / 请从 PaperEcho 状态获取工作区及公钥。',
+  IDENTITY_REQUIRED: 'Open the selected PaperEcho workbench to verify its read connection / 请打开已选 PaperEcho 工作台，完成只读连接验证。',
   IDENTITY_UNVERIFIED: 'Cannot verify the PaperEcho service / 无法核验 PaperEcho 服务身份。',
   WORKSPACE_MISMATCH: 'PaperEcho workspace does not match / PaperEcho 工作区与授权配置不符。',
   SERVICE_CHANGED: 'PaperEcho restarted during the query; retry / 查询期间 PaperEcho 已重启，请重试。',
@@ -22,12 +22,12 @@ const messages = {
   RESPONSE_TOO_LARGE: 'PaperEcho response exceeds the safe limit / PaperEcho 响应超过安全上限。',
 };
 
-export function apply(ctx, config = {}) {
+export function apply(ctx, config = {}, discover) {
   if (!ctx || typeof ctx.effect !== 'function' || typeof ctx.tools?.register !== 'function') throw new Error('PAPERECHO_DSH_CONTRACT_UNSUPPORTED');
   if (mounted.has(ctx)) throw new Error('PAPERECHO_DSH_ALREADY_ACTIVE');
   const checked = validateConfig(config);
   ctx.effect(() => {
-    const reader = createReader(checked);
+    const reader = createReader(checked, discover);
     let unregister;
     const cleanup = () => { reader.dispose();if (unregister) { const release=unregister;unregister=undefined;release(); }mounted.delete(ctx); };
     try {

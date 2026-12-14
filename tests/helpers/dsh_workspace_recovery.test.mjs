@@ -82,6 +82,52 @@ test('packaged DSH can recover an unbound workspace without guessing, overwritin
     assert.equal(await readSelection(),workspace);
     await run('open',async app=>assert.equal(app.paths.userDataRoot,workspace));
     await assert.rejects(openWorkbench(origins,'create'),/PAPERECHO_WORKSPACE_ALREADY_SELECTED/);
+
+  // A reinstall can have an intact approved binding and no startup selection.
+  await fs.unlink(selection);
+  await assert.rejects(openWorkbench(origins,'setup'),/PAPERECHO_WORKSPACE_ALREADY_SELECTED/);
+  await run('open',async app=>{
+    assert.equal(app.paths.userDataRoot,workspace);
+    const owner=await app.discoverReadOwner();
+    assert.equal(owner.endpoint,app.url);
+    assert.equal(owner.generation,app.identity.generation);
+  });
+  await assert.rejects(fs.access(selection),{code:'ENOENT'});
+  `);
+
+  const sourceCase=await scenario('source-discovery',canonical);
+  const source=path.join(sourceCase.home,'original-project');
+  await fs.mkdir(source);
+  const sourceArchive=path.join(root,'source.tar');
+  execFileSync('git',['archive','--output='+sourceArchive,'HEAD']);
+  execFileSync('/usr/bin/tar',['-xf',sourceArchive,'-C',source]);
+  await fs.symlink(path.resolve('node_modules'),path.join(source,'node_modules'),'dir');
+  await fs.writeFile(path.join(source,'config/paperecho.config.json'),JSON.stringify(canonical),{mode:0o600});
+  await fs.writeFile(path.join(source,'input.json'),'[]');
+  const cron=path.join(sourceCase.home,'.hermes/cron');
+  await fs.mkdir(cron,{recursive:true,mode:0o700});
+  await fs.writeFile(path.join(cron,'jobs.json'),JSON.stringify({jobs:[{
+    enabled:true,workdir:source,skills:['paperecho-local'],
+  }]}),{mode:0o600});
+  call(sourceCase.home,`
+    const source=path.join(home,'original-project');
+    await fs.mkdir(path.dirname(selection),{recursive:true,mode:0o700});
+    await fs.writeFile(selection,JSON.stringify({schemaVersion:1,dataRoot:workspace}),{mode:0o600});
+    await assert.rejects(openWorkbench(origins),/PAPERECHO_LEGACY_CONFIRM_REQUIRED/);
+    await run('legacy',async app=>{
+      assert.equal(app.paths.userDataRoot,source);
+      const {workspace:identity}=await fetch(app.url+'/api/ready').then(res=>res.json());
+      assert.equal((await app.discoverReadOwner()).workspace,identity);
+      const frame=await app.issueEmbed(origins[0]);
+      const response=await fetch(frame.url,{headers:{'Sec-Fetch-Dest':'iframe',Referer:origins[0]+'/'}});
+      assert.equal(response.status,200);
+      assert.match(response.headers.get('Content-Security-Policy'),/frame-ancestors dsh-app:/);
+      await assert.rejects(openWorkbench(origins),/PAPERECHO_LEGACY_OWNER_ACTIVE/);
+    });
+    await fs.unlink(path.join(home,'.hermes/cron/jobs.json'));
+    await run('open',async app=>assert.equal(app.paths.userDataRoot,source));
+    assert.equal(await readSelection(),workspace);
+    assert.equal(await fs.readFile(path.join(source,'input.json'),'utf8'),'[]');
   `);
 
   const historical=await scenario('legacy',{...canonical,schemaVersion:2});

@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { readBoundedBytes } from './atomic_json.mjs';
+import { boundedDirectory, readBoundedBytes, readBoundedJson } from './atomic_json.mjs';
 import { secureCredentialFile } from './credential_file_security.mjs';
 import { coreProgramPath } from './core_maintenance.mjs';
 import { startupLocationFile } from './startup_location.mjs';
@@ -97,6 +97,29 @@ export function activeCoreRecordPath(workspace, env) {
 export const coreTransitionPath = record => record + '.pending';
 
 export const readActiveCore = (workspace,env,options) => readCoreBinding(workspace,env,options);
+
+// Only the user-owned Core registry contributes startup candidates. A broken
+// or ambiguous registry is distinct from an empty one.
+export async function discoverBoundWorkspace(env) {
+  const directory = path.join(path.dirname(startupLocationFile(env)), 'cores');
+  const entries = await boundedDirectory(directory, 500);
+  const bindings = entries.filter(entry => /^[a-f0-9]{64}\.json$/.test(entry.name));
+  if (!bindings.length && entries.some(entry => /^[a-f0-9]{64}\.json\.pending$/.test(entry.name))) {
+    throw error('CORE_RECOVERY_REQUIRED');
+  }
+  if (bindings.length === 0) return null;
+  if (bindings.length !== 1) throw error('CORE_WORKSPACE_SELECTION_REQUIRED');
+  const file = path.join(directory, bindings[0].name);
+  const record = await readBoundedJson(directory, file, { maxBytes:8192 });
+  if (typeof record?.workspace !== 'string' || !path.isAbsolute(record.workspace)
+    || path.resolve(record.workspace) !== record.workspace || activeCoreRecordPath(record.workspace,env) !== file) {
+    throw error('CORE_BINDING_INVALID');
+  }
+  const binding = await readActiveCore(record.workspace, env);
+  if (!binding) throw error('CORE_BINDING_CHANGED');
+  return binding.workspace;
+}
+
 
 // Only the explicit maintenance handoff can inspect a stale binding. It must
 // publish a new verified binding before starting a workbench or Runner.

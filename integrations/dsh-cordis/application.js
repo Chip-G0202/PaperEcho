@@ -7,6 +7,7 @@ import { deployCore } from './core-payload.mjs';
 import { dshCoreDirectory } from './dsh_core_location.mjs';
 import { assertWindowsProgramDirectory, holdRestoreParent } from './restore_filesystem.mjs';
 import { apply as installTool } from './index.js';
+import { createReader, validateConfig } from './control-client.js';
 
 export const inject = ['tools','webServer','connection'];
 const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -41,14 +42,57 @@ export async function openWorkbench(origins, operation = 'open', pair, chooseDir
   if (process.versions.electron) bootstrapEnv.ELECTRON_RUN_AS_NODE = '1';
   const { resolveFormalStartupEnvironment, startupLocationFile } = await import(pathFor(program,'workflow/tools/lib/startup_location.mjs'));
   const { resolveRuntimePaths, assertRuntimeDataPath } = await import(pathFor(program,'workflow/tools/lib/runtime_config.mjs'));
-  const { activeCoreEnvironment, activeCoreRecordPath, inspectCoreFiles, readReplacedCore } = await import(pathFor(program,'workflow/tools/lib/active_core.mjs'));
+  const { activeCoreEnvironment, discoverBoundWorkspace, inspectCoreFiles, readReplacedCore } = await import(pathFor(program,'workflow/tools/lib/active_core.mjs'));
   const { bindInitialCore, selectBoundWorkspace, switchActiveCore, reassociateActiveCore } = await import(pathFor(program,'workflow/tools/lib/core_binding_service.mjs'));
-  const initial = await resolveFormalStartupEnvironment({applicationRoot:program,env:bootstrapEnv});
+  let initial = await resolveFormalStartupEnvironment({applicationRoot:program,env:bootstrapEnv});
+  const selecting = workspaceOperations.includes(operation);
+  if (!initial.PAPERECHO_DATA_ROOT && !selecting) {
+    const workspace = await discoverBoundWorkspace(initial).catch(error => {
+      if (['CORE_WORKSPACE_REPLACED','CORE_RECOVERY_REQUIRED'].includes(error.code)) throw error;
+      throw new Error('PAPERECHO_WORKSPACE_BINDING_REQUIRED');
+    });
+    if (workspace) {
+      if (operation === 'setup') throw new Error('PAPERECHO_WORKSPACE_ALREADY_SELECTED');
+      initial = {...initial, PAPERECHO_DATA_ROOT:workspace};
+    }
+  }
+  const defaultRoot = resolveRuntimePaths({applicationRoot:program,env:{...bootstrapEnv,PAPERECHO_WORKSPACE_ID:'default'}}).userDataRoot;
+  const defaultSelected = initial.PAPERECHO_DATA_ROOT === defaultRoot;
+  if (!windows && ['open','legacy','choose-legacy'].includes(operation)
+    && (!initial.PAPERECHO_DATA_ROOT || defaultSelected)) {
+    const {discoverLegacySource,hasNoLegacyHistory,openLegacySource,saveLegacySource} = await import(pathFor(program,'workflow/tools/lib/legacy_source_workbench.mjs'));
+    let chosen;
+    if (operation === 'choose-legacy') {
+      if (!chooseDirectory) throw new Error('PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE');
+      chosen = await chooseDirectory();
+      if (!chosen) throw new Error('PAPERECHO_WORKSPACE_CANCELLED');
+    }
+    const search = !initial.PAPERECHO_DATA_ROOT || defaultSelected && await hasNoLegacyHistory(defaultRoot);
+    const legacy = await discoverLegacySource(bootstrapEnv,{search,chosen});
+    if (legacy?.approved || legacy && search) {
+      if (!legacy.approved && (defaultSelected && operation === 'open' || pair)) {
+        throw new Error('PAPERECHO_LEGACY_CONFIRM_REQUIRED');
+      }
+      const verifyIdleOwner = legacy.approved || operation === 'legacy' || operation === 'choose-legacy' ? async owner => {
+        const config = validateConfig({allowReadAccess:true});
+        const reader = createReader(config,async()=>owner);
+        try {
+          const {state} = await reader.inspect({action:'status'});
+          return ['idle','completed','failed','interrupted','timed_out'].includes(state);
+        } catch { return false; }
+        finally { reader.dispose(); }
+      } : undefined;
+      const app = await openLegacySource(legacy.project,origins,bootstrapEnv,pair,verifyIdleOwner);
+      try { if (!legacy.approved) await saveLegacySource(legacy.project,bootstrapEnv); }
+      catch (error) { await app.finish?.(); throw error; }
+      return app;
+    }
+    if (operation !== 'open') throw new Error('PAPERECHO_LEGACY_IDENTITY_UNVERIFIED');
+  }
   let paths = resolveRuntimePaths({applicationRoot:program,env:initial});
   const setup = operation === 'setup';
   const reassociate = operation === 'reassociate';
   if (setup && initial.PAPERECHO_DATA_ROOT) throw new Error('PAPERECHO_WORKSPACE_ALREADY_SELECTED');
-  const selecting = workspaceOperations.includes(operation);
   if (selecting) {
     let target = paths.userDataRoot;
     if (operation === 'choose') {
@@ -75,17 +119,6 @@ export async function openWorkbench(origins, operation = 'open', pair, chooseDir
     }
   }
   const selectedEnv = {...initial,PAPERECHO_DATA_ROOT:paths.userDataRoot};
-  if (!selecting && !initial.PAPERECHO_DATA_ROOT) {
-    const own = activeCoreRecordPath(paths.userDataRoot, selectedEnv);
-    assertRuntimeDataPath({ layout:'installed', userDataRoot:authority }, own);
-    const registrations = await fs.readdir(path.dirname(own)).catch(error => {
-      if (error.code === 'ENOENT') return [];
-      throw error;
-    });
-    if (registrations.some(name => /^[a-f0-9]{64}\.json$/.test(name) && name !== path.basename(own))) {
-      throw new Error('PAPERECHO_WORKSPACE_BINDING_REQUIRED');
-    }
-  }
   if (reassociate) {
     if (windows || !chooseDirectory) throw new Error('PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE');
     const chosen=await chooseDirectory();
@@ -137,6 +170,19 @@ export async function openWorkbench(origins, operation = 'open', pair, chooseDir
   // Only the selected workspace's formal dotenv is available to the workbench.
   if (process.env.PAPERECHO_SKIP_DOTENV !== '1') delete runtimeEnv.PAPERECHO_SKIP_DOTENV;
   const app = await startBrowserWorkbench({applicationRoot:program,env:runtimeEnv,port:0,embedParents:origins});
+  async function discoverReadOwner() {
+    const workspace = app.paths.userDataRoot;
+    const current = await activeCoreEnvironment(app.paths, selectedEnv);
+    if (!current.binding || current.binding.workspace !== workspace) return null;
+    const root = current.binding.resourceRoot;
+    const { controlCenterOwner, controlCenterWorkspace } = await import(pathFor(root,'workflow/tools/web/server.mjs'));
+    const { workbenchReadIdentity } = await import(pathFor(root,'workflow/tools/web/read_identity.mjs'));
+    const owner = await controlCenterOwner(root, {userDataRoot:workspace});
+    if (!owner) return null;
+    const identity = await workbenchReadIdentity(workspace);
+    if (!identity) return null;
+    return {...owner, endpoint:owner.url, workspace:controlCenterWorkspace(root,{userDataRoot:workspace}), publicKey:identity.publicKey};
+  }
   if (!app.issueEmbed) {
     if (app.owned) {
       await app.finish();
@@ -146,9 +192,9 @@ export async function openWorkbench(origins, operation = 'open', pair, chooseDir
     const { connectPairedWorkbench } = await import(pathFor(program,'workflow/tools/web/workbench_pairing.mjs'));
     const connection = await connectPairedWorkbench({url:app.url,generation:app.owner.generation,...pair})
       .catch(() => { throw new Error('PAPERECHO_PAIR_REJECTED'); });
-    return {...app,...connection};
+    return {...app,...connection,discoverReadOwner};
   }
-  return app;
+  return {...app,discoverReadOwner};
 }
 
 const postHeaders = {'Content-Type':'application/json','Cache-Control':'no-store'};
@@ -182,7 +228,6 @@ export function apply(ctx, config={}) {
       typeof webServer?.register !== 'function' || typeof webServer.getOrigin !== 'function') {
     throw new Error('PAPERECHO_DSH_CONTRACT_UNSUPPORTED: authenticated browser routing is required');
   }
-  installTool(ctx,config);
   let admitBrowserCredential;
   let directoryCapability;
   // These are optional capabilities. Older hosts can mount the same bundle
@@ -198,6 +243,10 @@ export function apply(ctx, config={}) {
   const tickets=new Map();
   let startup;
   let closed=false;
+  installTool(ctx,config,async () => {
+    const app = await startup;
+    return closed ? null : app?.discoverReadOwner();
+  });
   const revoke = ticket => Promise.resolve().then(() => ticket?.revoke()).catch(() => {});
   ctx.effect(()=>webServer.register({kind:'exact',path:route,auth:'required',
     async handler(req,res,carrierPeer) {
@@ -212,7 +261,7 @@ export function apply(ctx, config={}) {
       const surface=req.headers['x-paperecho-surface'];
       const operation=req.headers['x-paperecho-operation'] || 'open';
       if (!browser || req.method!=='POST' || !['desktop','web','close'].includes(surface)
-        || !['open','current','switch','setup','reassociate',...workspaceOperations].includes(operation)) {
+        || !['open','current','switch','setup','reassociate','legacy','choose-legacy',...workspaceOperations].includes(operation)) {
         return send(admission?.rejection || 403,{error:'PAPERECHO_BROWSER_ONLY'});
       }
       const tab=req.headers['x-paperecho-tab'];
@@ -234,8 +283,8 @@ export function apply(ctx, config={}) {
         const webOrigin=webServer.getOrigin();
         origin=surface==='desktop'?'dsh-app://app':webOrigin;
         origins=['dsh-app://app',webOrigin];
-        if (['switch','setup','reassociate',...workspaceOperations].includes(operation) && startup) return send(409,{error:'CORE_WORKSPACE_BUSY'});
-        const chooseDirectory = ['choose','reassociate'].includes(operation) && surface === 'desktop' ? async () => {
+        if (['switch','setup','reassociate','legacy','choose-legacy',...workspaceOperations].includes(operation) && startup) return send(409,{error:'CORE_WORKSPACE_BUSY'});
+        const chooseDirectory = ['choose','reassociate','choose-legacy'].includes(operation) && surface === 'desktop' ? async () => {
           const picker = directoryCapability?.();
           if (picker?.kind !== 'native' || typeof picker.pick !== 'function') throw new Error('PAPERECHO_DIRECTORY_PICKER_UNAVAILABLE');
           const abort = new AbortController();
