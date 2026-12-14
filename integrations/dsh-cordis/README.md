@@ -18,9 +18,9 @@
 
 ## 安装 / Install
 
-在 DSH 插件管理器中安装 [已发布的 PaperEcho 插件](https://github.com/Chip-G0202/PaperEcho/releases/tag/dsh-v3.0.1)，然后点击 DSH 侧栏的 **PaperEcho**。
+在 DSH 插件管理器中安装 [已发布的 PaperEcho 插件](https://github.com/Chip-G0202/PaperEcho/releases/download/dsh-v3.0.2/paperecho-dsh-cordis-3.0.2.tgz)，然后点击 DSH 侧栏的 **PaperEcho**。
 
-Install the [published PaperEcho plugin](https://github.com/Chip-G0202/PaperEcho/releases/tag/dsh-v3.0.1) in DSH, then select **PaperEcho** in the sidebar.
+Install the [published PaperEcho plugin](https://github.com/Chip-G0202/PaperEcho/releases/download/dsh-v3.0.2/paperecho-dsh-cordis-3.0.2.tgz) in DSH, then select **PaperEcho** in the sidebar.
 
 PaperEcho 会优先使用已选的工作区或唯一可信 Core 登记。macOS 上也可从已有源码工作台或 Hermes 定时任务发现旧项目。首次连接可能需要确认项目，此后重装插件依然会识别原项目。存在多个候选时，请选择实际使用的项目。原有程序、配置和文献保留在原目录。
 
@@ -28,9 +28,9 @@ On macOS, the plugin can also discover source-based projects through an existing
 
 ## 可选的 Agent 只读访问 / Optional Agent read access
 
-普通工作台不需要授予 Agent 权限。需要查询任务状态和报告计数时，只在受信任的 DSH profile 中开启 PaperEcho 的只读授权。此开发版打开工作台后，可以从现有本机服务登记获取连接身份。发布版 3.0.1 与独立只读桥接包仍使用显式身份配置。
+普通工作台不需要授予 Agent 权限。需要查询任务状态和报告计数时，只在受信任的 DSH profile 中开启 PaperEcho 的只读授权。打开工作台后，插件可从现有本机服务登记获取连接身份。独立只读桥接包仍使用显式身份配置。
 
-The workbench works separately from Agent authorization. Enable PaperEcho read access only in a trusted DSH profile. In this development build the full application can resolve the owner of an opened workbench. Published 3.0.1 and the standalone bridge still use explicit identity settings.
+The workbench works separately from Agent authorization. Enable PaperEcho read access only in a trusted DSH profile. The full application resolves the owner of an opened workbench. The standalone bridge still uses explicit identity settings.
 
 ## 高级诊断与恢复
 
