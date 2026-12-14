@@ -1,10 +1,11 @@
 {
   "name": "@paperecho/dsh-cordis",
   "private": true,
+  "version": "3.0.1",
   "description": "Optional read-only PaperEcho integration for DeepSeek Harness",
   "license": "AGPL-3.0-or-later",
   "type": "module",
-  "engines": { "node": ">=18", "dsh": "0.2.2-rc.5" },
+  "engines": { "node": ">=18", "dsh": ">=0.2.2-rc.5" },
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",

@@ -52,6 +52,8 @@ window.__ModuleLoader__.load({
       }
       const zh=chinese();
       const messages={
+        PAPERECHO_BROWSER_ONLY:zh?'DSH 未授权当前浏览器会话。请重新打开 DSH。':'DSH did not authorize this browser session. Reopen DSH.',
+        PAPERECHO_DSH_AUTH_UNAVAILABLE:zh?'DSH 的浏览器认证接口不可用。请重新打开 DSH。':'DSH browser authentication is unavailable. Reopen DSH.',
         PAPERECHO_CORE_CANDIDATE_AVAILABLE:zh?'此插件随附另一版本的 PaperEcho 核心。':'This plugin includes a different PaperEcho Core build.',
         CORE_WORKSPACE_BUSY:zh?'PaperEcho 正在工作。请等待任务完成并退出原工作台，再重试切换。':'Finish running tasks and close the original workbench before switching.',
         CORE_WORKSPACE_CONFIG_REQUIRED:zh?'请打开当前工作台，完成首次配置后再更新。':'Open the current workbench and finish setup before updating.',
