@@ -1,8 +1,8 @@
 {
-  "name": "@paperecho/dsh-cordis",
+  "name": "@paperecho/dsh-paperecho",
   "private": true,
-  "version": "3.0.2",
-  "description": "Optional read-only PaperEcho integration for DeepSeek Harness",
+  "version": "3.0.3",
+  "description": "PaperEcho research workbench for DeepSeek Harness",
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "engines": { "node": ">=18", "dsh": ">=0.2.2-rc.5" },

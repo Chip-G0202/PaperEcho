@@ -22,7 +22,7 @@ test('packaged DSH can recover an unbound workspace without guessing, overwritin
     npm_config_userconfig:path.join(root,'empty.npmrc'),npm_config_globalconfig:path.join(root,'empty-global.npmrc'),
     npm_config_cache:path.join(root,'npm-cache'),PAPERECHO_SKIP_DOTENV:'1'};
   await fs.mkdir(env.HOME);
-  const {archive}=JSON.parse(execFileSync(process.execPath,['integrations/dsh-cordis/pack.mjs',root,'--application'],
+  const {archive}=JSON.parse(execFileSync(process.execPath,['integrations/dsh-paperecho/pack.mjs',root,'--application'],
     {env,encoding:'utf8',timeout:30000}));
   execFileSync('/usr/bin/tar',['-xf',archive,'-C',root]);
   const entry=pathToFileURL(path.join(root,'package/application.js')).href;

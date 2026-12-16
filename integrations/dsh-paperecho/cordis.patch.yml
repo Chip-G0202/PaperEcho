@@ -1,6 +1,6 @@
 - insert:
     - id: paperecho-readonly
-      name: '@paperecho/dsh-cordis'
+      name: '@paperecho/dsh-paperecho'
       config:
         endpoint: http://127.0.0.1:8765
         allowReadAccess: false

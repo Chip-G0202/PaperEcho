@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id:'@paperecho/dsh-cordis',
+  id:'@paperecho/dsh-paperecho',
   factory(require) {
     const React=require('react');
     const h=React.createElement;

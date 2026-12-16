@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { setImmediate } from 'node:timers/promises';
 
-const source=readFileSync(new URL('../../integrations/dsh-cordis/client.js',import.meta.url),'utf8');
+const source=readFileSync(new URL('../../integrations/dsh-paperecho/client.js',import.meta.url),'utf8');
 const ticket='http://127.0.0.1:51900/__dsh-workbench/'+'a'.repeat(64);
 
 function host() {

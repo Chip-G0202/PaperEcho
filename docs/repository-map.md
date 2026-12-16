@@ -12,7 +12,7 @@
 | E 配置 | `config/`、根 `.env.example` | [Config map](../config/README.md)；secret 不进入 JSON |
 | F 测试 | `workflow/tests/`、`tests/` | 前者为正式 test gate；后者含被导入的 UI/launcher 测试及独立 benchmark/helpers |
 | G 文档 | `docs/` | [Current / Compatibility / Historical 索引](README.md) |
-| H 构建/支持 | `desktop/electron/installer-win.mjs`、`desktop/electron/package-win.mjs`、`workflow/tools/maintenance/` | Windows 构建与维护；macOS 入口为 `desktop/electron/package-mac-dmg.mjs`，DSH 入口为 `integrations/dsh-cordis/pack.mjs` |
+| H 构建/支持 | `desktop/electron/installer-win.mjs`、`desktop/electron/package-win.mjs`、`workflow/tools/maintenance/` | Windows 构建与维护；macOS 入口为 `desktop/electron/package-mac-dmg.mjs`，DSH 入口为 `integrations/dsh-paperecho/pack.mjs` |
 | I Skills | `skills/` | 四项公开入口为 Desktop、Web、Local 和 Update |
 
 根目录保留启动入口、package metadata 和仓库级配置；不存放新的开发临时脚本。运行数据不是源码目录，测试写入只用隔离 fixture/temp，禁止拿真实 output/runtime 做试验。
@@ -34,7 +34,7 @@
 | 检索/来源 | `stage1/retrieval_step.mjs`、`lib/retrieval_http.mjs`、`stage1/source_state.mjs` | `retrieval_orchestration.test.mjs`、`retrieval_sources.test.mjs`、`source_state.test.mjs` |
 | 人工评级同步 | `lib/zotero_rating_sync.mjs`、`lib/zotero_rating_binding.mjs` | 根 `tests/helpers/zotero_rating_sync.test.mjs` |
 | 软件更新 | `web/update_check.mjs`、`web/static/app.js` | `update_check.test.mjs`、`control_ui.test.mjs` |
-| 活动 Core 与 DSH | `lib/active_core.mjs`、`lib/core_binding_service.mjs`、根 `integrations/dsh-cordis/application.js` | `active_core.test.mjs`、根 `tests/helpers/dsh_workbench_lifecycle.test.mjs` |
+| 活动 Core 与 DSH | `lib/active_core.mjs`、`lib/core_binding_service.mjs`、根 `integrations/dsh-paperecho/application.js` | `active_core.test.mjs`、根 `tests/helpers/dsh_workbench_lifecycle.test.mjs` |
 | Zotero 写回 | `stage2/writeback_execution.mjs`、`lib/zotero_backend_client.mjs` | `writeback_to_zotero.test.mjs`、`zotero_backend_contract.test.mjs` |
 | Integrity | `integrity/`、`stage2/integrity_mutation_step.mjs` | `integrity_monitoring.test.mjs`、`integrity_mutation_recovery.test.mjs` |
 | Stage5 邮件/幂等 | `stage5/`、`notification/delivery.mjs` | `stage5_integration.test.mjs`、`notification_receipt.test.mjs` |

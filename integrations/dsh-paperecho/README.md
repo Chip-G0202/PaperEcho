@@ -26,6 +26,12 @@ PaperEcho 会优先使用已选的工作区或唯一可信 Core 登记。macOS �
 
 On macOS, the plugin can also discover source-based projects through an existing browser workbench or a Hermes scheduled job. Confirm the project if prompted. The selection survives plugin reinstallation.
 
+## 从 3.0.2 升级 / Upgrading from 3.0.2
+
+3.0.3 的包名是 `@paperecho/dsh-paperecho`。请在原 DSH profile 中退出 PaperEcho 后，通过插件管理器移除旧 `@paperecho/dsh-cordis`，再安装并启用新版 TGZ。保留 profile 的 `cordis.patch.yml` 和 PaperEcho 工作区。原配置节点 `paperecho-readonly` 保持有效，已有的 Agent 只读授权随配置保留。如需回退，先移除新版，再安装原版 TGZ。
+
+In the same DSH profile, close PaperEcho, remove `@paperecho/dsh-cordis` through the plugin manager, then install and enable the new `@paperecho/dsh-paperecho` TGZ. Keep your profile’s `cordis.patch.yml` and PaperEcho workspace. The existing `paperecho-readonly` settings entry and any Agent read grant are retained. To roll back, remove the new package before reinstalling the 3.0.2 TGZ.
+
 ## 可选的 Agent 只读访问 / Optional Agent read access
 
 普通工作台不需要授予 Agent 权限。需要查询任务状态和报告计数时，只在受信任的 DSH profile 中开启 PaperEcho 的只读授权。打开工作台后，插件可从现有本机服务登记获取连接身份。独立只读桥接包仍使用显式身份配置。
@@ -40,7 +46,7 @@ The workbench works separately from Agent authorization. Enable PaperEcho read a
 
 ## 开发构建
 
-`node integrations/dsh-cordis/pack.mjs <输出目录> --application` 生成带工作台及 Core 的开发包。省略 `--application` 可生成独立只读桥接包。正式包用 `--application --release` 构建，要求干净源码及与插件版本对应的 `dsh-v<版本>` 标签。构建输出记录插件版本、Core 身份、源码提交和 SHA256。
+`node integrations/dsh-paperecho/pack.mjs <输出目录> --application` 生成带工作台及 Core 的开发包。省略 `--application` 可生成独立只读桥接包。正式包用 `--application --release` 构建，要求干净源码及与插件版本对应的 `dsh-v<版本>` 标签。构建输出记录插件版本、Core 身份、源码提交和 SHA256。
 
 ## 许可与对应源码
 

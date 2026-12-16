@@ -1,6 +1,0 @@
-{
-  "meta": {
-    "title": "PaperEcho read-only bridge",
-    "description": "Optionally inspect the native PaperEcho application's availability, task status and aggregate report counts."
-  }
-}

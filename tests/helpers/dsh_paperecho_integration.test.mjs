@@ -7,18 +7,18 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {XMLValidator} from 'fast-xml-parser';
-import {apply, inject} from '../../integrations/dsh-cordis/index.js';
-import {validateConfig} from '../../integrations/dsh-cordis/control-client.js';
+import {apply, inject} from '../../integrations/dsh-paperecho/index.js';
+import {validateConfig} from '../../integrations/dsh-paperecho/control-client.js';
 import {workbenchReadIdentity} from '../../workflow/tools/web/read_identity.mjs';
 import {startControlCenter} from '../../workflow/tools/web/server.mjs';
 
-const packageRoot=path.resolve('integrations/dsh-cordis');
+const packageRoot=path.resolve('integrations/dsh-paperecho');
 const workspace = 'a'.repeat(64);
 const generation = 'b'.repeat(32);
 const ready = {product:'PaperEcho Control Center',protocol:1,bridgeProtocol:1,ready:true,workspace,generation,pid:1,
   instance:'c'.repeat(64),coreBuild:'d'.repeat(64),apiBuild:'e'.repeat(64),assetBuild:'f'.repeat(64)};
 async function fixture(t){
-  const root=await fs.mkdtemp(path.resolve('tests/runs/dsh-cordis-'));
+  const root=await fs.mkdtemp(path.resolve('tests/runs/dsh-paperecho-'));
   t.after(()=>fs.rm(root,{recursive:true,force:true}));return root;
 }
 function context(registry=new Map()){
@@ -56,12 +56,12 @@ const call=(host,action,signal)=>host.tool().execute({action},{signal});
 
 test('bundle manifest, YAML insert, locales and original icon follow verified DSH contracts',async()=>{
   const manifest=JSON.parse(await fs.readFile(path.join(packageRoot,'package.json')));
-  assert.equal(manifest.name,'@paperecho/dsh-cordis');assert.equal(manifest.type,'module');assert.equal(manifest.engines.dsh,'>=0.2.2-rc.5');
+  assert.equal(manifest.name,'@paperecho/dsh-paperecho');assert.equal(manifest.type,'module');assert.equal(manifest.engines.dsh,'>=0.2.2-rc.5');
   assert.equal(manifest.dsh.bundle.patch,'./cordis.patch.yml');assert.equal(manifest.exports['.'],'./index.js');assert.deepEqual(inject,['tools']);
   assert.equal(manifest.dependencies,undefined);assert.equal(manifest.scripts,undefined);assert.equal(manifest.dsh.client,undefined);
   const parsed=JSON.parse(execFileSync('python3',['-c','import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))',path.join(packageRoot,'cordis.patch.yml')],{encoding:'utf8'}));
   assert.equal(parsed.length,1);assert.equal(parsed[0].insert.length,1);const row=parsed[0].insert[0];assert.equal(row.id,'paperecho-readonly');assert.equal(row.name,manifest.name);assert.equal(row.config.allowReadAccess,false);assert.doesNotThrow(()=>validateConfig(row.config));
-  for(const lang of ['en','zh']){const locale=JSON.parse(await fs.readFile(path.join(packageRoot,`locale/${lang}.json`)));assert.ok(locale.meta.title);assert.ok(locale.meta.description);}
+  for(const lang of ['en','zh']){const locale=JSON.parse(await fs.readFile(path.join(packageRoot,`locale/${lang}.json`)));assert.equal(locale.meta.title,'PaperEcho');assert.ok(locale.meta.description);}
   const icon=await fs.readFile(path.join(packageRoot,'icon.svg'));assert.ok(icon.length<256*1024);assert.equal(XMLValidator.validate(icon.toString()),true);assert.doesNotMatch(icon.toString(),/<script|<image|href=/i);
 });
 
@@ -82,8 +82,8 @@ test('the actual npm tarball installs offline in an isolated consumer and import
   const archive=packed.archive;
   await fs.writeFile(path.join(consumer,'package.json'),'{"private":true,"type":"module"}');
   execFileSync('npm',['install',archive,'--prefix',consumer,'--offline','--ignore-scripts','--no-audit','--no-fund','--package-lock=false'],options);
-  const installed=await import(pathToFileURL(path.join(consumer,'node_modules/@paperecho/dsh-cordis/index.js')));assert.equal(typeof installed.apply,'function');
-  const installedRoot=path.join(consumer,'node_modules/@paperecho/dsh-cordis');
+  const installed=await import(pathToFileURL(path.join(consumer,'node_modules/@paperecho/dsh-paperecho/index.js')));assert.equal(typeof installed.apply,'function');
+  const installedRoot=path.join(consumer,'node_modules/@paperecho/dsh-paperecho');
   const version=JSON.parse(await fs.readFile(path.join(installedRoot,'package.json'),'utf8')).version;
   const identity=JSON.parse(await fs.readFile(path.join(installedRoot,'build-identity.json'),'utf8'));
   assert.equal(version,packed.pluginVersion);

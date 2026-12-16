@@ -2,7 +2,7 @@
 
 ## v2.7 DSH 可选插件验收边界
 
-`integrations/dsh-cordis` 是独立 Host-only npm + Cordis bundle，通过 `paperecho_inspect` 查询原生 Control Center 协议1的可用性、运行状态和已有汇总数量；不执行任务、不改配置、不读取 Secret，不引入 Runner、调度器、数据库或新监听端口。默认关闭只读授权，所有行为均由现有原生 owner 承担。配置、locale、icon 和工具注册依据 DSH `0.2.2-rc.1` 导出规范及安装包内实际接口核验，不宣称兼容未核对的 Host 版本。
+`integrations/dsh-paperecho` 是独立 Host-only npm + Cordis bundle，通过 `paperecho_inspect` 查询原生 Control Center 协议1的可用性、运行状态和已有汇总数量；不执行任务、不改配置、不读取 Secret，不引入 Runner、调度器、数据库或新监听端口。默认关闭只读授权，所有行为均由现有原生 owner 承担。配置、locale、icon 和工具注册依据 DSH `0.2.2-rc.1` 导出规范及安装包内实际接口核验，不宣称兼容未核对的 Host 版本。
 
 - 包结构、YAML patch、真实 npm 打包/隔离离线安装及导入、参数/端点限制、输出最小化、超时取消、注册冲突和 effect 清理已由本地测试覆盖。原生 API 测试仅使用合成服务/数据，不接触生产科研或 Zotero。
 - 无 DSH、插件启用、停用/卸载三态属于 **Mock Cordis 生命周期验证**；不等同真实 Host 安装和策略执行。没有修改用户 profile、安装全局包或注册真实系统定时任务。
@@ -233,7 +233,7 @@ Windows packaged Gate 复用 `node tests/helpers/packaged_startup.mjs`：逐字�
 | --- | --- | --- |
 | macOS DMG | 以 Mac 为构建管理端，在冻结提交安装两清单的锁定依赖后执行 `npm run package:dmg --prefix desktop/electron` | Apple Silicon arm64，Electron 及内置 Node，`com.electron.paperecho`，Core 与许可证置于 Resources。沿用 ad hoc 签名。核对 SHA256 后拖入 Applications。升级及回滚使用独立备份。 |
 | Windows 安装型 EXE | 从 Mac 管理现有 `.github/workflows/windows-setup-manual.yml`。该任务在 Windows x64 runner 上使用 PowerShell 7，运行 `npm run package:setup:win --prefix desktop/electron`。 | 用户级 NSIS、Windows x64、`com.electron.paperecho`，含 Electron/Node 与 PowerShell 7。安装路径可选，工作区独立于程序目录。由用户 Windows PC 做实际安装、原位升级、卸载与数据保全验收。 |
-| DSH 完整应用插件 | 候选包用 `node integrations/dsh-cordis/pack.mjs <新输出目录> --application --candidate=<冻结提交完整 SHA>`。正式插件构建使用 `--application --release`，要求当前提交带 `dsh-v<插件版本>` 标签。仅更新适配层时可从已核验 TGZ 提取 `core.payload.gz`，以 `--core-payload=<文件>` 复用，打包器核对所有非构建元数据条目并保留原 Core 字节及真实身份。 | 插件版本由适配层 package.json 管理，Core 版本独立。归档包括完整 Core、工作台、依赖和许可。通过宿主管理器本地安装，活动 Core 切换仍受现有门禁保护。宿主范围和兼容性说明见[插件文档](../integrations/dsh-cordis/README.md)。 |
+| DSH 完整应用插件 | 候选包用 `node integrations/dsh-paperecho/pack.mjs <新输出目录> --application --candidate=<冻结提交完整 SHA>`。正式插件构建使用 `--application --release`，要求当前提交带 `dsh-v<插件版本>` 标签。仅更新适配层时可从已核验 TGZ 提取 `core.payload.gz`，以 `--core-payload=<文件>` 复用，打包器核对所有非构建元数据条目并保留原 Core 字节及真实身份。 | 插件版本由适配层 package.json 管理，Core 版本独立。归档包括完整 Core、工作台、依赖和许可。通过宿主管理器本地安装，活动 Core 切换仍受现有门禁保护。宿主范围和兼容性说明见[插件文档](../integrations/dsh-paperecho/README.md)。 |
 | 对应源码及公开 Skills | 使用下列源码归档命令。四项公开 Skills、CLI、Schema 6 模板、锁文件及构建安装脚本随源码提供。 | 核验归档与实际构建同提交，附第三方声明及适用第三方源码。轻量双击入口按 [ICON-ENTRY](../desktop/browser-workbench/ICON-ENTRY.md) 从冻结源码生成；它使用已有 Core，单独交付时需保留启动与停止文件。 |
 
 先核对工作树干净、准备构建依赖及冻结提交。正式 GitHub Release 的附件要公开提供对应源码，附已生成的校验和。归档的 Git commit 不从可变分支名推断。

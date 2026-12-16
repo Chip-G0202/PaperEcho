@@ -17,7 +17,7 @@ const candidateFlag = flags.find(flag => /^--candidate=[0-9a-f]{40}$/.test(flag)
 if (!destination || destination.startsWith('-') || flags.some(flag=>!['--release','--application',candidateFlag,coreFlag].includes(flag))
     || coreFlag && !flags.includes('--application')
     || new Set(flags).size!==flags.length || candidateFlag && (flags.includes('--release') || !flags.includes('--application'))) {
-  throw new Error('Usage: node integrations/dsh-cordis/pack.mjs <output-directory> [--application] [--release | --candidate=<full-commit>] [--core-payload=<verified-core.payload.gz>]');
+  throw new Error('Usage: node integrations/dsh-paperecho/pack.mjs <output-directory> [--application] [--release | --candidate=<full-commit>] [--core-payload=<verified-core.payload.gz>]');
 }
 const output = path.resolve(destination);
 const { version: coreVersion, license } = JSON.parse(await fs.readFile(path.join(repository,'package.json')));
