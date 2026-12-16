@@ -18,9 +18,9 @@
 
 ## 安装 / Install
 
-在 DSH 插件管理器中安装 [已发布的 PaperEcho 插件](https://github.com/Chip-G0202/PaperEcho/releases/download/dsh-v3.0.2/paperecho-dsh-cordis-3.0.2.tgz)，然后点击 DSH 侧栏的 **PaperEcho**。
+在 DSH 插件管理器中安装 [已发布的 PaperEcho 插件](https://github.com/Chip-G0202/PaperEcho/releases/download/dsh-v3.0.3/paperecho-dsh-paperecho-3.0.3.tgz)，然后点击 DSH 侧栏的 **PaperEcho**。
 
-Install the [published PaperEcho plugin](https://github.com/Chip-G0202/PaperEcho/releases/download/dsh-v3.0.2/paperecho-dsh-cordis-3.0.2.tgz) in DSH, then select **PaperEcho** in the sidebar.
+Install the [published PaperEcho plugin](https://github.com/Chip-G0202/PaperEcho/releases/download/dsh-v3.0.3/paperecho-dsh-paperecho-3.0.3.tgz) in DSH, then select **PaperEcho** in the sidebar.
 
 PaperEcho 会优先使用已选的工作区或唯一可信 Core 登记。macOS 上也可从已有源码工作台或 Hermes 定时任务发现旧项目。首次连接可能需要确认项目，此后重装插件依然会识别原项目。存在多个候选时，请选择实际使用的项目。原有程序、配置和文献保留在原目录。
 

@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "coreVersion": "3.0.0",
+  "pluginVersion": "3.0.3",
+  "license": "AGPL-3.0-or-later",
+  "sourceCommit": "3bee4cac351f56089885552f619737cc8f2ea0b4",
+  "sourceFingerprint": "7c4fe5510a80084cf46f90813be3c49e4a8d67f649f9e7a3b7bda8cfc475bdf0",
+  "coreSourceCommit": "7e926099cfb2e5e563142b6092b47caf4eebe24a",
+  "coreSha256": "94908f332cbbb4381d32cf59bb0ae9f565da790c4ed21a89c8b4079595816ae9",
+  "candidate": true
+}

@@ -22,7 +22,7 @@ PaperEcho 是一款面向多学科研究的免费开源文献追踪工具。选�
 ### 选择打开方式
 
 - **桌面应用**　Mac（Apple Silicon）打开 DMG，把 PaperEcho 拖入“应用程序”。Windows x64 下载 Setup EXE，按提示为当前用户安装。安装包未经签名。打开应用即可进入工作台，无需另装开发工具或 Agent。
-- **DeepSeek Harness 插件**　在 DSH 插件管理器中通过下载链接或已下载的 [3.0.2 TGZ](https://github.com/Chip-G0202/PaperEcho/releases/download/dsh-v3.0.2/paperecho-dsh-cordis-3.0.2.tgz) 安装，启用后点击侧栏 PaperEcho。已有项目通常会自动打开，首次接入时可能需要确认一次。无需另装桌面端。Agent 查询为只读，须单独授权。
+- **DeepSeek Harness 插件**　在 DSH 插件管理器中通过下载链接或已下载的 [3.0.3 TGZ](https://github.com/Chip-G0202/PaperEcho/releases/download/dsh-v3.0.3/paperecho-dsh-paperecho-3.0.3.tgz) 安装，启用后点击侧栏 PaperEcho。已有项目通常会自动打开，首次接入时可能需要确认一次。无需另装桌面端。Agent 查询为只读，须单独授权。
 - **本机浏览器**　已有启动器时可[双击打开](desktop/browser-workbench/ICON-ENTRY.md)。从源码运行时，下载匹配版本的源码归档并解压，或使用当前版本的源码检出目录。也可用 `git clone --branch v3.0 --single-branch https://github.com/Chip-G0202/PaperEcho.git` 获取。安装 Node.js 24 或 26，在包含 `package.json` 的根目录执行以下命令。部分桥接与系统任务还需要 PowerShell 7。
 
 ```sh
