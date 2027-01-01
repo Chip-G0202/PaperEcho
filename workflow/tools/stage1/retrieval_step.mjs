@@ -110,6 +110,61 @@ function rssLink(entry) {
   return xmlText(rssField(entry,'link'));
 }
 
+const MONTH_INDEX = {
+  jan: "01", january: "01",
+  feb: "02", february: "02",
+  mar: "03", march: "03",
+  apr: "04", april: "04",
+  may: "05",
+  jun: "06", june: "06",
+  jul: "07", july: "07",
+  aug: "08", august: "08",
+  sep: "09", sept: "09", september: "09",
+  oct: "10", october: "10",
+  nov: "11", november: "11",
+  dec: "12", december: "12",
+};
+
+function normalizeExtractedDate(raw) {
+  const s = String(raw || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().replace(/[.,;]+$/, "");
+  if (!s) return "";
+  // ISO YYYY-MM-DD or YYYY-MM
+  let m = s.match(/^(\d{4})-(\d{1,2})(?:-(\d{1,2}))?$/);
+  if (m) {
+    const mm = m[2].padStart(2, "0");
+    return m[3] ? `${m[1]}-${mm}-${m[3].padStart(2, "0")}` : `${m[1]}-${mm}`;
+  }
+  // D Month YYYY (e.g. "1 February 2027", "15 January 2027")
+  m = s.match(/^(\d{1,2})\s+([A-Za-z]+)\.?\s+(\d{4})$/);
+  if (m && MONTH_INDEX[m[2].toLowerCase()]) {
+    return `${m[3]}-${MONTH_INDEX[m[2].toLowerCase()]}-${m[1].padStart(2, "0")}`;
+  }
+  // Month D, YYYY (e.g. "February 1, 2027")
+  m = s.match(/^([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})$/);
+  if (m && MONTH_INDEX[m[1].toLowerCase()]) {
+    return `${m[3]}-${MONTH_INDEX[m[1].toLowerCase()]}-${m[2].padStart(2, "0")}`;
+  }
+  // Month YYYY (e.g. "March 2027")
+  m = s.match(/^([A-Za-z]+)\.?\s+(\d{4})$/);
+  if (m && MONTH_INDEX[m[1].toLowerCase()]) {
+    return `${m[2]}-${MONTH_INDEX[m[1].toLowerCase()]}`;
+  }
+  return "";
+}
+
+function extractPubdateFromDescription(description) {
+  const plain = String(description || "").replace(/<[^>]+>/g, " ");
+  const dateToken = "(?:\\d{4}-\\d{1,2}(?:-\\d{1,2})?|\\d{1,2}\\s+[A-Za-z]+\\.?\\s+\\d{4}|[A-Za-z]+\\.?\\s+\\d{1,2},?\\s+\\d{4}|[A-Za-z]+\\.?\\s+\\d{4})";
+  for (const prefix of ["Publication\\s+date\\s*:\\s*", "Available\\s+online\\s+"]) {
+    const match = plain.match(new RegExp(prefix + "(" + dateToken + ")", "i"));
+    if (match) {
+      const normalized = normalizeExtractedDate(match[1]);
+      if (normalized) return normalized;
+    }
+  }
+  return "";
+}
+
 export function parseRssItems(xml, sourceUrl, source = {}) {
   const document = parseXml(xml, "RSS", rssParser);
   const rss = rssField(document,'rss');
@@ -151,7 +206,7 @@ export function parseRssItems(xml, sourceUrl, source = {}) {
       abstract,
       doi: doi.toLowerCase(),
       authors: xmlText(rssField(entry,'author') || rssField(entry,'creator')),
-      pubdate: xmlText(rssField(entry,'pubDate') || rssField(entry,'published') || rssField(entry,'updated') || rssField(entry,'date')),
+      pubdate: xmlText(rssField(entry,'pubDate') || rssField(entry,'published') || rssField(entry,'updated') || rssField(entry,'date')) || extractPubdateFromDescription(abstract),
     }];
   });
 }
